@@ -1,0 +1,41 @@
+loaded 2000 records, under 6549 block keys
+1929 pairs share a key, of 1999000 pairs in all:
+   1583  SOW_01_FIRST_LAST_DOB_SSN (merge)
+     32  SOW_03_FUZZY_FIRST_DOB_SSN (merge)
+     75  SOW_05_FIRST_LAST_DOB_ADDR (review)
+    165  SOW_06_FIRST_DOB_FUZZY_ADDR_CITY (review)
+     21  SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR (review)
+     53  no rule met
+2000 records are 964 master records; 126 pairs wait for a steward
+GET /api/health
+  -> 200 ok
+GET /api/summary
+  -> 200 {"records":2000,"masters":964,"open_reviews":126,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_01_FIRST_LAST_DOB_SSN","count":1015},{"name":"first of its master","count":964},{"name"
+GET /api/masters?q=ryan&limit=3
+  -> 200 {"total":6,"masters":[{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},{"id":272,"name":"Ryann Medhurst","dob":"1996-12-21","address":"035 jett mall","city_state":"BUCKRIDGE STAD|AZ","zip":null,"records":3},{"id":97
+GET /api/masters/<Conor>
+  -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"
+POST /api/match, Conor as another source writes him
+  -> 200 {"record":{"id":"incoming","source":"incoming","has_ssn":false,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373"},"block_keys":3,"candidates":4,"best":[{"id":"CLAIMS-937c7ae3edac1311","master":372,"rule":"SOW_05_FIRST_L
+POST /api/records, Conor from a new source
+  -> 201 {"id":"PORTAL-new-0001","master":372,"how":"merged by SOW_01_FIRST_LAST_DOB_SSN with CLAIMS-937c7ae3edac1311"}
+POST /api/records, again
+  -> 409 {"error":"there is a record `PORTAL-new-0001` already"}
+POST /api/records, no id
+  -> 400 {"error":"`source_object_id` is missing"}
+GET /api/reviews?limit=1
+  -> 200 {"total":126,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943"},"b":{"id":"CRM-9
+POST /api/reviews/<first> merge
+  -> 200 {"result":"merged master 650 into 3"}
+POST /api/reviews/<first> again
+  -> 409 {"error":"review 1 was decided already: merged"}
+GET /api/history
+  -> ["merged CLAIMS-00ae0d0ca57e551d + CRM-92446fccb9d3fd5c, at a time: true"]
+GET /api/nothing
+  -> 404 {"error":"no such API: GET /api/nothing"}
+GET /
+  -> 200 text/html; charset=utf-8
+GET /masters/1
+  -> 200 text/html; charset=utf-8
+GET /reviews
+  -> 200 text/html; charset=utf-8

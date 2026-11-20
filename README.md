@@ -1,0 +1,66 @@
+# Verity on Lume
+
+[Verity](https://github.com/Luxubu/verity)'s master-data matching, written in
+[Lume](https://github.com/Luxubu/lume), with a web app built the way Verity's
+is. Records from several sources are normalized, filed under block keys,
+scored pair by pair under Verity's SOW match rules, and joined into one
+master record per person. A pair a rule finds alike, but may not merge alone,
+waits for a steward, who decides it in the browser.
+
+- **The service** is a Lume program (`*.lume`) over PostgreSQL. It answers an
+  API under `/api` (see `api.lume`), and serves the web app for every other
+  path.
+- **The web app** (`frontend/`) is React with TypeScript, Tailwind, Radix and
+  TanStack Query and Table, from Verity's own scaffold. It has a dashboard,
+  master records, a review queue, the decisions made, and pages to match and
+  to add a record.
+- **The data** is the first 2,000 records of Verity's `test_10k.csv`, each
+  person given a made-up SSN (`fixture.lume` says how, and why no one's).
+
+## Running it
+
+It needs Lume (the checkout beside this one: `../lume`, which `lume.toml`
+names), Node.js, and PostgreSQL. In Docker:
+
+```sh
+docker run -d --name lume-postgres -e POSTGRES_USER=lume -e POSTGRES_PASSWORD=lume -e POSTGRES_DB=lume -p 127.0.0.1:5440:5432 postgres:16-alpine
+export LUME_PG_URL=postgresql://lume:lume@127.0.0.1:5440/lume
+```
+
+Then build the web app once, load the records, and serve:
+
+```sh
+(cd frontend && npm install && npm run build)
+lume run -- load data/people.csv
+lume run -- serve 127.0.0.1:8080
+```
+
+and open <http://127.0.0.1:8080>.
+
+**While working on the web app**, `npm run dev` in `frontend/` serves it
+with hot reload on <http://127.0.0.1:5173>, handing `/api` to the Lume
+service on 8080.
+
+**For release**, `lume build -o verity-lume` makes one binary; run it from
+this folder, so it finds `frontend/dist`.
+
+## Tests
+
+```sh
+scripts/test.sh
+```
+
+runs the Lume code's tests (Verity's own unit tests among them), builds the
+web app, and has the service answer its own client: every route of the API
+and the app's pages, compared with `tests/check.expected`. It loads the
+records afresh into the schema `mdm`.
+
+## Where it came from
+
+The matching is ported from Verity's `crates/match-rules`: normalizing, the
+fuzzy matchers, block keys, and the SOW rules and their weights. It began as
+Lume's `examples/mdm/`; `docs/FINDINGS-lume.md` is what porting it taught
+Lume, and what it found in Verity.
+
+Verity is under the MIT licence, © 2024 Master Data Management Project, and
+so is this.

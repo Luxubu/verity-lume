@@ -1,0 +1,26 @@
+import { Route, Routes } from 'react-router-dom'
+import Layout from './components/Layout'
+import Dashboard from './pages/Dashboard'
+import Masters from './pages/Masters'
+import MasterDetail from './pages/MasterDetail'
+import Reviews from './pages/Reviews'
+import History from './pages/History'
+import { AddPage, MatchPage } from './pages/RecordForm'
+import { Page } from './components/bits'
+
+export default function App() {
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<Dashboard />} />
+        <Route path="masters" element={<Masters />} />
+        <Route path="masters/:id" element={<MasterDetail />} />
+        <Route path="reviews" element={<Reviews />} />
+        <Route path="history" element={<History />} />
+        <Route path="match" element={<MatchPage />} />
+        <Route path="add" element={<AddPage />} />
+        <Route path="*" element={<Page title="Not found" subtitle="There is no page at this address." children={null} />} />
+      </Route>
+    </Routes>
+  )
+}

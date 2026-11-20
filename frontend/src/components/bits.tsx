@@ -1,0 +1,98 @@
+import { Link } from 'react-router-dom'
+import { AlertTriangle, Loader2 } from 'lucide-react'
+import { cn } from '../lib/utils'
+import { SOURCE_COLORS, percent, ruleParts } from '../lib/format'
+import { Tooltip } from './ui/tooltip'
+
+export function Page({ title, subtitle, actions, children }: { title: string; subtitle?: string; actions?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8 space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-ink">{title}</h1>
+          {subtitle && <p className="mt-1 text-sm text-ink-secondary">{subtitle}</p>}
+        </div>
+        {actions}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+export function Loading({ label = 'Loading' }: { label?: string }) {
+  return (
+    <div className="flex items-center gap-2 py-12 justify-center text-sm text-ink-muted">
+      <Loader2 className="w-4 h-4 animate-spin" /> {label}…
+    </div>
+  )
+}
+
+export function Failed({ error }: { error: unknown }) {
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-danger-100 bg-danger-50 p-4 text-sm text-danger-700">
+      <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+      <span>{error instanceof Error ? error.message : String(error)}</span>
+    </div>
+  )
+}
+
+export function SourceChip({ source }: { source: string }) {
+  return (
+    <span className={cn('inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-semibold ring-1 ring-inset', SOURCE_COLORS[source] ?? 'bg-slate-50 text-slate-600 ring-slate-200')}>
+      {source}
+    </span>
+  )
+}
+
+export function RuleChip({ code }: { code: string }) {
+  const { number, words } = ruleParts(code)
+  return (
+    <Tooltip content={<span className="font-mono">{code}</span>}>
+      <span className="inline-flex items-center gap-1.5 rounded-md bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-700 ring-1 ring-inset ring-brand-200">
+        {number !== null && <span className="font-semibold">Rule {number}</span>}
+        <span className="text-brand-600/80">{words}</span>
+      </span>
+    </Tooltip>
+  )
+}
+
+export function ScoreBar({ score }: { score: number }) {
+  const tone = score >= 0.95 ? 'bg-emerald-500' : score >= 0.8 ? 'bg-amber-500' : 'bg-slate-400'
+  return (
+    <div className="flex items-center gap-2">
+      <div className="h-1.5 w-20 rounded-full bg-surface-muted overflow-hidden">
+        <div className={cn('h-full rounded-full', tone)} style={{ width: percent(Math.min(score, 1)) }} />
+      </div>
+      <span className="text-xs tabular-nums text-ink-secondary">{percent(score)}</span>
+    </div>
+  )
+}
+
+export function MasterLink({ id, children }: { id: number; children?: React.ReactNode }) {
+  return (
+    <Link to={`/masters/${id}`} className="font-medium text-brand-600 hover:text-brand-700 hover:underline">
+      {children ?? `#${id}`}
+    </Link>
+  )
+}
+
+export function Stat({ label, value, hint, icon, tone = 'brand' }: { label: string; value: React.ReactNode; hint?: string; icon: React.ReactNode; tone?: 'brand' | 'emerald' | 'amber' | 'slate' }) {
+  const tones = {
+    brand: 'bg-brand-50 text-brand-600',
+    emerald: 'bg-emerald-50 text-emerald-600',
+    amber: 'bg-amber-50 text-amber-600',
+    slate: 'bg-slate-100 text-slate-600',
+  }
+  return (
+    <div className="rounded-xl border border-border bg-surface p-5 shadow-card">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-ink-muted">{label}</p>
+          <p className="mt-2 text-2xl font-semibold tabular-nums text-ink">{value}</p>
+          {hint && <p className="mt-1 text-xs text-ink-secondary">{hint}</p>}
+        </div>
+        <div className={cn('rounded-lg p-2', tones[tone])}>{icon}</div>
+      </div>
+    </div>
+  )
+}

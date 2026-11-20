@@ -1,0 +1,15 @@
+[package]
+name = "verity_lume"
+version = "0.1.0"
+
+# Lume's packages from the Lume checkout beside this one, so a fix there is
+# here at once; once Lume 1.5 is tagged, `{ git = "...", tag = "v1.5.0" }`.
+[dependencies]
+postgres = { path = "../lume/packages/postgres" }
+json = { path = "../lume/packages/json" }
+http = { path = "../lume/packages/http" }
+csv = { path = "../lume/packages/csv" }
+
+[rust]
+rphonetic = "=3.0.6"
+sha2 = "0.10"
