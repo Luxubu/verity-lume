@@ -8,6 +8,7 @@ import { Input } from '../components/ui/input'
 import { Button } from '../components/ui/button'
 import { useToast } from '../components/ui/toast'
 import { Failed, MasterLink, Page, RuleChip, ScoreBar, SourceChip } from '../components/bits'
+import { useSession } from '../auth'
 
 const FIELDS: { key: keyof NewRecord; label: string; placeholder: string; wide?: boolean }[] = [
   { key: 'first_name', label: 'First name', placeholder: 'Conor' },
@@ -92,6 +93,7 @@ export function MatchPage() {
 }
 
 export function AddPage() {
+  const { mayDecide } = useSession()
   const [value, setValue] = useState<NewRecord>({ source_object_id: '', ...EXAMPLE })
   const client = useQueryClient()
   const { toast } = useToast()
@@ -109,7 +111,11 @@ export function AddPage() {
           <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); add.mutate(value) }}>
             <Fields value={value} onChange={setValue} withId />
             <div className="flex justify-end">
-              <Button type="submit" disabled={add.isPending}><UserPlus className="w-4 h-4" /> Add</Button>
+              {mayDecide ? (
+                <Button type="submit" disabled={add.isPending}><UserPlus className="w-4 h-4" /> Add</Button>
+              ) : (
+                <span className="text-sm text-ink-muted">A viewer reads; a steward adds records.</span>
+              )}
             </div>
           </form>
         </CardContent>

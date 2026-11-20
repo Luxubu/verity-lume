@@ -9,6 +9,32 @@ loaded 2000 records, under 6549 block keys
 2000 records are 964 master records; 126 pairs wait for a steward
 GET /api/health
   -> 200 ok
+GET /api/summary, signed in as no one
+  -> 401 {"error":"sign in first"}
+POST /api/login, a wrong password
+  -> 401 {"error":"that username and password do not match"}
+POST /api/login, a name no one has
+  -> 401 {"error":"that username and password do not match"}
+POST /api/login, the viewer
+  -> 200, a session cookie: true, true
+GET /api/me, the viewer
+  -> 200 check-viewer, viewer
+POST /api/reviews/1, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin changes the records"}
+GET /api/users, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only an admin keeps the users and keys"}
+POST /api/logout, the viewer
+  -> 204 
+GET /api/me, after
+  -> 401 {"error":"sign in first"}
+POST /api/keys
+  -> 201, a key: true
+GET /api/me, by the key
+  -> 200 check-admin, admin
+GET /api/me, by a key no one made
+  -> 401 {"error":"sign in first"}
+GET /api/me, by Bearer
+  -> 200 check-admin, admin
 GET /api/summary
   -> 200 {"records":2000,"masters":964,"open_reviews":126,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_01_FIRST_LAST_DOB_SSN","count":1015},{"name":"first of its master","count":964},{"name"
 GET /api/masters?q=ryan&limit=3

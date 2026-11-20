@@ -96,6 +96,20 @@ export interface Added {
   how: string
 }
 
+export interface User {
+  id: number
+  username: string
+  role: 'admin' | 'steward' | 'viewer'
+}
+
+export interface ApiKey {
+  id: number
+  name: string
+  owner: string
+  created_ms: number
+  last_used_ms: number | null
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message)
@@ -121,6 +135,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const post = <T>(path: string, body: unknown) => call<T>(path, { method: 'POST', body: JSON.stringify(body) })
+const del = (path: string) => call<null>(path, { method: 'DELETE' })
 
 export const api = {
   health: () => fetch('/api/health').then((r) => r.ok),
@@ -134,4 +149,13 @@ export const api = {
   history: (limit = 100) => call<Decided[]>(`/history?limit=${limit}`),
   match: (r: NewRecord) => post<MatchResult>('/match', r),
   add: (r: NewRecord) => post<Added>('/records', r),
+  me: () => call<User>('/me'),
+  login: (username: string, password: string) => post<User>('/login', { username, password }),
+  logout: () => call<null>('/logout', { method: 'POST' }),
+  users: () => call<User[]>('/users'),
+  addUser: (u: { username: string; password: string; role: string }) => post<User>('/users', u),
+  removeUser: (id: number) => del(`/users/${id}`),
+  keys: () => call<ApiKey[]>('/keys'),
+  addKey: (name: string) => post<{ id: number; key: string }>('/keys', { name }),
+  removeKey: (id: number) => del(`/keys/${id}`),
 }

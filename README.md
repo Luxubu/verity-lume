@@ -35,7 +35,15 @@ lume run -- load data/people.csv
 lume run -- serve 127.0.0.1:8080
 ```
 
-and open <http://127.0.0.1:8080>.
+and open <http://127.0.0.1:8080>. Signing in needs a user; make the first
+admin from the command line:
+
+```sh
+lume run -- user add ada admin
+```
+
+prints a password made for them, once (or set `VERITY_PASSWORD` to choose
+it). `lume run -- user list` lists them; more are added in the app.
 
 **While working on the web app**, `npm run dev` in `frontend/` serves it
 with hot reload on <http://127.0.0.1:5173>, handing `/api` to the Lume
@@ -43,6 +51,25 @@ service on 8080.
 
 **For release**, `lume build -o verity-lume` makes one binary; run it from
 this folder, so it finds `frontend/dist`.
+
+## Users and keys
+
+Each user is one of three roles:
+
+- a **viewer** reads: masters, the review queue, the decisions;
+- a **steward** also decides reviews and adds records;
+- an **admin** also keeps the users (the app's *Users* page) and the API
+  keys (*API keys*).
+
+A password is kept as its argon2id hash. Signing in starts a session of
+eight hours: its token goes to the browser in an `HttpOnly` cookie, and is
+kept only as its SHA-256, so the table of sessions lets no one in. A wrong
+password and an unknown user are answered alike, after the same work.
+
+A program uses an **API key**, which an admin makes in the app and sees
+once, sent as `X-API-Key: vl_...`; or a session's token as
+`Authorization: Bearer ...`. Users, sessions and keys are in the schema
+`mdm_auth`, which loading the records leaves alone.
 
 ## Tests
 
@@ -52,7 +79,8 @@ scripts/test.sh
 
 runs the Lume code's tests (Verity's own unit tests among them), builds the
 web app, and has the service answer its own client: every route of the API
-and the app's pages, compared with `tests/check.expected`. It loads the
+and the app's pages, as an admin and as a viewer, compared with
+`tests/check.expected`. It loads the
 records afresh into the schema `mdm`.
 
 ## Where it came from

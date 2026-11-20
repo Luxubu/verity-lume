@@ -11,6 +11,15 @@
 #   GET  /api/reviews?limit=&offset=  the pairs a steward is to decide, the likeliest first
 #   POST /api/reviews/<id>            {"decision": "merge"} or {"decision": "separate"}
 #   GET  /api/history?limit=          a steward's decisions, the latest first
+#   POST /api/login                   {"username", "password"}: a session, in a cookie
+#   POST /api/logout                  ends it
+#   GET  /api/me                      who is asking
+#   GET  /api/users, POST /api/users, DELETE /api/users/<id>      an admin's
+#   GET  /api/keys,  POST /api/keys,  DELETE /api/keys/<id>       an admin's
+#
+# Every route but health and login wants a user: a session's cookie or
+# `Authorization: Bearer`, or an `X-API-Key`. A viewer reads; deciding a
+# review and adding a record want a steward; users and keys, an admin.
 
 import http
 import json
@@ -22,6 +31,8 @@ import rules
 import rules.Pass
 import store
 import store.Master
+import auth
+import auth.User
 
 def problem(status: Int, why: Str) -> http.Reply =
   http.reply_json(status, json.obj([("error", why.to_json)]))
@@ -109,9 +120,66 @@ def ok_json(r: Json or Error) -> http.Reply:
     Ok(j) -> http.reply_json(200, j)
     Error(e) -> problem(500, e.message)
 
-def api(db: Db, req: http.Incoming, parts: [Str]) -> http.Reply:
+def user_json(u: User) -> Json = json.obj([("id", u.id.to_json), ("username", u.username.to_json), ("role", u.role.name.to_json)])
+
+def key_json(k: auth.Key) -> Json =
+  json.obj([("id", k.id.to_json), ("name", k.name.to_json), ("owner", k.owner.to_json), ("created_ms", k.created_ms.to_json), ("last_used_ms", k.last_used_ms.to_json)])
+
+def denied(u: User, what: Str) -> http.Reply = problem(403, "#{u.username} is a #{u.role.name}, and #{what}")
+
+def login(db: Db, req: http.Incoming) -> http.Reply:
+  body = req.json.and_then { |d| Ok((d.need_str("username")?, d.need_str("password")?)) }
+  match body:
+    Error(e) -> problem(400, e.message)
+    Ok((name, password)) ->
+      match auth.log_in(db, name, password):
+        Ok((token, u)) -> http.reply_json(200, user_json(u)).set_cookie(auth.SESSION_COOKIE, token, auth.SESSION_SECONDS)
+        Error(e) if e.message.contains?("do not match") -> problem(401, e.message)
+        Error(e) -> problem(500, e.message)
+
+# Logging in, and what wants no user.
+def open_routes(db: Db, req: http.Incoming, parts: [Str]) -> http.Reply?:
   match (req.method, parts):
-    ("GET", ["health"]) -> http.reply(200, "ok")
+    ("GET", ["health"]) -> Some(http.reply(200, "ok"))
+    ("POST", ["login"]) -> Some(login(db, req))
+    ("POST", ["logout"]) ->
+      _ = auth.log_out(db, req.cookie(auth.SESSION_COOKIE).or(""))
+      Some(http.reply(204, "").clear_cookie(auth.SESSION_COOKIE))
+    _ -> None
+
+# What an admin keeps: the users and the keys.
+def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
+  if not u.role.may_admin?:
+    return denied(u, "only an admin keeps the users and keys")
+  match (req.method, parts):
+    ("GET", ["users"]) -> ok_json(auth.users(db).map { |us| us.map(user_json).to_list.to_json })
+    ("POST", ["users"]) ->
+      made = req.json.and_then { |d| auth.add_user(db, d.need_str("username")?, d.need_str("password")?, d.need_str("role")?) }
+      match made:
+        Ok(nu) -> http.reply_json(201, user_json(nu))
+        Error(e) -> problem(if e.message.contains?("already"): 409 else: 400, e.message)
+    ("DELETE", ["users", id]) ->
+      match id.to_int:
+        Ok(n) if n == u.id -> problem(400, "an admin cannot remove themselves")
+        Ok(n) -> if auth.remove_user(db, n).or(false): http.reply(204, "") else: problem(404, "no user #{id}")
+        Error(_) -> problem(404, "no user #{id}")
+    ("GET", ["keys"]) -> ok_json(auth.keys(db).map { |ks| ks.map(key_json).to_list.to_json })
+    ("POST", ["keys"]) ->
+      made = req.json.and_then { |d| d.need_str("name") }.and_then { |name| auth.add_key(db, u, name) }
+      match made:
+        Ok((id, key)) -> http.reply_json(201, json.obj([("id", id.to_json), ("key", key.to_json), ("note", "shown this once; keep it now".to_json)]))
+        Error(e) -> problem(400, e.message)
+    ("DELETE", ["keys", id]) ->
+      match id.to_int:
+        Ok(n) -> if auth.remove_key(db, n).or(false): http.reply(204, "") else: problem(404, "no key #{id}")
+        Error(_) -> problem(404, "no key #{id}")
+    _ -> problem(404, "no such API: #{req.method} #{req.path}")
+
+def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
+  match (req.method, parts):
+    ("GET", ["me"]) -> http.reply_json(200, user_json(u))
+    (_, ["users"] | ["users", _] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
+    ("POST", ["records"] | ["reviews", _]) if not u.role.may_decide? -> denied(u, "only a steward or an admin changes the records")
     ("GET", ["summary"]) -> ok_json(store.summary(db).map(summary_json))
     ("GET", ["masters"]) ->
       q = http.value(req.params.or([]), "q").or("")
@@ -168,5 +236,12 @@ def api(db: Db, req: http.Incoming, parts: [Str]) -> http.Reply:
 
 pub def answer(db: Db, app: Str, req: http.Incoming) -> http.Reply:
   match req.path.split("/").reject(_.empty?).to_list:
-    ["api", ..rest] -> api(db, req, rest)
+    ["api", ..rest] ->
+      match open_routes(db, req, rest):
+        Some(r) -> r
+        None ->
+          match auth.who(db, req):
+            Ok(Some(u)) -> api(db, req, rest, u)
+            Ok(None) -> problem(401, "sign in first")
+            Error(e) -> problem(500, e.message)
     _ -> http.serve_app(app, req).or(problem(404, "not found: build the web app with `npm run build` in frontend/"))

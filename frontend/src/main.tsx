@@ -1,13 +1,23 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ApiError } from './api/client'
+import { signedOut } from './auth'
 import { ToastProvider } from './components/ui/toast'
 import { TooltipProvider } from './components/ui/tooltip'
 import App from './App'
 import './index.css'
 
-const queryClient = new QueryClient({
+// A 401 from any call means the session ended (signed out, or expired):
+// back to the sign-in page.
+const onError = (e: unknown) => {
+  if (e instanceof ApiError && e.status === 401) signedOut(queryClient)
+}
+
+const queryClient: QueryClient = new QueryClient({
+  queryCache: new QueryCache({ onError }),
+  mutationCache: new MutationCache({ onError: (e, _v, _c, m) => { if (m.options.mutationKey?.[0] !== 'login') onError(e) } }),
   defaultOptions: { queries: { staleTime: 10_000, refetchOnWindowFocus: false } },
 })
 

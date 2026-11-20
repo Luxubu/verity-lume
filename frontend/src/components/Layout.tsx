@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Circle, GitMerge, History, LayoutDashboard, Menu, Search, ShieldCheck, Sparkles, UserPlus, X } from 'lucide-react'
+import { ChevronRight, Circle, GitMerge, History, KeyRound, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
+import { useSession } from '../auth'
+import { RoleChip } from '../pages/Admin'
 import { api } from '../api/client'
 import { cn } from '../lib/utils'
 
@@ -11,6 +13,8 @@ const LABELS: Record<string, string> = {
   history: 'Decisions',
   match: 'Match a record',
   add: 'Add a record',
+  users: 'Users',
+  keys: 'API keys',
 }
 
 function NavItem({ to, icon, label, end, badge }: { to: string; icon: React.ReactNode; label: string; end?: boolean; badge?: number }) {
@@ -69,6 +73,7 @@ export default function Layout() {
   const { data: healthy } = useQuery({ queryKey: ['health'], queryFn: api.health, retry: false, refetchInterval: 30_000 })
   const { data: summary } = useQuery({ queryKey: ['summary'], queryFn: api.summary })
   const [open, setOpen] = useState(false)
+  const session = useSession()
   const location = useLocation()
   useEffect(() => setOpen(false), [location.pathname])
 
@@ -107,9 +112,28 @@ export default function Layout() {
           <NavSection label="Records" />
           <NavItem to="/match" icon={<Search className="w-4 h-4" />} label="Match a record" />
           <NavItem to="/add" icon={<UserPlus className="w-4 h-4" />} label="Add a record" />
+          {session.isAdmin && (
+            <>
+              <NavSection label="Access" />
+              <NavItem to="/users" icon={<Users className="w-4 h-4" />} label="Users" />
+              <NavItem to="/keys" icon={<KeyRound className="w-4 h-4" />} label="API keys" />
+            </>
+          )}
         </div>
-        <div className="px-4 py-3 border-t border-slate-800 text-[11px] leading-relaxed text-slate-500">
-          Served by a Lume program over PostgreSQL. Rules from Verity's SOW.
+        <div className="px-2 py-3 border-t border-slate-800 space-y-1">
+          <div className="flex items-center gap-2.5 px-2 py-2">
+            <div className="w-7 h-7 rounded-full bg-brand-600 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">
+              {session.user.username[0]?.toUpperCase()}
+            </div>
+            <span className="text-slate-300 text-xs font-medium truncate flex-1">{session.user.username}</span>
+            <RoleChip role={session.user.role} />
+          </div>
+          <button
+            onClick={session.signOut}
+            className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-slate-500 hover:text-slate-300 hover:bg-white/5 transition-colors text-xs"
+          >
+            <LogOut className="w-3.5 h-3.5" /> Sign out
+          </button>
         </div>
       </nav>
 

@@ -8,6 +8,7 @@ import { useToast } from '../components/ui/toast'
 import { Failed, Loading, MasterLink, Page, RuleChip, ScoreBar, SourceChip } from '../components/bits'
 import { formatDob, fullName, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
+import { useSession } from '../auth'
 
 const PAGE = 10
 
@@ -35,6 +36,7 @@ function Side({ p, master }: { p: Person; master: number }) {
 }
 
 function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean; onDecide: (d: 'merge' | 'separate') => void; busy: boolean }) {
+  const { mayDecide } = useSession()
   return (
     <Card className={cn('overflow-hidden transition-shadow', active && 'ring-2 ring-brand-400 shadow-card-hover')}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-5">
@@ -73,12 +75,16 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
           ) : (
             <span className="mr-auto text-xs text-ink-muted">Both have SSNs, and they differ</span>
           )}
+          {!mayDecide ? (
+            <span className="text-xs text-ink-muted">A viewer reads; a steward decides.</span>
+          ) : (<>
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onDecide('separate')}>
             <Split className="w-3.5 h-3.5" /> Two people
           </Button>
           <Button size="sm" disabled={busy} onClick={() => onDecide('merge')} className="bg-emerald-600 hover:bg-emerald-700">
             <Check className="w-3.5 h-3.5" /> The same person
           </Button>
+          </>)}
         </div>
       </div>
       </div>
@@ -89,6 +95,7 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
 export default function Reviews() {
   const [pageNo, setPageNo] = useState(1)
   const [active, setActive] = useState(0)
+  const { mayDecide } = useSession()
   const client = useQueryClient()
   const { toast } = useToast()
   const { data, error, isLoading } = useQuery({
@@ -110,7 +117,7 @@ export default function Reviews() {
   // j and k move between reviews; m merges, s keeps apart
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || decide.isPending) return
+      if (e.target instanceof HTMLInputElement || decide.isPending || !mayDecide) return
       const r = reviews[active]
       if (e.key === 'j') setActive((i) => Math.min(i + 1, reviews.length - 1))
       else if (e.key === 'k') setActive((i) => Math.max(i - 1, 0))
@@ -119,7 +126,7 @@ export default function Reviews() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [reviews, active, decide])
+  }, [reviews, active, decide, mayDecide])
   useEffect(() => setActive((i) => Math.min(i, Math.max(reviews.length - 1, 0))), [reviews.length])
 
   return (

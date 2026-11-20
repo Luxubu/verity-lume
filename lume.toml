@@ -9,6 +9,7 @@ postgres = { path = "../lume/packages/postgres" }
 json = { path = "../lume/packages/json" }
 http = { path = "../lume/packages/http" }
 csv = { path = "../lume/packages/csv" }
+crypto = { path = "../lume/packages/crypto" }
 
 [rust]
 rphonetic = "=3.0.6"

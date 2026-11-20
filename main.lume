@@ -8,6 +8,10 @@
 #   lume run -- serve [address]          the API and the web app; 127.0.0.1:8080
 #   lume run -- check                    loads, serves its own client, then stops
 #   lume run -- fixture                  makes data/people.csv again
+#   lume run -- user add <name> <role>   a user: admin, steward or viewer;
+#                                        the password is VERITY_PASSWORD's,
+#                                        or one made up and shown once
+#   lume run -- user list                the users
 #
 # The database is LUME_PG_URL's; everything goes in its schema `mdm`. SSNs
 # are hashed with MDM_SSN_SALT. api.lume lists the routes.
@@ -21,6 +25,8 @@ import csv
 import api
 import fixture
 import store
+import auth
+import crypto
 
 APP = "frontend/dist"
 
@@ -57,34 +63,72 @@ def record(first: Str, last: Str, dob: Str, addr: Str, city: Str, state: Str, zi
 def first_id(r: http.Response or Error, list: Str, key: Str) -> Int =
   r.ok.and_then { |resp| resp.json.ok }.and_then { |j| j.get(list) }.and_then { |j| j.at(0) }.and_then { |j| j.get(key) }.and_then { |j| j.int }.or(0)
 
-def client(base: Str, server: http.Server) -> [Str] or Error:
+# A request as a signed-in browser makes it, its session cookie with it.
+def as_(session: Str, method: Str, url: Str) -> http.Request = http.request(method, url).header("Cookie", "#{auth.SESSION_COOKIE}=#{session}")
+
+def post_as(session: Str, url: Str, doc: Json) -> http.Response or Error =
+  as_(session, "POST", url).with_body(json.show(doc), "application/json").send
+
+# Who `/api/me` says is asking: the name and role, not the id, which a
+# counter gives.
+def me_line(what: Str, r: http.Response or Error) -> Str:
+  match r:
+    Ok(resp) ->
+      j = resp.json.ok
+      who = j.and_then { |d| d.get("username") }.and_then { |v| v.str }.map { |n| "#{n}, #{j.and_then { |d| d.get("role") }.and_then { |v| v.str }.or("?")}" }
+      "#{what}\n  -> #{resp.status} #{who.or(resp.body)}"
+    Error(e) -> "#{what}\n  -> #{e.message}"
+
+# The session a login's answer set, from its `Set-Cookie`.
+def session_of(r: http.Response or Error) -> Str =
+  r.ok.and_then { |resp| resp.header("set-cookie") }.and_then { |c| c.split(";").first }.and_then { |kv| kv.split("=").to_list[1] }.or("")
+
+def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [Str] or Error:
   var seen: [Str] = []
   api_ = "#{base}/api"
   seen.push(line("GET /api/health", http.get("#{api_}/health")))
-  seen.push(line("GET /api/summary", http.get("#{api_}/summary")))
-  ryans = http.get("#{api_}/masters?q=ryan&limit=3")
+  seen.push(line("GET /api/summary, signed in as no one", http.get("#{api_}/summary")))
+  seen.push(line("POST /api/login, a wrong password", http.post_json("#{api_}/login", json.obj([("username", "check-admin".to_json), ("password", "not it at all".to_json)]))))
+  seen.push(line("POST /api/login, a name no one has", http.post_json("#{api_}/login", json.obj([("username", "nobody".to_json), ("password", "not it at all".to_json)]))))
+  viewer_in = http.post_json("#{api_}/login", json.obj([("username", "check-viewer".to_json), ("password", viewer_pw.to_json)]))
+  viewer = session_of(viewer_in)
+  seen.push("POST /api/login, the viewer\n  -> #{viewer_in.map { |r| r.status }.or(0)}, a session cookie: #{viewer.len == 43}, #{viewer_in.ok.and_then { |r| r.header("set-cookie") }.map { |c| c.contains?("HttpOnly") and c.contains?("SameSite=Lax") }.or(false)}")
+  seen.push(me_line("GET /api/me, the viewer", as_(viewer, "GET", "#{api_}/me").send))
+  seen.push(line("POST /api/reviews/1, the viewer", post_as(viewer, "#{api_}/reviews/1", json.obj([("decision", "merge".to_json)]))))
+  seen.push(line("GET /api/users, the viewer", as_(viewer, "GET", "#{api_}/users").send))
+  seen.push(line("POST /api/logout, the viewer", as_(viewer, "POST", "#{api_}/logout").send))
+  seen.push(me_line("GET /api/me, after", as_(viewer, "GET", "#{api_}/me").send))
+  session = session_of(http.post_json("#{api_}/login", json.obj([("username", "Check-Admin".to_json), ("password", admin_pw.to_json)])))
+  made = post_as(session, "#{api_}/keys", json.obj([("name", "check".to_json)]))
+  key = made.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("key") }.and_then { |k| k.str }.or("")
+  seen.push("POST /api/keys\n  -> #{made.map { |r| r.status }.or(0)}, a key: #{key.starts_with?("vl_")}")
+  seen.push(me_line("GET /api/me, by the key", http.request("GET", "#{api_}/me").header("X-API-Key", key).send))
+  seen.push(me_line("GET /api/me, by a key no one made", http.request("GET", "#{api_}/me").header("X-API-Key", "vl_nothing").send))
+  seen.push(me_line("GET /api/me, by Bearer", http.request("GET", "#{api_}/me").header("Authorization", "Bearer #{session}").send))
+  seen.push(line("GET /api/summary", as_(session, "GET", "#{api_}/summary").send))
+  ryans = as_(session, "GET", "#{api_}/masters?q=ryan&limit=3").send
   seen.push(line("GET /api/masters?q=ryan&limit=3", ryans))
   conor = first_id(ryans, "masters", "id")
-  seen.push(line("GET /api/masters/<Conor>", http.get("#{api_}/masters/#{conor}")))
+  seen.push(line("GET /api/masters/<Conor>", as_(session, "GET", "#{api_}/masters/#{conor}").send))
   seen.push(line("POST /api/match, Conor as another source writes him",
-    http.post_json("#{api_}/match", json.obj(record("CONOR", "Ryan", "10/04/1954", "428 Bethel Manor", "Bins ville", "Massachusetts", "50373-0001")))))
+    post_as(session, "#{api_}/match", json.obj(record("CONOR", "Ryan", "10/04/1954", "428 Bethel Manor", "Bins ville", "Massachusetts", "50373-0001")))))
   sheet = csv.read("data/people.csv")?
   his = sheet.rows.find { |r| sheet.value(r, "source_object_id").or("") == "EHR-841eebf5fc1a003c" }.or_error("no Conor")?
   ssn = sheet.value(his, "ssn")?
   seen.push(line("POST /api/records, Conor from a new source",
-    http.post_json("#{api_}/records", json.obj([("source_object_id", "PORTAL-new-0001".to_json), ("ssn", ssn.to_json)] + record("Conor", "Ryan", "1954-10-04", "", "", "", "")))))
-  seen.push(line("POST /api/records, again", http.post_json("#{api_}/records", json.obj([("source_object_id", "PORTAL-new-0001".to_json)] + record("Conor", "Ryan", "", "", "", "", "")))))
-  seen.push(line("POST /api/records, no id", http.post_json("#{api_}/records", json.obj(record("Bo", "Bo", "", "", "", "", "")))))
-  reviews = http.get("#{api_}/reviews?limit=1")
+    post_as(session, "#{api_}/records", json.obj([("source_object_id", "PORTAL-new-0001".to_json), ("ssn", ssn.to_json)] + record("Conor", "Ryan", "1954-10-04", "", "", "", "")))))
+  seen.push(line("POST /api/records, again", post_as(session, "#{api_}/records", json.obj([("source_object_id", "PORTAL-new-0001".to_json)] + record("Conor", "Ryan", "", "", "", "", "")))))
+  seen.push(line("POST /api/records, no id", post_as(session, "#{api_}/records", json.obj(record("Bo", "Bo", "", "", "", "", "")))))
+  reviews = as_(session, "GET", "#{api_}/reviews?limit=1").send
   seen.push(line("GET /api/reviews?limit=1", reviews))
   first = first_id(reviews, "reviews", "id")
   merge = json.obj([("decision", "merge".to_json)])
-  seen.push(line("POST /api/reviews/<first> merge", http.post_json("#{api_}/reviews/#{first}", merge)))
-  seen.push(line("POST /api/reviews/<first> again", http.post_json("#{api_}/reviews/#{first}", merge)))
+  seen.push(line("POST /api/reviews/<first> merge", post_as(session, "#{api_}/reviews/#{first}", merge)))
+  seen.push(line("POST /api/reviews/<first> again", post_as(session, "#{api_}/reviews/#{first}", merge)))
   # the history without its times, which differ each run
-  decided = http.get("#{api_}/history").ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([])
+  decided = as_(session, "GET", "#{api_}/history").send.ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([])
   seen.push("GET /api/history\n  -> #{decided.map { |d| "#{d.get("state").and_then { |s| s.str }.or("?")} #{d.get("a").and_then { |s| s.str }.or("?")} + #{d.get("b").and_then { |s| s.str }.or("?")}, at a time: #{d.get("at_ms").and_then { |t| t.int }.map { |t| t > 0 }.or(false)}" }.to_list}")
-  seen.push(line("GET /api/nothing", http.get("#{api_}/nothing")))
+  seen.push(line("GET /api/nothing", as_(session, "GET", "#{api_}/nothing").send))
   for path in ["/", "/masters/1", "/reviews"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")
@@ -92,6 +136,21 @@ def client(base: Str, server: http.Server) -> [Str] or Error:
   Ok(seen)
 
 # --- the commands ---------------------------------------------------------------
+
+def users(db: Db, args: [Str]) -> () or Error:
+  match args:
+    ["add", name, role_name] ->
+      given = Env.get("VERITY_PASSWORD")
+      password = given.or(crypto.token(12))
+      u = auth.add_user(db, name, password, role_name)?
+      puts "added #{u.username}, #{u.role.name}#{if given == None: ", password: #{password} (shown this once)" else: ""}"
+    ["list"] ->
+      for u in auth.users(db)?:
+        puts "#{u.username.pad_right(20)} #{u.role.name}"
+    _ ->
+      warn "usage: verity-lume user add <name> <role>  |  user list"
+      Env.exit(2)
+  ()
 
 def load(db: Db, path: Str) -> () or Error:
   report(store.load(db, store.read_csv(path)?)?)
@@ -105,7 +164,9 @@ async def main -> () or Error:
     return Ok(())
   url = Env.get("LUME_PG_URL").or_error("set LUME_PG_URL to a PostgreSQL database")?
   db = postgres.pool(url, 8)?
+  auth.prepare(db)?
   match args:
+    ["user", ..rest] -> users(db, rest)
     ["load", path] -> load(db, path)
     ["serve"] | ["serve", _] ->
       address = args[1].or("127.0.0.1:8080")
@@ -114,12 +175,20 @@ async def main -> () or Error:
       await serve(server, db)
     ["check"] ->
       load(db, "data/people.csv")?
+      # users of its own, for this check alone, removed after
+      for u in auth.users(db)?:
+        _ = auth.remove_user(db, u.id) if u.username.starts_with?("check-")
+      (admin_pw, viewer_pw) = (crypto.token(16), crypto.token(16))
+      auth.add_user(db, "check-admin", admin_pw, "admin")?
+      auth.add_user(db, "check-viewer", viewer_pw, "viewer")?
       server = http.listen("127.0.0.1:0")?
-      asking = spawn: client("http://#{server.address}", server)
+      asking = spawn: client("http://#{server.address}", server, admin_pw, viewer_pw)
       await serve(server, db)?
+      for u in auth.users(db)?:
+        _ = auth.remove_user(db, u.id) if u.username.starts_with?("check-")
       for l in (await asking)?:
         puts l
       ()
     _ ->
-      warn "usage: verity-lume load <file.csv>  |  serve [address]  |  check  |  fixture"
+      warn "usage: verity-lume load <file.csv>  |  serve [address]  |  check  |  fixture  |  user add <name> <role>  |  user list"
       Env.exit(2)
