@@ -34,6 +34,42 @@ import store.Master
 import auth
 import auth.User
 
+# What a client sends. Each is read with the `from_json` its fields give it,
+# and each type the API answers with is written with the `to_json` they give:
+# a `User`, a `Key`, the `Summary`. Only the views below, which work out
+# what they show, are written by hand.
+
+struct SignIn:
+  username: Str
+  password: Str
+
+struct NewUser:
+  username: Str
+  password: Str
+  role: auth.Role
+
+struct NewKey:
+  name: Str
+
+enum Decision:
+  Merge
+  Separate
+
+struct Decide:
+  decision: Decision
+
+# a record as a source sends it: Verity's column names, each optional
+struct RecordIn:
+  source_object_id: Str?
+  ssn: Str?
+  first_name: Str?
+  last_name: Str?
+  dob: Str?
+  addr_line1: Str?
+  city: Str?
+  state: Str?
+  zip: Str?
+
 def problem(status: Int, why: Str) -> http.Reply =
   http.reply_json(status, json.obj([("error", why.to_json)]))
 
@@ -64,39 +100,20 @@ def review_json(r: store.Review) -> Json =
     ("a", person_json(r.a)), ("b", person_json(r.b)), ("master_a", r.ma.to_json), ("master_b", r.mb.to_json),
   ])
 
-def decided_json(d: store.Decided) -> Json =
-  json.obj([
-    ("id", d.id.to_json), ("rule", d.rule.to_json), ("score", round3(d.score).to_json), ("state", d.state.to_json),
-    ("a", d.a.to_json), ("b", d.b.to_json), ("at_ms", d.at_ms.to_json),
-  ])
-
 def pass_json(id: Str, master: Int, p: Pass) -> Json =
   json.obj([
     ("id", id.to_json), ("master", master.to_json), ("rule", p.rule.to_json), ("score", round3(p.score).to_json),
     ("matched", p.matched.to_json), ("auto_merge", p.auto_merge.to_json),
   ])
 
-def pairs_json(pairs: [(Str, Int)]) -> Json = pairs.map { |k, n| json.obj([("name", k.to_json), ("count", n.to_json)]) }.to_list.to_json
+def incoming(r: RecordIn, id: Str) -> Person =
+  person.with_ssn(
+    id, r.ssn.or(""), r.first_name.or(""), r.last_name.or(""), r.dob.or(""),
+    r.addr_line1.or(""), r.city.or(""), r.state.or(""), r.zip.or(""),
+  )
 
-def summary_json(s: store.Summary) -> Json =
-  json.obj([
-    ("records", s.records.to_json), ("masters", s.masters.to_json), ("open_reviews", s.open.to_json), ("decided", s.decided.to_json),
-    ("by_source", pairs_json(s.by_source)), ("by_rule", pairs_json(s.by_rule)),
-    ("by_size", s.by_size.map { |size, n| json.obj([("size", size.to_json), ("count", n.to_json)]) }.to_list.to_json),
-  ])
-
-# A record as a client sends it: Verity's column names, each optional but
-# the id where one is needed.
-def incoming(doc: Json, id: Str) -> Person or Error =
-  Ok(person.with_ssn(
-    id, doc.opt_str("ssn")?.or(""),
-    doc.opt_str("first_name")?.or(""), doc.opt_str("last_name")?.or(""), doc.opt_str("dob")?.or(""),
-    doc.opt_str("addr_line1")?.or(""), doc.opt_str("city")?.or(""), doc.opt_str("state")?.or(""),
-    doc.opt_str("zip")?.or(""),
-  ))
-
-def match_record(db: Db, doc: Json) -> Json or Error:
-  p = incoming(doc, "incoming")?
+def match_record(db: Db, r: RecordIn) -> Json or Error:
+  p = incoming(r, "incoming")
   keys = p.block_keys
   found = store.candidates(db, keys)?
   var scored: [(Str, Int, Pass)] = []
@@ -120,20 +137,14 @@ def ok_json(r: Json or Error) -> http.Reply:
     Ok(j) -> http.reply_json(200, j)
     Error(e) -> problem(500, e.message)
 
-def user_json(u: User) -> Json = json.obj([("id", u.id.to_json), ("username", u.username.to_json), ("role", u.role.name.to_json)])
-
-def key_json(k: auth.Key) -> Json =
-  json.obj([("id", k.id.to_json), ("name", k.name.to_json), ("owner", k.owner.to_json), ("created_ms", k.created_ms.to_json), ("last_used_ms", k.last_used_ms.to_json)])
-
 def denied(u: User, what: Str) -> http.Reply = problem(403, "#{u.username} is a #{u.role.name}, and #{what}")
 
 def login(db: Db, req: http.Incoming) -> http.Reply:
-  body = req.json.and_then { |d| Ok((d.need_str("username")?, d.need_str("password")?)) }
-  match body:
+  match req.json.and_then { |d| SignIn.from_json(d) }:
     Error(e) -> problem(400, e.message)
-    Ok((name, password)) ->
-      match auth.log_in(db, name, password):
-        Ok((token, u)) -> http.reply_json(200, user_json(u)).set_cookie(auth.SESSION_COOKIE, token, auth.SESSION_SECONDS)
+    Ok(s) ->
+      match auth.log_in(db, s.username, s.password):
+        Ok((token, u)) -> http.reply_json(200, u.to_json).set_cookie(auth.SESSION_COOKIE, token, auth.SESSION_SECONDS)
         Error(e) if e.message.contains?("do not match") -> problem(401, e.message)
         Error(e) -> problem(500, e.message)
 
@@ -152,20 +163,20 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
   if not u.role.may_admin?:
     return denied(u, "only an admin keeps the users and keys")
   match (req.method, parts):
-    ("GET", ["users"]) -> ok_json(auth.users(db).map { |us| us.map(user_json).to_list.to_json })
+    ("GET", ["users"]) -> ok_json(auth.users(db).map { |us| us.to_json })
     ("POST", ["users"]) ->
-      made = req.json.and_then { |d| auth.add_user(db, d.need_str("username")?, d.need_str("password")?, d.need_str("role")?) }
+      made = req.json.and_then { |d| NewUser.from_json(d) }.and_then { |n| auth.add_user(db, n.username, n.password, n.role.name) }
       match made:
-        Ok(nu) -> http.reply_json(201, user_json(nu))
+        Ok(nu) -> http.reply_json(201, nu.to_json)
         Error(e) -> problem(if e.message.contains?("already"): 409 else: 400, e.message)
     ("DELETE", ["users", id]) ->
       match id.to_int:
         Ok(n) if n == u.id -> problem(400, "an admin cannot remove themselves")
         Ok(n) -> if auth.remove_user(db, n).or(false): http.reply(204, "") else: problem(404, "no user #{id}")
         Error(_) -> problem(404, "no user #{id}")
-    ("GET", ["keys"]) -> ok_json(auth.keys(db).map { |ks| ks.map(key_json).to_list.to_json })
+    ("GET", ["keys"]) -> ok_json(auth.keys(db).map { |ks| ks.to_json })
     ("POST", ["keys"]) ->
-      made = req.json.and_then { |d| d.need_str("name") }.and_then { |name| auth.add_key(db, u, name) }
+      made = req.json.and_then { |d| NewKey.from_json(d) }.and_then { |k| auth.add_key(db, u, k.name) }
       match made:
         Ok((id, key)) -> http.reply_json(201, json.obj([("id", id.to_json), ("key", key.to_json), ("note", "shown this once; keep it now".to_json)]))
         Error(e) -> problem(400, e.message)
@@ -177,10 +188,10 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
 
 def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
   match (req.method, parts):
-    ("GET", ["me"]) -> http.reply_json(200, user_json(u))
+    ("GET", ["me"]) -> http.reply_json(200, u.to_json)
     (_, ["users"] | ["users", _] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
     ("POST", ["records"] | ["reviews", _]) if not u.role.may_decide? -> denied(u, "only a steward or an admin changes the records")
-    ("GET", ["summary"]) -> ok_json(store.summary(db).map(summary_json))
+    ("GET", ["summary"]) -> ok_json(store.summary(db).map { |s| s.to_json })
     ("GET", ["masters"]) ->
       q = http.value(req.params.or([]), "q").or("")
       page = store.masters(db, q, number(req, "limit", 25, 100).max(1), number(req, "offset", 0, 1000000))
@@ -201,14 +212,15 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Ok(None)    -> problem(404, "no record #{id}")
         Error(e)    -> problem(500, e.message)
     ("POST", ["match"]) ->
-      match req.json:
+      match req.json.and_then { |d| RecordIn.from_json(d) }:
         Error(e) -> problem(400, e.message)
-        Ok(doc) -> ok_json(match_record(db, doc))
+        Ok(r) -> ok_json(match_record(db, r))
     ("POST", ["records"]) ->
-      match req.json.and_then { |doc| doc.need_str("source_object_id").and_then { |id| incoming(doc, id.trim) } }:
+      match req.json.and_then { |d| RecordIn.from_json(d) }:
         Error(e) -> problem(400, e.message)
-        Ok(p) if p.id == "" -> problem(400, "a record needs a `source_object_id`")
-        Ok(p) ->
+        Ok(r) if r.source_object_id.or("").trim == "" -> problem(400, "`source_object_id` is missing")
+        Ok(r) ->
+          p = incoming(r, r.source_object_id.or("").trim)
           match store.add(db, p):
             Ok(a) -> http.reply_json(201, json.obj([("id", p.id.to_json), ("master", a.master.to_json), ("how", a.how.to_json)]))
             Error(e) if e.message.contains?("already") -> problem(409, e.message)
@@ -217,20 +229,17 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
       page = store.reviews(db, number(req, "limit", 20, 100).max(1), number(req, "offset", 0, 1000000))
       ok_json(page.map { |rs, total| json.obj([("total", total.to_json), ("reviews", rs.map(review_json).to_list.to_json)]) })
     ("POST", ["reviews", id]) ->
-      decision = req.json.and_then { |doc| doc.need_str("decision") }
-      match (id.to_int, decision):
+      match (id.to_int, req.json.and_then { |d| Decide.from_json(d) }):
         (Error(_), _) -> problem(404, "no review #{id}")
         (_, Error(e)) -> problem(400, e.message)
         (Ok(n), Ok(d)) ->
-          if d != "merge" and d != "separate":
-            return problem(400, "a decision is `merge` or `separate`, not `#{d}`")
-          match store.decide(db, n, d == "merge"):
+          match store.decide(db, n, d.decision == Decision.Merge):
             Ok(what) -> http.reply_json(200, json.obj([("result", what.to_json)]))
             Error(e) if e.message.starts_with?("no review") -> problem(404, e.message)
             Error(e) if e.message.contains?("decided already") -> problem(409, e.message)
             Error(e) -> problem(500, e.message)
     ("GET", ["history"]) ->
-      ok_json(store.history(db, number(req, "limit", 50, 500).max(1)).map { |ds| ds.map(decided_json).to_list.to_json })
+      ok_json(store.history(db, number(req, "limit", 50, 500).max(1)).map { |ds| ds.to_json })
     (_, ["masters"] | ["records"] | ["reviews"] | ["match"]) -> problem(405, "#{req.method} is not one of this path's methods")
     _ -> problem(404, "no such API: #{req.method} #{req.path}")
 

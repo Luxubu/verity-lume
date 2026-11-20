@@ -297,21 +297,31 @@ pub struct Decided:
 
 pub def history(db: Db, limit: Int) -> [Decided] or Error =
   db.query("""
-    SELECT id, rule, score, state, a, b, decided_at FROM mdm.review
+    SELECT id, rule, round(score::numeric, 3)::float8 AS score, state, a, b, decided_at FROM mdm.review
     WHERE state <> 'open' ORDER BY decided_at DESC, id DESC LIMIT $1
     """, [limit.sql])?.try_map do |r|
     Decided(id: r.int("id")?, rule: r.str("rule")?, score: r.float("score")?, state: r.str("state")?,
       a: r.str("a")?, b: r.str("b")?, at_ms: r.time_ms("decided_at")?)
 
-# What the dashboard shows: counts, then what each was made of.
+# What the dashboard shows: counts, then what each was made of. It goes to
+# the web app as it is: its JSON is its fields.
 pub struct Summary:
   records: Int
   masters: Int
-  open: Int
+  open_reviews: Int
   decided: Int
-  by_source: [(Str, Int)]
-  by_rule: [(Str, Int)]
-  by_size: [(Int, Int)]
+  by_source: [Count]
+  by_rule: [Count]
+  by_size: [SizeCount]
+
+pub struct Count:
+  name: Str
+  count: Int
+
+# how many masters are made of `size` records
+pub struct SizeCount:
+  size: Int
+  count: Int
 
 pub def summary(db: Db) -> Summary or Error:
   (records, masters, open) = stats(db)?
@@ -320,10 +330,10 @@ pub def summary(db: Db) -> Summary or Error:
   rules = db.query("SELECT coalesce(joined_by, 'first of its master') AS rule, count(*)::int AS n FROM mdm.person GROUP BY 1 ORDER BY 2 DESC, 1", [])?
   sizes = db.query("SELECT records AS size, count(*)::int AS n FROM mdm.master GROUP BY 1 ORDER BY 1", [])?
   Ok(Summary(
-    records: records, masters: masters, open: open, decided: decided,
-    by_source: sources.try_map { |r| Ok((r.str("source")?, r.int("n")?)) }?,
-    by_rule: rules.try_map { |r| Ok((r.str("rule")?, r.int("n")?)) }?,
-    by_size: sizes.try_map { |r| Ok((r.int("size")?, r.int("n")?)) }?,
+    records: records, masters: masters, open_reviews: open, decided: decided,
+    by_source: sources.try_map { |r| Ok(Count(name: r.str("source")?, count: r.int("n")?)) }?,
+    by_rule: rules.try_map { |r| Ok(Count(name: r.str("rule")?, count: r.int("n")?)) }?,
+    by_size: sizes.try_map { |r| Ok(SizeCount(size: r.int("size")?, count: r.int("n")?)) }?,
   ))
 
 pub def stats(db: Db) -> (Int, Int, Int) or Error:
