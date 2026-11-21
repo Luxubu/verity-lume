@@ -141,12 +141,8 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
   var t = Time.now_ms
   db.batch(SCHEMA)?
   # the block keys first, on a table with no index yet: the pairs come from them
-  var keys = 0
-  var from = 0
-  while from < people.len:
-    # a part at a time: a million records have millions of keys
-    keys += db.copy("mdm.block (key, person_id)", people.skip(from).take(50000).flat_map { |p| p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list })?
-    from += 50000
+  # made as they are sent: a million records have millions of keys
+  keys = db.copy("mdm.block (key, person_id)", people.flat_map { |p| p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list })?
   t = took("block keys kept", t, [("keys", keys.to_s)])
   # each record's place in `people`, by its id
   var at: {Str: Int} = {}

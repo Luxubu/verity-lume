@@ -34,7 +34,7 @@ holds after it:
 | step | seconds | memory after |
 |---|---:|---:|
 | the file read and normalized | 6.6 | 0.41 GB |
-| 3,295,650 block keys kept | 5.5 | 0.52 GB |
+| 3,295,650 block keys kept | 5.2 | 0.41 GB |
 | 1,045,406 pairs found (SQL, read as they arrive) | 7.2 | 0.85 GB |
 | the pairs scored under the rules: 972,980 matched | 4.1 | 1.04 GB |
 | master records planned: 478,010 | 1.3 | 1.40 GB |
@@ -53,9 +53,10 @@ changed:
   set by an `UPDATE` of a million rows (39 s); the masters are now worked
   out first, and each record goes in with its own.
 - **What is loaded is not held whole.** The pairs are read as they arrive
-  (`Db.each`), the block keys go in parts, and a chain handed to
-  `db.copy` is walked as it is sent — Lume had worked out every row of it
-  first, a compiler fault this found.
+  (`Db.each`), and a chain handed to `db.copy` is walked as it is sent —
+  Lume had worked out every row of it first, and `flat_map` always made a
+  list, two compiler faults this found (fixed in Lume's milestones 156 and
+  157). The 3.3 million block keys now take 4 MB on the way in.
 - **Each record is held once**, found by its place rather than copied into
   a map beside the list.
 
