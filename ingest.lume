@@ -199,7 +199,8 @@ pub def reasons(r: Record, ssn_given: Bool, ssn_hash: Str?) -> [Str]:
   out.push("no name: neither a first nor a last") if normalize.first_name(r.first_name) == None and normalize.last_name(r.last_name) == None
   out.push("the birth date `#{r.dob.trim}` is not one: write it 1980-01-15 or 01/15/1980") if not r.dob.trim.empty? and normalize.dob(r.dob) == None
   out.push("the SSN is not nine digits of a number that is issued, and was not kept") if ssn_given and ssn_hash == None
-  out.push("the ZIP `#{r.zip.trim}` has fewer than five digits") if not r.zip.trim.empty? and normalize.zip(r.zip) == None
+  # a ZIP of fewer than five digits — one whose leading zeros a spreadsheet
+  # dropped, as `718` — is kept as no ZIP, as Verity keeps it, not held
   out.push("the state `#{r.state.trim}` is not one of the United States'") if not r.state.trim.empty? and normalize.city_state("x", r.state) == None
   out
 
@@ -356,8 +357,7 @@ test "what keeps a record out":
   bad = Record(source_object_id: "", first_name: " ", last_name: "", dob: "1815-13", addr_line1: "", city: "", state: "Narnia", zip: "123")
   assert reasons(bad, true, None) == [
     "no id", "no name: neither a first nor a last", "the birth date `1815-13` is not one: write it 1980-01-15 or 01/15/1980",
-    "the SSN is not nine digits of a number that is issued, and was not kept", "the ZIP `123` has fewer than five digits",
-    "the state `Narnia` is not one of the United States'",
+    "the SSN is not nine digits of a number that is issued, and was not kept", "the state `Narnia` is not one of the United States'",
   ]
 
 test "a record's id":

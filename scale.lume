@@ -1,0 +1,68 @@
+# scale.lume — a file of many records for a scale test, made from one of
+# Verity's (its test_100k.csv): `copies` populations, each the file's people
+# as they are, but born some years apart, living at other numbers of their
+# streets, and with ids of their own. So each copy keeps the file's own
+# duplicates — the same person from several sources — and no record of one
+# copy is anyone in another. Each record gets an SSN, made up as fixture.lume
+# makes one, and the same faults one in ten has there.
+#
+#   lume run -- scale ../verity/test_100k.csv 10 data/people_1m.csv
+
+import csv
+import fixture
+
+def shifted(dob: Str, copy: Int) -> Str:
+  return dob if copy == 0
+  match Time.parse(dob, "%Y-%m-%d"):
+    # each copy two years and a few days on: the same days of birth never
+    # meet again in another copy
+    Ok(t) -> Time.format(t + copy * (730 + 13) * 86400, "%Y-%m-%d")
+    Error(_) -> dob
+
+pub def make(source: Str, copies: Int, out: Str) -> Int or Error:
+  File.write(out, "")?
+  var header: [Str] = []
+  var rows: [[Str]] = []
+  for got in csv.each(source):
+    (_, row) = got?
+    if header.empty?:
+      header = row
+    else:
+      rows.push(row)
+  return Error("#{source} has no header") if header.empty?
+  (id, first, last, dob, last4, member, addr) = (index(header, "source_object_id")?, index(header, "first_name")?, index(header, "last_name")?, index(header, "dob")?, index(header, "ssn_last4")?, index(header, "member_id")?, index(header, "addr_line1")?)
+  File.append(out, csv.line(header + ["ssn"]) + "\n")?
+  var n = 0
+  var copy = 0
+  while copy < copies:
+    var text = ""
+    for i, row in rows.enumerate:
+      var r = row
+      if copy > 0:
+        r[id] = "#{r.at(id)}c#{copy}"
+        r[member] = r.at(id)
+        r[dob] = shifted(r.at(dob), copy)
+        r[addr] = if r.at(addr).empty?: "" else: "#{copy}#{r.at(addr)}"
+      var ssn = fixture.ssn_for(r.at(first), r.at(last), r.at(dob), r.at(last4))
+      fault = ((n + i) * 7919) % 100
+      if fault < 4:
+        ssn = ""
+      elif fault < 7:
+        ssn = ssn.slice(0, 4) + ssn.slice(5, 1) + ssn.slice(4, 1) + ssn.slice(6, ssn.len - 6)
+      elif fault < 10 and r.at(first).len > 3:
+        r[first] = r.at(first).slice(0, r.at(first).len - 1)
+      r.push(ssn)
+      text += csv.line(r) + "\n"
+      if text.len > 4 * 1024 * 1024:
+        File.append(out, text)?
+        text = ""
+    File.append(out, text)?
+    n += rows.len
+    copy += 1
+  n
+
+def index(header: [Str], name: Str) -> Int or Error = header.index_of(name).or_error("no column `#{name}`")
+
+test "a copy is another population, born later":
+  assert shifted("1983-02-17", 0) == "1983-02-17"
+  assert shifted("1983-02-17", 1) == "1985-03-01"

@@ -5,9 +5,13 @@
 # in front, built into frontend/dist.
 #
 #   lume run -- load data/people.csv     loads records afresh, then reports
+#   lume run -- batch <file.csv> <source>   a file read in a batch, into the
+#                                        records there are, as an upload is
 #   lume run -- serve [address]          the API and the web app; 127.0.0.1:8080
 #   lume run -- check                    loads, serves its own client, then stops
 #   lume run -- fixture                  makes data/people.csv again
+#   lume run -- scale <csv> <n> <out>    a file of n copies of a file of Verity's,
+#                                        each a population of its own: a scale test
 #   lume run -- user add <name> <role>   a user: admin, steward or viewer;
 #                                        the password is VERITY_PASSWORD's,
 #                                        or one made up and shown once
@@ -28,6 +32,8 @@ import store
 import auth
 import crypto
 import log
+import scale
+import ingest
 
 APP = "frontend/dist"
 
@@ -217,12 +223,41 @@ def users(db: Db, args: [Str]) -> () or Error:
       Env.exit(2)
   ()
 
+# A file read in a batch, as one uploaded is, its columns mapped by their
+# names: into the records there are, each row checked, kept and matched.
+def batch(db: Db, path: Str, source: Str) -> () or Error:
+  up = ingest.new_upload()
+  Dir.make(ingest.upload_dir(up))?
+  File.write(Path.join(ingest.upload_dir(up), "1-#{Path.base(path)}"), File.read(path)?)?
+  seen = ingest.look(up, Path.base(path))?
+  (id, file) = ingest.begin(db, up, source, seen.mapping, "the command line")?
+  t = Time.now_ms
+  ingest.run(db, id, file, ingest.source_name(source)?, seen.mapping)?
+  b = ingest.batch(db, id)?.or_error("batch #{id} is gone")?
+  ms = (Time.now_ms - t).max(1)
+  puts "batch #{id}, #{b.state}: #{b.rows} rows in #{ms / 1000}.#{(ms % 1000) / 100} s, #{b.rows * 1000 / ms} a second: #{b.merged} merged, #{b.new_masters} new masters, #{b.for_review} for review, #{b.quarantined} kept out"
+  ()
+
 def load(db: Db, path: Str) -> () or Error:
-  report(store.load(db, store.read_csv(path)?)?)
+  t = Time.now_ms
+  people = store.read_csv(path)?
+  rss = match Process.run("sh", ["-c", "ps -o rss= -p $PPID"]):
+    Ok((_, out, _)) -> out.trim
+    Error(_) -> "?"
+  log.info("file read and normalized", [("ms", (Time.now_ms - t).to_s), ("rss_kb", rss), ("records", people.len.to_s)])
+  report(store.load(db, people)?)
+  log.info("loaded", [("ms", (Time.now_ms - t).to_s)])
   ()
 
 async def main -> () or Error:
   args = Env.args
+  match args:
+    ["scale", source, copies, out] ->
+      t = Time.now_ms
+      n = scale.make(source, copies.to_int?, out)?
+      puts "made #{out}: #{n} records in #{(Time.now_ms - t) / 1000} s"
+      return Ok(())
+    _ -> ()
   if args == ["fixture"]:
     File.write("data/people.csv", fixture.make(File.read("data/source.csv")?)?)?
     puts "made data/people.csv"
@@ -233,6 +268,7 @@ async def main -> () or Error:
   match args:
     ["user", ..rest] -> users(db, rest)
     ["load", path] -> load(db, path)
+    ["batch", path, source] -> batch(db, path, source)
     ["serve"] | ["serve", _] ->
       address = args[1].or("127.0.0.1:8080")
       server = http.listen(address)?.whole_bodies(WHOLE)

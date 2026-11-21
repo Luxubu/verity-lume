@@ -13,7 +13,7 @@ def mix(text: Str) -> Int = text.chars.fold(17) { |h, c| (h * 31 + c.code) % 100
 
 # A made-up SSN for a person: a block the SSA issues (001–665), and the
 # source's last four digits.
-def ssn_for(first: Str, last: Str, dob: Str, last4: Str) -> Str:
+pub def ssn_for(first: Str, last: Str, dob: Str, last4: Str) -> Str:
   h = mix("#{first}|#{last}|#{dob}")
   area = 1 + h % 665
   group = 1 + (h / 665) % 99

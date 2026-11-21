@@ -67,7 +67,8 @@ answered; its page shows how far it has got. Each row is checked first:
 - an id, and a first or a last name;
 - a birth date that is one, as `1980-01-15` or `01/15/1980`;
 - an SSN, if it has one, of nine digits and a number that is issued;
-- a ZIP of five digits, and a state that is one of the United States';
+- a state that is one of the United States' (a ZIP of fewer than five
+  digits is kept as no ZIP, as Verity keeps it);
 - an id no record has already.
 
 A row that passes is kept, scored and merged as any record is: into a
@@ -109,6 +110,14 @@ schema, `mdm`, is made afresh by a load.
 and each batch it reads, to standard error. `LUME_LOG=debug` adds the web
 app's own files, `LUME_LOG=warning` keeps only what is wrong, and
 `LUME_LOG_FORMAT=json` writes JSON lines for a program that reads them.
+
+## A million records
+
+`docs/SCALE.md` is what it does with a million records — loaded afresh in
+40 s, and a file into them at 319 rows a second — and how to measure it
+again: `lume run -- scale ../verity/test_100k.csv 10 data/people_1m.csv`,
+then `lume run -- load data/people_1m.csv`, and `lume run -- batch <file>
+<source>` for a file into them.
 
 ## Tests
 

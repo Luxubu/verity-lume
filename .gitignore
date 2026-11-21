@@ -5,3 +5,6 @@ frontend/dist/
 .DS_Store
 .local/
 uploads/
+data/*_1m.csv
+data/people_*k.csv
+data/delta_*.csv

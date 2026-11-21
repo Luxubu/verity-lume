@@ -10,6 +10,7 @@ import person.Person
 import rules
 import cluster
 import cluster.Scored
+import log
 
 SCHEMA = """
   DROP SCHEMA IF EXISTS mdm CASCADE;
@@ -25,7 +26,7 @@ SCHEMA = """
     records    int NOT NULL
   );
   CREATE TABLE mdm.person (
-    id         text PRIMARY KEY,
+    id         text NOT NULL,
     ssn_hash   text,
     first_name text,
     last_name  text,
@@ -33,19 +34,17 @@ SCHEMA = """
     address    text,
     city_state text,
     zip        text,
-    master_id  int REFERENCES mdm.master (id),
+    master_id  int,
     joined_by  text
   );
-  CREATE INDEX person_master ON mdm.person (master_id);
   CREATE TABLE mdm.block (
     key       text NOT NULL,
-    person_id text NOT NULL REFERENCES mdm.person (id)
+    person_id text NOT NULL
   );
-  CREATE INDEX block_key ON mdm.block (key);
   CREATE TABLE mdm.review (
     id         serial PRIMARY KEY,
-    a          text NOT NULL REFERENCES mdm.person (id),
-    b          text NOT NULL REFERENCES mdm.person (id),
+    a          text NOT NULL,
+    b          text NOT NULL,
     rule       text NOT NULL,
     score      double precision NOT NULL,
     state      text NOT NULL DEFAULT 'open',
@@ -77,19 +76,38 @@ SCHEMA = """
   CREATE INDEX quarantine_batch ON mdm.quarantine (batch_id);
   """
 
-# The records of a CSV file with Verity's columns, normalized.
+# What the records' tables are kept by, made once they are loaded: an index
+# made at once is many times quicker than one kept up a row at a time, and
+# so is a key checked once over a whole table.
+KEYS = """
+  ALTER TABLE mdm.person ADD PRIMARY KEY (id);
+  ALTER TABLE mdm.person ADD FOREIGN KEY (master_id) REFERENCES mdm.master (id);
+  CREATE INDEX person_master ON mdm.person (master_id);
+  CREATE INDEX block_key ON mdm.block (key);
+  ALTER TABLE mdm.block ADD FOREIGN KEY (person_id) REFERENCES mdm.person (id);
+  ALTER TABLE mdm.review ADD FOREIGN KEY (a) REFERENCES mdm.person (id);
+  ALTER TABLE mdm.review ADD FOREIGN KEY (b) REFERENCES mdm.person (id);
+  ANALYZE mdm.person;
+  ANALYZE mdm.block;
+  ANALYZE mdm.master;
+  """
+
+# The records of a CSV file with Verity's columns, normalized, the file read
+# a row at a time.
 pub def read_csv(path: Str) -> [Person] or Error:
-  sheet = csv.read(path)?
-  id = sheet.column("source_object_id")?
-  ssn = sheet.column("ssn")?
-  first = sheet.column("first_name")?
-  last = sheet.column("last_name")?
-  dob = sheet.column("dob")?
-  addr = sheet.column("addr_line1")?
-  city = sheet.column("city")?
-  state = sheet.column("state")?
-  zip = sheet.column("zip")?
-  Ok(sheet.rows.map { |r| person.with_ssn(r.at(id), r.at(ssn), r.at(first), r.at(last), r.at(dob), r.at(addr), r.at(city), r.at(state), r.at(zip)) }.to_list)
+  var header: [Str] = []
+  var at: [Int] = []
+  var out: [Person] = []
+  for got in csv.each(path):
+    (line, r) = got?
+    if header.empty?:
+      header = r
+      for name in ["source_object_id", "ssn", "first_name", "last_name", "dob", "addr_line1", "city", "state", "zip"]:
+        at.push(header.index_of(name).or_error("#{path} has no column `#{name}`")?)
+      next
+    return Error("#{path}: line #{line} has #{r.len} fields, and the header has #{header.len}") if r.len != header.len
+    out.push(person.with_ssn(r.at(at.at(0)), r.at(at.at(1)), r.at(at.at(2)), r.at(at.at(3)), r.at(at.at(4)), r.at(at.at(5)), r.at(at.at(6)), r.at(at.at(7)), r.at(at.at(8))))
+  out
 
 def fields(p: Person) -> [postgres.Value] = [p.first_name.sql, p.last_name.sql, p.dob.sql, p.address.sql, p.city_state.sql, p.zip.sql]
 
@@ -120,57 +138,83 @@ pub struct Loaded:
 # pair that shares one, joins what may be merged into master records, and
 # keeps the pairs a steward is to decide.
 pub def load(db: Db, people: [Person]) -> Loaded or Error:
+  var t = Time.now_ms
   db.batch(SCHEMA)?
-  db.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip)", people.map { |p| [p.id.sql, p.ssn_hash.sql] + fields(p) })?
-  keys = db.copy("mdm.block (key, person_id)", people.flat_map { |p| p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list })?
-  var by_id: {Str: Person} = {}
-  for p in people:
-    by_id[p.id] = p
+  # the block keys first, on a table with no index yet: the pairs come from them
+  var keys = 0
+  var from = 0
+  while from < people.len:
+    # a part at a time: a million records have millions of keys
+    keys += db.copy("mdm.block (key, person_id)", people.skip(from).take(50000).flat_map { |p| p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list })?
+    from += 50000
+  t = took("block keys kept", t, [("keys", keys.to_s)])
+  # each record's place in `people`, by its id
+  var at: {Str: Int} = {}
+  for i, p in people.enumerate:
+    at[p.id] = i
+  found = pairs(db)?
+  t = took("pairs found", t, [("pairs", found.len.to_s)])
   var scored: [Scored] = []
   var verdicts: {Str: Int} = {}
-  found = pairs(db)?
   for a, b in found:
-    verdict = match rules.best(by_id[a].or_error("no #{a}")?, by_id[b].or_error("no #{b}")?):
+    pa = people[at[a].or_error("no #{a}")?].or_error("no #{a}")?
+    pb = people[at[b].or_error("no #{b}")?].or_error("no #{b}")?
+    verdict = match rules.best(pa, pb):
       Some(p) if p.matched ->
         scored.push(Scored(a: a, b: b, pass: p))
         "#{p.rule}#{if p.auto_merge: " (merge)" else: " (review)"}"
       Some(_) -> "no rule met"
       None -> "no rule could judge"
     verdicts[verdict] = verdicts[verdict].or(0) + 1
+  t = took("pairs scored", t, [("matched", scored.len.to_s)])
   plan = cluster.plan(people.map { |p| p.id }.to_list, scored)
-  # the masters, numbered in the order of their first records
+  t = took("masters planned", t, [("masters", plan.masters.len.to_s)])
+  # the masters, numbered in the order of their first records; each record's
+  # master, by its place
   masters = plan.masters.sort_by { |m| m.first.or("") }
-  var ids: [Str] = []
-  var nums: [Int] = []
-  var how: [Str] = []
+  var master_of_record: [Int] = people.map { |_| 0 }.to_list
   var rows: [[postgres.Value]] = []
   for i, m in masters.enumerate:
-    g = cluster.golden("", m.map { |id| by_id[id] }.to_list.try_map { |p| p.or_error("no record") }?)
+    members = m.map { |id| at[id].and_then { |k| people[k] } }.to_list.try_map { |p| p.or_error("no record") }?
+    g = cluster.golden("", members)
     rows.push([(i + 1).sql] + fields(g) + [m.len.sql])
     for id in m:
-      ids.push(id)
-      nums.push(i + 1)
-      how.push(plan.joined_by[id].or(""))
+      master_of_record[at[id].or(0)] = i + 1
+  t = took("golden records made", t, [])
   kept = db.transaction do |tx|
     tx.copy("mdm.master (id, first_name, last_name, dob, address, city_state, zip, records)", rows)?
     tx.execute("SELECT setval('mdm.master_id_seq', $1)", [masters.len.max(1).sql])?
-    tx.execute("""
-      UPDATE mdm.person p SET master_id = m.master, joined_by = nullif(m.how, '')
-      FROM unnest($1::text[], $2::int[], $3::text[]) AS m (id, master, how)
-      WHERE p.id = m.id
-      """, [ids.sql, nums.sql, how.sql])?
+    # each record with its master already: no row is written twice
+    tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by)",
+      people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by[p.id].sql] })?
     tx.copy("mdm.review (a, b, rule, score)", plan.reviews.map { |s| [s.a.sql, s.b.sql, s.pass.rule.sql, s.pass.score.sql] })
   kept?
+  t = took("masters and records kept", t, [])
+  db.batch(KEYS)?
+  took("indexes and keys made", t, [])
   Ok(Loaded(records: people.len, keys: keys, pairs: found.len, masters: masters.len, reviews: plan.reviews.len, verdicts: verdicts))
+
+# Logs a step of a load as it ends, with how long it took; gives the time.
+def took(step: Str, since: Int, fields: [(Str, Str)]) -> Int:
+  now = Time.now_ms
+  rss = match Process.run("sh", ["-c", "ps -o rss= -p $PPID"]):
+    Ok((_, out, _)) -> out.trim
+    Error(_) -> "?"
+  log.info(step, [("ms", (now - since).to_s), ("rss_kb", rss)] + fields)
+  now
 
 # Every pair of records that share a block key, each pair once.
 pub def pairs(db: Db) -> [(Str, Str)] or Error:
-  rows = db.query("""
+  var out: [(Str, Str)] = []
+  # read as they arrive: a million pairs are a million rows
+  for got in db.each("""
     SELECT DISTINCT a.person_id AS a, b.person_id AS b
     FROM mdm.block a JOIN mdm.block b ON a.key = b.key AND a.person_id < b.person_id
     ORDER BY 1, 2
-    """, [])?
-  rows.try_map { |r| Ok((r.str("a")?, r.str("b")?)) }
+    """, []):
+    r = got?
+    out.push((r.str("a")?, r.str("b")?))
+  out
 
 # The records filed under any of these keys, with their masters.
 pub def candidates(db: Db, keys: [Str]) -> [(Person, Int)] or Error:
@@ -220,7 +264,8 @@ pub def add(db: Db, p: Person) -> Added or Error:
       None -> tx.query_one("INSERT INTO mdm.master (records) VALUES (0) RETURNING id", [])?.int("id")?
     tx.execute("INSERT INTO mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
       [p.id.sql, p.ssn_hash.sql] + fields(p) + [master.sql, merge.map { |s| s.2.rule }.sql])?
-    tx.copy("mdm.block (key, person_id)", p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list)?
+    # its few keys in one statement: a `copy` is for many rows
+    tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [p.block_keys.sql, p.id.sql])?
     regild(tx, master)?
     match merge:
       Some(s) -> Ok(Added(master: master, how: "merged by #{s.2.rule} with #{s.0.id}", kind: "merged"))
