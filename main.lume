@@ -27,6 +27,7 @@ import fixture
 import store
 import auth
 import crypto
+import log
 
 APP = "frontend/dist"
 
@@ -235,7 +236,8 @@ async def main -> () or Error:
     ["serve"] | ["serve", _] ->
       address = args[1].or("127.0.0.1:8080")
       server = http.listen(address)?.whole_bodies(WHOLE)
-      warn "verity-lume on http://#{server.address}#{if Dir.exists?(APP): "" else: " (no web app built yet: npm run build in frontend/)"}"
+      log.info("serving", [("address", "http://#{server.address}")])
+      log.warning("no web app built yet: npm run build in frontend/", []) if not Dir.exists?(APP)
       await serve(server, db)
     ["check"] ->
       load(db, "data/people.csv")?

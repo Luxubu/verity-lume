@@ -98,6 +98,18 @@ once, sent as `X-API-Key: vl_...`; or a session's token as
 `Authorization: Bearer ...`. Users, sessions and keys are in the schema
 `mdm_auth`, which loading the records leaves alone.
 
+## Running it in earnest
+
+**The database's own tables** — users, sessions, keys — are made by the SQL
+files in `migrations/`, each applied once, in order, when the service
+starts (`Db.migrate`). A change is a new file: `002_….sql`. The records'
+schema, `mdm`, is made afresh by a load.
+
+**It logs** each request it answers — method, path, status, milliseconds —
+and each batch it reads, to standard error. `LUME_LOG=debug` adds the web
+app's own files, `LUME_LOG=warning` keeps only what is wrong, and
+`LUME_LOG_FORMAT=json` writes JSON lines for a program that reads them.
+
 ## Tests
 
 ```sh

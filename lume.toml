@@ -10,6 +10,7 @@ json = { path = "../lume/packages/json" }
 http = { path = "../lume/packages/http" }
 csv = { path = "../lume/packages/csv" }
 crypto = { path = "../lume/packages/crypto" }
+log = { path = "../lume/packages/log" }
 
 [rust]
 rphonetic = "=3.0.6"

@@ -15,6 +15,7 @@ import person
 import person.Person
 import store
 import crypto
+import log
 
 # where uploads are kept, each in a folder of its own
 UPLOADS = "uploads"
@@ -141,7 +142,10 @@ def batch_of(r: Row) -> Batch or Error =
 
 pub def batches(db: Db) -> [Batch] or Error = db.query("SELECT #{BATCH_COLUMNS} FROM mdm.batch b ORDER BY b.id DESC", [])?.try_map(batch_of)
 
-pub def batch(db: Db, id: Int) -> Batch? or Error:
+pub def batch(db: Db, id: Int) -> Batch? or Error = ingest_batch(db, id)
+
+# `batch` by another name, for a function whose parameter is called `batch`
+def ingest_batch(db: Db, id: Int) -> Batch? or Error:
   match db.query_opt("SELECT #{BATCH_COLUMNS} FROM mdm.batch b WHERE b.id = $1", [id.sql])?:
     Some(r) -> Ok(Some(batch_of(r)?))
     None -> Ok(None)
@@ -243,9 +247,17 @@ def cell(row: [Str], at: {Str: Int}, field: Str) -> Str = at[field].and_then { |
 
 # Reads a batch's file a row at a time, and says how it ended.
 pub def run(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
+  t = Time.now_ms
+  at = log.with([("batch", batch.to_s), ("source", source)])
+  at.info("reading a batch", [("file", name_of(path))])
   match read(db, batch, path, source, m):
-    Ok(_) -> db.execute("UPDATE mdm.batch SET state = 'done' WHERE id = $1", [batch.sql])?
-    Error(e) -> db.execute("UPDATE mdm.batch SET state = 'failed', error = $2 WHERE id = $1", [batch.sql, e.message.sql])?
+    Ok(_) ->
+      db.execute("UPDATE mdm.batch SET state = 'done' WHERE id = $1", [batch.sql])?
+      b = ingest_batch(db, batch)?
+      at.info("read a batch", [("ms", (Time.now_ms - t).to_s)] + b.map { |x| [("rows", x.rows.to_s), ("merged", x.merged.to_s), ("new_masters", x.new_masters.to_s), ("for_review", x.for_review.to_s), ("quarantined", x.quarantined.to_s)] }.or([]))
+    Error(e) ->
+      db.execute("UPDATE mdm.batch SET state = 'failed', error = $2 WHERE id = $1", [batch.sql, e.message.sql])?
+      at.error("a batch failed", [("why", e.message)])
   ()
 
 def read(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:

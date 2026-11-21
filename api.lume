@@ -44,6 +44,7 @@ import auth
 import auth.User
 import ingest
 import csv
+import log
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -319,27 +320,43 @@ def ingest_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Rep
         _ -> problem(404, "no row #{id} in quarantine")
     _ -> problem(405, "#{req.method} is not one of this path's methods")
 
-# every master, a CSV line at a time
-def master_lines(ms: [Master]) -> Iterator[Str]:
+# every master, a CSV line at a time, as its row arrives; a failure ends
+# the file short, and is logged
+def master_lines(ms: Iterator[Master or Error]) -> Iterator[Str]:
   yield csv.line(["master_id", "name", "dob", "address", "city_state", "zip", "records"]) + "\n"
-  for m in ms:
+  for got in ms:
+    m = match got:
+      Ok(m) -> m
+      Error(e) ->
+        log.error("the export stopped", [("why", e.message)])
+        return
     r = m.record
     yield csv.line([m.id.to_s, "#{title(r.first_name)} #{title(r.last_name)}".trim, r.dob.or(""), title(r.address), r.city_state.or(""), r.zip.or(""), m.records.to_s]) + "\n"
 
-# A request answered: the export of masters sent as it is made, every
-# other answer as `answer` gives it.
+# A request answered, and logged: the export of masters sent as it is
+# made, every other answer as `answer` gives it. The web app's own files are
+# logged only at `debug`.
 pub def handle(db: Db, app: Str, req: http.Incoming) -> () or Error:
-  if req.method == "GET" and req.path == "/api/export/masters.csv":
-    match auth.who(db, req):
-      Ok(Some(_)) ->
-        # every master, held while it is sent; a query read as it arrives is
-        # the postgres package's to give
-        match store.masters(db, "", 100000000, 0):
-          Ok((ms, _)) -> return req.respond_parts(http.reply(200, "").with_body("", "text/csv; charset=utf-8").header("Content-Disposition", "attachment; filename=\"masters.csv\""), master_lines(ms))
-          Error(e) -> return req.respond(problem(500, e.message))
-      Ok(None) -> return req.respond(problem(401, "sign in first"))
-      Error(e) -> return req.respond(problem(500, e.message))
-  req.respond(answer(db, app, req))
+  t = Time.now_ms
+  (status, sent) = if req.method == "GET" and req.path == "/api/export/masters.csv": export(db, req) else: plain(db, app, req)
+  fields = [("method", req.method), ("path", req.path), ("status", status.to_s), ("ms", (Time.now_ms - t).to_s)]
+  if req.path.starts_with?("/api/"):
+    log.info("answered", fields)
+  else:
+    log.debug("answered", fields)
+  sent
+
+def plain(db: Db, app: Str, req: http.Incoming) -> (Int, () or Error):
+  r = answer(db, app, req)
+  (r.status, req.respond(r))
+
+def export(db: Db, req: http.Incoming) -> (Int, () or Error):
+  match auth.who(db, req):
+    Ok(Some(_)) ->
+      head = http.reply(200, "").with_body("", "text/csv; charset=utf-8").header("Content-Disposition", "attachment; filename=\"masters.csv\"")
+      (200, req.respond_parts(head, master_lines(store.every_master(db))))
+    Ok(None) -> (401, req.respond(problem(401, "sign in first")))
+    Error(e) -> (500, req.respond(problem(500, e.message)))
 
 pub def answer(db: Db, app: Str, req: http.Incoming) -> http.Reply:
   match req.path.split("/").reject(_.empty?).to_list:

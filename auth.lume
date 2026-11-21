@@ -15,32 +15,11 @@ import postgres.Row
 pub SESSION_COOKIE = "verity_session"
 pub SESSION_SECONDS = 8 * 60 * 60
 
-SCHEMA = """
-  CREATE SCHEMA IF NOT EXISTS mdm_auth;
-  CREATE TABLE IF NOT EXISTS mdm_auth.app_user (
-    id            serial PRIMARY KEY,
-    username      text NOT NULL UNIQUE,
-    password_hash text NOT NULL,
-    role          text NOT NULL CHECK (role IN ('admin', 'steward', 'viewer')),
-    created_at    timestamptz NOT NULL DEFAULT now()
-  );
-  CREATE TABLE IF NOT EXISTS mdm_auth.session (
-    token_hash text PRIMARY KEY,
-    user_id    int NOT NULL REFERENCES mdm_auth.app_user (id) ON DELETE CASCADE,
-    expires_at timestamptz NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS mdm_auth.api_key (
-    id         serial PRIMARY KEY,
-    key_hash   text NOT NULL UNIQUE,
-    name       text NOT NULL,
-    user_id    int NOT NULL REFERENCES mdm_auth.app_user (id) ON DELETE CASCADE,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    last_used  timestamptz
-  );
-  """
-
-# Makes the tables if they are not there; never drops anything.
-pub def prepare(db: Db) -> () or Error = db.batch(SCHEMA)
+# Brings the database's own tables up to date: migrations/, each file run
+# once (`Db.migrate`). The records' schema, `mdm`, is made afresh by a load.
+pub def prepare(db: Db) -> () or Error:
+  _ = db.migrate("migrations")?
+  ()
 
 pub enum Role:
   Admin

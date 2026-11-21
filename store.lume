@@ -258,6 +258,12 @@ pub struct Master:
   record: Person
   records: Int
 
+# Every master, the largest first, read as the rows arrive: for an export of
+# any size.
+pub def every_master(db: Db) -> Iterator[Master or Error]:
+  for got in db.each("SELECT * FROM mdm.master ORDER BY records DESC, id", []):
+    yield got.and_then { |r| master_of(r) }
+
 def master_of(r: Row) -> Master or Error =
   Ok(Master(
     id: r.int("id")?,
