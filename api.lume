@@ -9,6 +9,8 @@
 #   POST /api/merges/<id>/undo        a joining undone: a steward's merge, or a rule's join
 #   GET  /api/survivorship            which source is trusted for which field, and the sources
 #   PUT  /api/survivorship            an admin's policy: every master's record made again
+#   GET  /api/dq-rules                what a batch checks each row for, and how much it matters
+#   PUT  /api/dq-rules/<code>, DELETE an admin's: a rule kept, changed, or removed
 #   GET  /api/people/<id>             one record, as it was kept
 #   POST /api/match                   a record as JSON: the records it may be
 #   POST /api/records                 a record as JSON, kept: merged, or a master of its own
@@ -50,6 +52,8 @@ import ingest
 import csv
 import survive
 import survive.Policy
+import dq
+import dq.DqRule
 import log
 
 # What a client sends. Each is read with the `from_json` its fields give it,
@@ -230,6 +234,21 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
     ("GET", ["me"]) -> http.reply_json(200, u.to_json)
     (_, ["users"] | ["users", _] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
     ("GET", ["survivorship"]) -> ok_json(survivorship(db))
+    ("GET", ["dq-rules"]) -> ok_json(dq.rules(db).map { |rs| rs.to_json })
+    ("PUT" | "DELETE", ["dq-rules", _]) if not u.role.may_admin? -> denied(u, "only an admin keeps the data-quality rules")
+    ("PUT", ["dq-rules", code]) ->
+      match req.json.and_then { |d| DqRule.from_json(d) }:
+        Error(e) -> problem(400, e.message)
+        Ok(r) if r.code != code -> problem(400, "the rule says its code is `#{r.code}`, and the path `#{code}`")
+        Ok(r) ->
+          match dq.save(db, r, u.username):
+            Ok(_) -> http.reply_json(200, r.to_json)
+            Error(e) -> problem(400, e.message)
+    ("DELETE", ["dq-rules", code]) ->
+      match dq.remove(db, code):
+        Ok(true) -> http.reply(204, "")
+        Ok(false) -> problem(404, "no rule `#{code}`")
+        Error(e) -> problem(500, e.message)
     ("PUT", ["survivorship"]) ->
       return denied(u, "only an admin sets which source is trusted") if not u.role.may_admin?
       match req.json.and_then { |d| Policy.from_json(d) }.and_then { |p| survive.save(db, p, u.username).map { |_| p } }:

@@ -15,6 +15,8 @@ import person
 import person.Person
 import store
 import crypto
+import dq
+import rust.regex
 import log
 
 # where uploads are kept, each in a folder of its own
@@ -137,12 +139,14 @@ pub struct Batch:
   new_masters: Int
   for_review: Int
   quarantined: Int
+  # kept, with what a rule noted
+  noted: Int
   fixed: Int
   dropped: Int
   error: Str?
 
 BATCH_COLUMNS = """
-  b.id, b.file_name, b.source, b.made_by, b.made_at, b.state, b.rows, b.merged, b.new_masters, b.for_review, b.quarantined, b.error,
+  b.id, b.file_name, b.source, b.made_by, b.made_at, b.state, b.rows, b.merged, b.new_masters, b.for_review, b.quarantined, b.noted, b.error,
   (SELECT count(*)::int FROM mdm.quarantine q WHERE q.batch_id = b.id AND q.state = 'fixed') AS fixed,
   (SELECT count(*)::int FROM mdm.quarantine q WHERE q.batch_id = b.id AND q.state = 'dropped') AS dropped
   """
@@ -151,7 +155,7 @@ def batch_of(r: Row) -> Batch or Error =
   Ok(Batch(
     id: r.int("id")?, file_name: r.str("file_name")?, source: r.str("source")?, made_by: r.str("made_by")?, made_ms: r.time_ms("made_at")?,
     state: r.str("state")?, rows: r.int("rows")?, merged: r.int("merged")?, new_masters: r.int("new_masters")?, for_review: r.int("for_review")?,
-    quarantined: r.int("quarantined")?, fixed: r.int("fixed")?, dropped: r.int("dropped")?, error: r.opt_str("error")?,
+    quarantined: r.int("quarantined")?, noted: r.int("noted")?, fixed: r.int("fixed")?, dropped: r.int("dropped")?, error: r.opt_str("error")?,
   ))
 
 pub def batches(db: Db) -> [Batch] or Error = db.query("SELECT #{BATCH_COLUMNS} FROM mdm.batch b ORDER BY b.id DESC", [])?.try_map(batch_of)
@@ -210,17 +214,38 @@ pub struct Record:
   group: Str?
   member_id: Str?
 
-# What keeps a record out, in words; none, and it may be kept.
-pub def reasons(r: Record, ssn_given: Bool, ssn_hash: Str?) -> [Str]:
+# What keeps a record out before any rule is asked: what cannot be read at
+# all — no id, a birth date or a state that is none. The rest is the data-
+# quality rules' to say (dq.lume).
+pub def unreadable(r: Record) -> [Str]:
   var out: [Str] = []
   out.push("no id") if r.source_object_id.trim.empty?
-  out.push("no name: neither a first nor a last") if normalize.first_name(r.first_name) == None and normalize.last_name(r.last_name) == None
   out.push("the birth date `#{r.dob.trim}` is not one: write it 1980-01-15 or 01/15/1980") if not r.dob.trim.empty? and normalize.dob(r.dob) == None
-  out.push("the SSN is not nine digits of a number that is issued, and was not kept") if ssn_given and ssn_hash == None
-  # a ZIP of fewer than five digits — one whose leading zeros a spreadsheet
-  # dropped, as `718` — is kept as no ZIP, as Verity keeps it, not held
   out.push("the state `#{r.state.trim}` is not one of the United States'") if not r.state.trim.empty? and normalize.city_state("x", r.state) == None
   out
+
+# A row's fields as the rules read them: as it came, but a birth date as a
+# date, an SSN as its digits, and `name`, its first and last together.
+pub def values_of(r: Record, ssn: Str) -> {Str: Str} =
+  {
+    "source_object_id": r.source_object_id, "name": "#{r.first_name.trim} #{r.last_name.trim}".trim,
+    "first_name": r.first_name, "last_name": r.last_name, "dob": normalize.dob(r.dob).or(r.dob),
+    "ssn": ssn.chars.filter { |c| c.digit? }.map { |c| c.to_s }.join(""),
+    "addr_line1": r.addr_line1, "city": r.city, "state": r.state, "zip": r.zip,
+    "mbi": r.mbi.or(""), "hicn": r.hicn.or(""), "carrier": r.carrier.or(""), "account": r.account.or(""),
+    "group": r.group.or(""), "member_id": r.member_id.or(""),
+  }
+
+# What a rule found, in words, with the rule's code.
+def said(f: (dq.DqRule, Str)) -> Str = "#{f.1} (rule #{f.0.code})"
+
+# The verdict on a record: what holds it — what cannot be read, and what a
+# `fatal` rule finds — and what is only noted, a `warn` or `info` rule's.
+pub def judge(rules: ([dq.DqRule], {Str: regex.Regex}), r: Record, ssn: Str, source: Str) -> ([Str], [Str]):
+  found = dq.findings(rules, values_of(r, ssn), source)
+  held = unreadable(r) + found.filter { |f| f.0.severity == "fatal" }.map(said).to_list
+  noted = found.filter { |f| f.0.severity != "fatal" }.map(said).to_list
+  (held, noted)
 
 pub def person_of(r: Record, ssn_hash: Str?) -> Person =
   Person(
@@ -256,10 +281,11 @@ struct Tally:
   new_masters: Int
   for_review: Int
   quarantined: Int
+  noted: Int
 
 def tally(db: Db, batch: Int, t: Tally) -> () or Error:
-  db.execute("UPDATE mdm.batch SET rows = $2, merged = $3, new_masters = $4, for_review = $5, quarantined = $6 WHERE id = $1",
-    [batch.sql, t.rows.sql, t.merged.sql, t.new_masters.sql, t.for_review.sql, t.quarantined.sql])?
+  db.execute("UPDATE mdm.batch SET rows = $2, merged = $3, new_masters = $4, for_review = $5, quarantined = $6, noted = $7 WHERE id = $1",
+    [batch.sql, t.rows.sql, t.merged.sql, t.new_masters.sql, t.for_review.sql, t.quarantined.sql, t.noted.sql])?
   ()
 
 # a row's id for one of Verity's columns: `None` for one not mapped, or empty
@@ -287,7 +313,8 @@ pub def run(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Err
 def read(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
   var header: [Str] = []
   var at: {Str: Int} = {}
-  var t = Tally(rows: 0, merged: 0, new_masters: 0, for_review: 0, quarantined: 0)
+  var t = Tally(rows: 0, merged: 0, new_masters: 0, for_review: 0, quarantined: 0, noted: 0)
+  rules = dq.ready(dq.rules(db)?)?
   for got in csv.each(path):
     (line, row) = got?
     if header.empty?:
@@ -307,12 +334,19 @@ def read(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
     )
     ssn = cell(row, at, "ssn")
     hash = normalize.ssn_hash(ssn, person.salt())
-    why = if row.len != header.len: ["the row has #{row.len} fields, and the header #{header.len}"] else: reasons(r, not ssn.trim.empty?, hash)
+    (why, noted) = if row.len != header.len: (["the row has #{row.len} fields, and the header #{header.len}"], []) else: judge(rules, r, ssn, source)
     if not why.empty?:
-      held(db, batch, line, r, hash, why)?
+      # what holds it, then what the rules only noted
+      held(db, batch, line, r, hash, why + noted)?
       t.quarantined += 1
     else:
-      match store.add(db, person_of(r, hash), "batch #{batch}"):
+      added = store.add(db, person_of(r, hash), "batch #{batch}")
+      # kept, with what the rules noted
+      if added.ok? and not noted.empty?:
+        held(db, batch, line, r, hash, noted)?
+        db.execute("UPDATE mdm.quarantine SET state = 'noted' WHERE batch_id = $1 AND line = $2", [batch.sql, line.sql])?
+        t.noted += 1
+      match added:
         Ok(a) if a.kind == "merged" -> t.merged += 1
         Ok(a) if a.kind == "new" -> t.new_masters += 1
         Ok(_) -> t.for_review += 1
@@ -352,7 +386,8 @@ pub def fix(db: Db, id: Int, r: Record, ssn: Str?, by: Str) -> store.Added or Er
   return Error("row #{id} was #{row.str("state")?} already") if row.str("state")? != "open"
   given = ssn.or("").trim
   hash = if given.empty?: row.opt_str("ssn_hash")? else: normalize.ssn_hash(given, person.salt())
-  why = reasons(r, not given.empty?, hash)
+  batch_row = db.query_one("SELECT source FROM mdm.batch WHERE id = $1", [row.int("batch_id")?.sql])?
+  (why, _) = judge(dq.ready(dq.rules(db)?)?, r, given, batch_row.str("source")?)
   return Error(why.join("; ")) if not why.empty?
   a = store.add(db, person_of(r, hash), by)?
   col = if a.kind == "merged": "merged" elif a.kind == "new": "new_masters" else: "for_review"
@@ -376,16 +411,26 @@ test "a header suggests its mapping":
   assert m.state == Some("St")
   assert m.zip == Some("Zip Code")
 
-test "what keeps a record out":
+test "what cannot be read is held before any rule is asked":
   ok = Record(source_object_id: "P-1", first_name: "Ada", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "",
     mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-  assert reasons(ok, false, None).empty?
+  assert unreadable(ok).empty?
   bad = Record(source_object_id: "", first_name: " ", last_name: "", dob: "1815-13", addr_line1: "", city: "", state: "Narnia", zip: "123",
     mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-  assert reasons(bad, true, None) == [
-    "no id", "no name: neither a first nor a last", "the birth date `1815-13` is not one: write it 1980-01-15 or 01/15/1980",
-    "the SSN is not nine digits of a number that is issued, and was not kept", "the state `Narnia` is not one of the United States'",
+  assert unreadable(bad) == [
+    "no id", "the birth date `1815-13` is not one: write it 1980-01-15 or 01/15/1980", "the state `Narnia` is not one of the United States'",
   ]
+
+test "the rules hold a record, or note it":
+  dob = dq.DqRule(code: "dob_range", field: "dob", check: "range", expr: Some("1900-01-01..today"), severity: "fatal", source: None, active: true, description: "a birth date in the past")
+  name = dq.DqRule(code: "name", field: "name", check: "required", expr: None, severity: "warn", source: None, active: true, description: "a name")
+  ssn = dq.DqRule(code: "ssn", field: "ssn", check: "format", expr: Some("^[0-9]{9}$"), severity: "warn", source: None, active: true, description: "nine digits")
+  rules = dq.ready([dob, name, ssn])!
+  r = Record(source_object_id: "P-1", first_name: "", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "",
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+  (held, noted) = judge(rules, r, "123-45", "P")
+  assert held == ["a birth date in the past: `1815-12-10` (rule dob_range)"]
+  assert noted == ["a name (rule name)", "nine digits: (not shown) (rule ssn)"]
 
 test "a record's id":
   assert id_for("PORTAL", Some("77"), 3, 9) == "PORTAL-77"

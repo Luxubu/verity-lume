@@ -78,6 +78,27 @@ first name and birth date — that is what makes them close — so a carrier
 and an account are a key here too, `CARRIER_ACCOUNT`, which Verity's
 server has not; without it, rule 15 sees no pair.
 
+## Data-quality rules
+
+What a batch checks each row for is a list of rules an admin keeps on the
+*Data quality* page, as Verity's `ref_dq_rules` keeps them. Each looks at
+one field of a row — its name, first and last together, too — for every
+source or for one:
+
+- **it is there** (`required`);
+- **it has a shape**, a regular expression (`format`): a ZIP of 5 or 9
+  digits, an MBI as CMS issues them, an SSN in an area the SSA issues;
+- **a date falls in a range** (`range`): `1900-01-01..today`.
+
+A `fatal` rule holds the row in quarantine; a `warn` or `info` rule keeps
+the record, and the batch lists the row as *noted*, with what was found. A
+row in quarantine says which rule held it, and a fix is checked by the
+rules again. The rules begin as Verity's own whose fields are here — a birth
+date is needed and must be past 1900, a name and a ZIP's, an SSN's and an
+MBI's shape are warned of — from `migrations/003_dq_rules.sql`. What cannot
+be read at all is held whatever the rules say: no id, a birth date or a
+state that is none, a row of the wrong length.
+
 ## A master's history, and undoing it
 
 Each time records come together is kept, as Verity's `merge_event` keeps

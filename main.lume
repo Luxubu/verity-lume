@@ -95,7 +95,7 @@ def events_line(what: Str, r: http.Response or Error) -> Str:
 
 # how far a batch has got, without its times
 def counts(b: Json) -> Str =
-  ["rows", "merged", "new_masters", "for_review", "quarantined", "fixed", "dropped"].map { |k| "#{k} #{b.get(k).and_then { |j| j.int }.or(-1)}" }.join(", ")
+  ["rows", "merged", "new_masters", "for_review", "quarantined", "noted", "fixed", "dropped"].map { |k| "#{k} #{b.get(k).and_then { |j| j.int }.or(-1)}" }.join(", ")
 
 def me_line(what: Str, r: http.Response or Error) -> Str:
   match r:
@@ -168,9 +168,9 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   File.write(".lume/check/hospital.csv", [
     "Record ID,First Name,Last Name,Date of Birth,SSN,Street,City,State,Zip Code,Email",
     "h-1,Conor,Ryan,1954-10-04,#{ssn},,,,,conor@example.com",
-    "h-2,Wren,Okafor,02/03/1990,,1 Elm St,Salem,OR,97301,",
+    "h-2,Wren,Okafor,02/03/1990,,1 Elm St,Salem,OR,9730,",
     "h-3,Ida,Moss,31/12/1990,,,,,,",
-    "h-4,,,1990-01-01,123,,,,,",
+    "h-4,,,,123,,,,,",
     "h-1,Conor,Ryan,1954-10-04,,,,,,",
     "h-6,Only",
     "h-7,Conor,Ryan,1954-10-04,,428 Bethel Manor,Bins ville,MA,50373,",
@@ -242,6 +242,16 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   seen.push(line("PUT /api/survivorship, CLAIMS trusted, and CRM for addresses", as_(session, "PUT", "#{api_}/survivorship").with_body(json.show(trust), "application/json").send))
   by_policy = as_(session, "GET", "#{api_}/masters/#{conor}").send.ok.and_then { |r| r.json.ok }.or(Json.Null)
   seen.push("GET /api/masters/<Conor>, by it\n  -> #{by_policy.get("master").map { |j| json.show(j) }.or("?")}\n  chosen #{by_policy.get("chosen").map { |j| json.show(j) }.or("?")}")
+  # the data-quality rules a batch checks each row by
+  rules = as_(session, "GET", "#{api_}/dq-rules").send.ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([])
+  seen.push("GET /api/dq-rules\n" + rules.map { |r| "  #{r.get("code").and_then { |j| j.str }.or("?")}: #{r.get("field").and_then { |j| j.str }.or("?")} #{r.get("check").and_then { |j| j.str }.or("?")}, #{r.get("severity").and_then { |j| j.str }.or("?")}" }.join("\n"))
+  member = """{"code": "check_member_format", "field": "member_id", "check": "format", "expr": "^M[0-9]+$", "severity": "warn", "source": null, "active": true, "description": "a member id is M and digits"}"""
+  seen.push(line("PUT /api/dq-rules/check_member_format, the viewer", as_(viewer_again, "PUT", "#{api_}/dq-rules/check_member_format").with_body(member, "application/json").send))
+  seen.push(line("PUT /api/dq-rules/check_member_format, a pattern that is none", as_(session, "PUT", "#{api_}/dq-rules/check_member_format").with_body(member.replace("^M[0-9]+$", "^M[0-9+$"), "application/json").send))
+  seen.push(line("PUT /api/dq-rules/another_code", as_(session, "PUT", "#{api_}/dq-rules/another_code").with_body(member, "application/json").send))
+  seen.push(line("PUT /api/dq-rules/check_member_format", as_(session, "PUT", "#{api_}/dq-rules/check_member_format").with_body(member, "application/json").send))
+  seen.push(line("DELETE /api/dq-rules/check_member_format", as_(session, "DELETE", "#{api_}/dq-rules/check_member_format").send))
+  seen.push(line("DELETE /api/dq-rules/check_member_format, again", as_(session, "DELETE", "#{api_}/dq-rules/check_member_format").send))
   seen.push(line("PUT /api/survivorship, the plain one again", as_(session, "PUT", "#{api_}/survivorship").with_body("""{"ranks": {}, "name": "most_common", "dob": "most_common", "address": "most_common", "overrides": []}""", "application/json").send))
   seen.push(line("GET /api/nothing", as_(session, "GET", "#{api_}/nothing").send))
   for path in ["/", "/masters/1", "/reviews"]:

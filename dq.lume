@@ -1,0 +1,159 @@
+# dq.lume — data-quality rules, as Verity's ref_dq_rules has them: each
+# looks at one field of a row a batch reads — that it is there, that it
+# has the shape it should, that a date falls in a range — and says how much
+# it matters when it does not: `fatal` holds the row in quarantine, `warn`
+# and `info` keep the record and note it. A rule may be for one source
+# only, and may be turned off. An admin keeps them; migrations/003 makes
+# the first, Verity's own where its fields are here.
+
+import json
+import postgres
+import postgres.Db
+import postgres.Row
+import rust.regex
+
+# the fields a rule may look at: a record's, as a batch reads them, and
+# `name`, its first and last together
+pub FIELDS = [
+  "source_object_id", "name", "first_name", "last_name", "dob", "ssn", "addr_line1", "city", "state", "zip",
+  "mbi", "hicn", "carrier", "account", "group", "member_id",
+]
+pub CHECKS = ["required", "format", "range"]
+pub SEVERITIES = ["fatal", "warn", "info"]
+
+pub struct DqRule:
+  code: Str
+  field: Str
+  # `required`: it is there; `format`: it matches `expr`, a regular
+  # expression; `range`: a date in `expr`, `1900-01-01..today`
+  check: Str
+  expr: Str?
+  severity: Str
+  # the source it is for, as record ids begin; `None` for every source
+  source: Str?
+  active: Bool
+  description: Str
+
+# What is wrong with a rule, if anything.
+pub def check(r: DqRule) -> () or Error:
+  return Error("a rule's code is letters, digits and `_`, as `person_dob_range`") if r.code.empty? or not r.code.chars.all? { |c| c.alnum? or c == "_" }
+  return Error("`#{r.field}` is not a field: they are #{FIELDS.join(", ")}") if not FIELDS.contains?(r.field)
+  return Error("`#{r.check}` is not a check: they are #{CHECKS.join(", ")}") if not CHECKS.contains?(r.check)
+  return Error("`#{r.severity}` is not a severity: they are #{SEVERITIES.join(", ")}") if not SEVERITIES.contains?(r.severity)
+  return Error("a rule needs a description, said to whoever reads why a row was held") if r.description.trim.empty?
+  match r.check:
+    "format" ->
+      pattern = r.expr.or("")
+      return Error("a format rule needs a pattern") if pattern.empty?
+      match regex.Regex.new(pattern):
+        Error(e) -> return Error("`#{pattern}` is not a pattern: #{e.message.lines.last.or(e.message).trim}")
+        Ok(_) -> ()
+    "range" ->
+      range_of(r.expr.or(""))?
+      ()
+    _ -> ()
+  ()
+
+# a range's ends, `1900-01-01..today`, each a date or `today`
+def range_of(expr: Str) -> (Str, Str) or Error:
+  parts = expr.split("..").to_list
+  return Error("a range is two dates, `1900-01-01..today`, not `#{expr}`") if parts.len != 2
+  (lo, hi) = (parts.at(0).trim, parts.at(1).trim)
+  for d in [lo, hi]:
+    if d != "today":
+      Time.parse(d, "%Y-%m-%d").map_error { |_| Error("`#{d}` is not a date: write it 1900-01-01, or `today`") }?
+  (lo, hi)
+
+def day(d: Str) -> Str = if d == "today": Time.format(Time.now, "%Y-%m-%d") else: d
+
+# Rules made ready to look at rows: those turned on, and each format
+# rule's pattern compiled, by its code.
+pub def ready(rules: [DqRule]) -> ([DqRule], {Str: regex.Regex}) or Error:
+  on = rules.filter { |r| r.active }.to_list
+  var patterns: {Str: regex.Regex} = {}
+  for r in on:
+    if r.check == "format":
+      patterns[r.code] = regex.Regex.new(r.expr.or("")).map_error { |e| Error("rule #{r.code}: #{e.message}") }?
+  (on, patterns)
+
+# What a row breaks: each rule it does not meet, and what it says. `values`
+# are its fields as the batch reads them, "" for one it has not; `source`
+# what its id begins with.
+pub def findings(ready: ([DqRule], {Str: regex.Regex}), values: {Str: Str}, source: Str) -> [(DqRule, Str)]:
+  (rules, patterns) = ready
+  var out: [(DqRule, Str)] = []
+  for r in rules:
+    next if r.source != None and r.source != Some(source)
+    v = values[r.field].or("").trim
+    match r.check:
+      "required" -> out.push((r, r.description)) if v.empty?
+      "format" ->
+        match patterns[r.code]:
+          Some(p) if not v.empty? and not p.is_match(v) -> out.push((r, "#{r.description}: #{shown(r.field, v)}"))
+          _ -> ()
+      _ ->
+        match range_of(r.expr.or("")):
+          # a value that is no date is not this rule's to judge
+          Ok((lo, hi)) if Time.parse(v, "%Y-%m-%d").ok? and (v < day(lo) or v > day(hi)) -> out.push((r, "#{r.description}: #{shown(r.field, v)}"))
+          _ -> ()
+  out
+
+# a value as a message shows it: an SSN never is
+def shown(field: Str, v: Str) -> Str = if field == "ssn": "(not shown)" else: "`#{v}`"
+
+# ---- kept in the database
+
+def rule_of(r: Row) -> DqRule or Error =
+  Ok(DqRule(
+    code: r.str("code")?, field: r.str("field")?, check: r.str("check_type")?, expr: r.opt_str("expr")?, severity: r.str("severity")?,
+    source: r.opt_str("source")?, active: r.bool("active")?, description: r.str("description")?,
+  ))
+
+pub def rules(db: Db) -> [DqRule] or Error =
+  db.query("SELECT * FROM mdm_config.dq_rule ORDER BY field, code", [])?.try_map(rule_of)
+
+# A rule kept: a new one, or one of that code changed.
+pub def save(db: Db, r: DqRule, by: Str) -> () or Error:
+  check(r)?
+  db.execute("""
+    INSERT INTO mdm_config.dq_rule (code, field, check_type, expr, severity, source, active, description, updated_by)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    ON CONFLICT (code) DO UPDATE SET field = excluded.field, check_type = excluded.check_type, expr = excluded.expr,
+      severity = excluded.severity, source = excluded.source, active = excluded.active, description = excluded.description,
+      updated_by = excluded.updated_by, updated_at = now()
+    """, [r.code.sql, r.field.sql, r.check.sql, r.expr.sql, r.severity.sql, r.source.sql, r.active.sql, r.description.sql, by.sql])?
+  ()
+
+pub def remove(db: Db, code: Str) -> Bool or Error =
+  Ok(db.execute("DELETE FROM mdm_config.dq_rule WHERE code = $1", [code.sql])? > 0)
+
+def rule(code: Str, field: Str, check: Str, expr: Str?, severity: Str, description: Str) -> DqRule =
+  DqRule(code: code, field: field, check: check, expr: expr, severity: severity, source: None, active: true, description: description)
+
+test "a field that must be there":
+  rs = ready([rule("dob_required", "dob", "required", None, "fatal", "a birth date is needed")])!
+  assert findings(rs, {"dob": " "}, "EHR").map { |f| f.1 }.to_list == ["a birth date is needed"]
+  assert findings(rs, {"dob": "1980-01-15"}, "EHR").empty?
+
+test "a shape, and a range of dates":
+  rs = ready([
+    rule("zip", "zip", "format", Some("^[0-9]{5}(-[0-9]{4})?$"), "warn", "a ZIP is 5 or 9 digits"),
+    rule("born", "dob", "range", Some("1900-01-01..today"), "fatal", "a birth date in the past"),
+  ])!
+  got = findings(rs, {"zip": "7870", "dob": "1815-12-10"}, "EHR").map { |f| "#{f.0.code}: #{f.1}" }.to_list
+  assert got == ["zip: a ZIP is 5 or 9 digits: `7870`", "born: a birth date in the past: `1815-12-10`"]
+  assert findings(rs, {"zip": "02134-0001", "dob": "1980-01-15"}, "EHR").empty?
+
+test "a rule for one source, and one turned off":
+  only = DqRule(code: "cil_mbi", field: "mbi", check: "required", expr: None, severity: "warn", source: Some("CIL"), active: true, description: "an MBI")
+  off = DqRule(code: "no", field: "dob", check: "required", expr: None, severity: "fatal", source: None, active: false, description: "x")
+  rs = ready([only, off])!
+  assert findings(rs, {}, "EHR").empty?
+  assert findings(rs, {}, "CIL").len == 1
+
+test "what is wrong with a rule":
+  assert check(rule("bad pat", "zip", "format", Some("^a"), "warn", "x")).error?
+  assert check(rule("p", "zip", "format", Some("^(?!000)"), "warn", "x")).error.map { |e| e.message.contains?("look-around") } == Some(true)
+  assert check(rule("r", "dob", "range", Some("1900..today"), "warn", "x")).error.map { |e| e.message } == Some("`1900` is not a date: write it 1900-01-01, or `today`")
+  assert check(rule("f", "email", "required", None, "warn", "x")).error?
+  assert check(rule("ok", "mbi", "format", Some("^[1-9][A-Z0-9]{10}$"), "warn", "an MBI")).ok?

@@ -88,6 +88,7 @@ SCHEMA = """
     new_masters int NOT NULL DEFAULT 0,
     for_review  int NOT NULL DEFAULT 0,
     quarantined int NOT NULL DEFAULT 0,
+    noted       int NOT NULL DEFAULT 0,
     error       text
   );
   CREATE TABLE mdm.quarantine (

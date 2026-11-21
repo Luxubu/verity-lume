@@ -20,6 +20,7 @@ function StateChip({ state }: { state: string }) {
     open: 'bg-amber-50 text-amber-700 ring-amber-200',
     fixed: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
     dropped: 'bg-slate-50 text-slate-500 ring-slate-200',
+    noted: 'bg-sky-50 text-sky-700 ring-sky-200',
   }
   return (
     <span className={cn('inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold capitalize ring-1 ring-inset', tone[state])}>
@@ -166,7 +167,7 @@ function Quarantine({ batch }: { batch: Batch }) {
     <Card className="overflow-hidden">
       <CardHeader className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle>Kept out</CardTitle>
-        <span className="text-xs text-ink-muted">Rows that failed a check. Fix one to check it again and keep it, or drop it.</span>
+        <span className="text-xs text-ink-muted">Rows a rule held: fix one to check it again and keep it, or drop it. Rows kept with a note say what the rule found.</span>
       </CardHeader>
       {error ? <CardContent><Failed error={error} /></CardContent> : isLoading ? <Loading /> : !data?.length ? (
         <CardContent className="text-sm text-ink-muted">Every row passed.</CardContent>
@@ -232,7 +233,7 @@ export function BatchPage() {
         <Stat label="Rows read" value={b.rows.toLocaleString()} hint={b.state === 'reading' ? 'and counting' : 'in all'} icon={<Rows3 className="h-5 w-5" />} tone="slate" />
         <Stat label="Merged" value={b.merged.toLocaleString()} hint="into a master already kept" icon={<GitMerge className="h-5 w-5" />} tone="emerald" />
         <Stat label="New masters" value={(b.new_masters + b.for_review).toLocaleString()} hint={`${b.for_review} for a steward to compare`} icon={<Sparkles className="h-5 w-5" />} />
-        <Stat label="Kept out" value={open.toLocaleString()} hint={`${b.fixed} fixed, ${b.dropped} dropped, of ${b.quarantined}`} icon={<AlertTriangle className="h-5 w-5" />} tone="amber" />
+        <Stat label="Kept out" value={open.toLocaleString()} hint={`${b.fixed} fixed, ${b.dropped} dropped, of ${b.quarantined}; ${b.noted} kept with a note`} icon={<AlertTriangle className="h-5 w-5" />} tone="amber" />
       </div>
       <Quarantine batch={b} />
     </Page>

@@ -56,6 +56,21 @@ export interface MasterDetail {
   chosen: Record<TrustField, string>
 }
 
+export const DQ_FIELDS = ['source_object_id', 'name', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
+export const DQ_CHECKS = ['required', 'format', 'range'] as const
+export const DQ_SEVERITIES = ['fatal', 'warn', 'info'] as const
+
+export interface DqRule {
+  code: string
+  field: string
+  check: (typeof DQ_CHECKS)[number]
+  expr: string | null
+  severity: (typeof DQ_SEVERITIES)[number]
+  source: string | null
+  active: boolean
+  description: string
+}
+
 export const TRUST_FIELDS = ['name', 'dob', 'address'] as const
 export type TrustField = (typeof TRUST_FIELDS)[number]
 export type Strategy = 'most_common' | 'most_trusted'
@@ -181,6 +196,8 @@ export interface Batch {
   new_masters: number
   for_review: number
   quarantined: number
+  // kept, with what a rule noted
+  noted: number
   fixed: number
   dropped: number
   error: string | null
@@ -210,7 +227,7 @@ export interface Held {
   record: HeldRecord
   has_ssn: boolean
   reasons: string[]
-  state: 'open' | 'fixed' | 'dropped'
+  state: 'open' | 'fixed' | 'dropped' | 'noted'
 }
 
 export class ApiError extends Error {
@@ -264,6 +281,9 @@ export const api = {
   masters: (q: string, limit: number, offset: number) =>
     call<{ total: number; masters: Master[] }>(`/masters?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
   master: (id: number) => call<MasterDetail>(`/masters/${id}`),
+  dqRules: () => call<DqRule[]>('/dq-rules'),
+  saveDqRule: (r: DqRule) => call<DqRule>(`/dq-rules/${encodeURIComponent(r.code)}`, { method: 'PUT', body: JSON.stringify(r) }),
+  removeDqRule: (code: string) => del(`/dq-rules/${encodeURIComponent(code)}`),
   survivorship: () => call<{ policy: Policy; sources: string[] }>('/survivorship'),
   setSurvivorship: (p: Policy) => call<{ policy: Policy; changed: number }>('/survivorship', { method: 'PUT', body: JSON.stringify(p) }),
   masterHistory: (id: number) => call<MergeEvent[]>(`/masters/${id}/history`),
