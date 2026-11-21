@@ -229,6 +229,15 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   seen.push(line("GET /api/masters/<Conor>, after", as_(session, "GET", "#{api_}/masters/#{conor}").send))
   seen.push(events_line("GET /api/masters/<Conor>/history", as_(session, "GET", "#{api_}/masters/#{conor}/history").send))
   seen.push(line("POST /api/merges/999999/undo", as_(session, "POST", "#{api_}/merges/999999/undo").send))
+  # which source is trusted, and every master's record made again by it
+  seen.push(line("GET /api/survivorship", as_(session, "GET", "#{api_}/survivorship").send))
+  trust = json.parse("""{"ranks": {"CLAIMS": 1, "EHR": 2, "CRM": 3, "PORTAL": 4}, "name": "most_trusted", "dob": "most_common", "address": "most_trusted", "overrides": [{"field": "address", "source": "CRM", "rank": 1}]}""")?
+  seen.push(line("PUT /api/survivorship, the viewer", as_(viewer_again, "PUT", "#{api_}/survivorship").with_body(json.show(trust), "application/json").send))
+  seen.push(line("PUT /api/survivorship, a rank of 0", as_(session, "PUT", "#{api_}/survivorship").with_body("""{"ranks": {"EHR": 0}, "name": "most_common", "dob": "most_common", "address": "most_common", "overrides": []}""", "application/json").send))
+  seen.push(line("PUT /api/survivorship, CLAIMS trusted, and CRM for addresses", as_(session, "PUT", "#{api_}/survivorship").with_body(json.show(trust), "application/json").send))
+  by_policy = as_(session, "GET", "#{api_}/masters/#{conor}").send.ok.and_then { |r| r.json.ok }.or(Json.Null)
+  seen.push("GET /api/masters/<Conor>, by it\n  -> #{by_policy.get("master").map { |j| json.show(j) }.or("?")}\n  chosen #{by_policy.get("chosen").map { |j| json.show(j) }.or("?")}")
+  seen.push(line("PUT /api/survivorship, the plain one again", as_(session, "PUT", "#{api_}/survivorship").with_body("""{"ranks": {}, "name": "most_common", "dob": "most_common", "address": "most_common", "overrides": []}""", "application/json").send))
   seen.push(line("GET /api/nothing", as_(session, "GET", "#{api_}/nothing").send))
   for path in ["/", "/masters/1", "/reviews"]:
     page = http.get("#{base}#{path}")

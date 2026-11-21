@@ -117,6 +117,19 @@ GET /api/masters/<Conor>/history
   kind "auto", kept 372, gone null, records ["EHR-841eebf5fc1a003c"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null
 POST /api/merges/999999/undo
   -> 404 {"error":"no merge event 999999"}
+GET /api/survivorship
+  -> 200 {"policy":{"ranks":{},"name":"most_common","dob":"most_common","address":"most_common","overrides":[]},"sources":["CLAIMS","CRM","EHR","HOSP","PORTAL"]}
+PUT /api/survivorship, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only an admin sets which source is trusted"}
+PUT /api/survivorship, a rank of 0
+  -> 400 {"error":"`EHR` has rank 0: a rank is 1 or more, 1 the most trusted"}
+PUT /api/survivorship, CLAIMS trusted, and CRM for addresses
+  -> 200 {"policy":{"ranks":{"CLAIMS":1,"EHR":2,"CRM":3,"PORTAL":4},"name":"most_trusted","dob":"most_common","address":"most_trusted","overrides":[{"field":"address","source":"CRM","rank":1}]},"changed":4}
+GET /api/masters/<Conor>, by it
+  -> {"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":5}
+  chosen {"name":"from CLAIMS, the most trusted source that has it","dob":"what 5 of 5 records say","address":"from CLAIMS, the most trusted source that has it"}
+PUT /api/survivorship, the plain one again
+  -> 200 {"policy":{"ranks":{},"name":"most_common","dob":"most_common","address":"most_common","overrides":[]},"changed":4}
 GET /api/nothing
   -> 404 {"error":"no such API: GET /api/nothing"}
 GET /

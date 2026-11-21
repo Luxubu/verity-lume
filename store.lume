@@ -11,6 +11,8 @@ import rules
 import cluster
 import cluster.Scored
 import log
+import survive
+import survive.Policy
 
 SCHEMA = """
   DROP SCHEMA IF EXISTS mdm CASCADE;
@@ -185,6 +187,7 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
   t = took("pairs scored", t, [("matched", scored.len.to_s)])
   plan = cluster.plan(people.map { |p| p.id }.to_list, scored)
   t = took("masters planned", t, [("masters", plan.masters.len.to_s)])
+  policy = survive.policy(db)?
   # the masters, numbered in the order of their first records; each record's
   # master, by its place
   masters = plan.masters.sort_by { |m| m.first.or("") }
@@ -192,7 +195,7 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
   var rows: [[postgres.Value]] = []
   for i, m in masters.enumerate:
     members = m.map { |id| at[id].and_then { |k| people[k] } }.to_list.try_map { |p| p.or_error("no record") }?
-    g = cluster.golden("", members)
+    g = survive.golden("", members, policy)
     rows.push([(i + 1).sql] + fields(g) + [m.len.sql])
     for id in m:
       master_of_record[at[id].or(0)] = i + 1
@@ -251,7 +254,7 @@ pub def find(db: Db, id: Str) -> Person? or Error:
 # Works out a master's record again from the records it has.
 def regild(tx: Db, master: Int) -> Int or Error:
   members = tx.query("SELECT #{COLUMNS} FROM mdm.person p WHERE p.master_id = $1", [master.sql])?.try_map(from_row)?
-  g = cluster.golden("", members)
+  g = survive.golden("", members, survive.policy(tx)?)
   tx.execute("""
     UPDATE mdm.master SET first_name = $2, last_name = $3, dob = $4, address = $5, city_state = $6, zip = $7, records = $8
     WHERE id = $1
@@ -422,6 +425,54 @@ pub def undo(db: Db, id: Int, by: Str) -> Undone or Error:
     tx.execute("UPDATE mdm.merge_event SET reversed_by = $2 WHERE id = $1", [id.sql, n.sql])?
     how = if e.kind == "steward": "master #{target} back as it was, its review open again" else: "#{e.records.first.or("the record")} in a master of its own, #{target}, for a steward to review"
     Undone(event: n, master: target, how: how)
+
+# The sources the records come from, by the start of their ids.
+pub def sources(db: Db) -> [Str] or Error =
+  db.query("SELECT DISTINCT split_part(id, '-', 1) AS s FROM mdm.person ORDER BY 1", [])?.try_map { |r| r.str("s") }
+
+# Every master's record made again by `policy`, its records read as they
+# arrive, a master at a time: after the policy changes. Gives how many
+# changed.
+pub def regild_all(db: Db, policy: Policy) -> Int or Error:
+  var rows: [[postgres.Value]] = []
+  var members: [Person] = []
+  var at = 0
+  # a master's record, kept if it changed
+  for got in db.each("""
+    SELECT #{COLUMNS}, p.master_id, m.first_name AS m_first, m.last_name AS m_last, m.dob AS m_dob, m.address AS m_address,
+           m.city_state AS m_city_state, m.zip AS m_zip
+    FROM mdm.person p JOIN mdm.master m ON m.id = p.master_id ORDER BY p.master_id, p.id
+    """, []):
+    r = got?
+    master = r.int("master_id")?
+    if master != at and not members.empty?:
+      rows.push(again(at, members, policy))
+      members = []
+    at = master
+    members.push(from_row(r)?)
+    if members.len == 1:
+      rows.push([0.sql] + [r.opt_str("m_first")?, r.opt_str("m_last")?, r.opt_str("m_dob")?, r.opt_str("m_address")?, r.opt_str("m_city_state")?, r.opt_str("m_zip")?].map { |v| v.sql }.to_list)
+  if not members.empty?:
+    rows.push(again(at, members, policy))
+  # pairs of rows: what each master had, then what it has now
+  var changed: [[postgres.Value]] = []
+  var i = 0
+  while i + 1 < rows.len:
+    if rows.at(i).skip(1).to_list != rows.at(i + 1).skip(1).to_list:
+      changed.push(rows.at(i + 1))
+    i += 2
+  kept = db.transaction do |tx|
+    tx.batch("CREATE TEMP TABLE golden (id int, first_name text, last_name text, dob text, address text, city_state text, zip text) ON COMMIT DROP")?
+    tx.copy("golden (id, first_name, last_name, dob, address, city_state, zip)", changed)?
+    tx.execute("""
+      UPDATE mdm.master m SET first_name = g.first_name, last_name = g.last_name, dob = g.dob, address = g.address, city_state = g.city_state, zip = g.zip
+      FROM golden g WHERE m.id = g.id
+      """, [])
+  kept?
+  changed.len
+
+def again(master: Int, members: [Person], policy: Policy) -> [postgres.Value] =
+  [master.sql] + fields(survive.golden("", members, policy))
 
 # --- what the service shows ---------------------------------------------------
 

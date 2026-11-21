@@ -11,15 +11,6 @@ import { Failed, Loading, Page, RuleChip, SourceChip } from '../components/bits'
 import { formatDob, fullName, percent, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 
-const FIELDS: { key: keyof Person; label: string; show: (v: string | null) => string }[] = [
-  { key: 'first_name', label: 'First name', show: (v) => titleCase(v) || '—' },
-  { key: 'last_name', label: 'Last name', show: (v) => titleCase(v) || '—' },
-  { key: 'dob', label: 'Born', show: formatDob },
-  { key: 'address', label: 'Address', show: (v) => titleCase(v) || '—' },
-  { key: 'city_state', label: 'City', show: place },
-  { key: 'zip', label: 'ZIP', show: (v) => v ?? '—' },
-]
-
 // Undoes a joining, and says what became of it.
 function useUndo(master: number) {
   const client = useQueryClient()
@@ -129,24 +120,22 @@ export default function MasterDetail() {
   if (isLoading) return <Loading />
   if (error || !data) return <Page title={`Master #${id}`}><Failed error={error ?? 'No such master'} /></Page>
 
-  const { master, records } = data
+  const { master, records, chosen } = data
   const people = records.map((r) => r.record)
-  // field by field, what most of its records say — as the golden record is
-  // chosen — and how many say it
-  const agreement = FIELDS.map((f) => {
-    const values = people.map((p) => p[f.key] as string | null)
-    const counts = new Map<string, number>()
-    for (const v of values) if (v) counts.set(v, (counts.get(v) ?? 0) + 1)
-    let value: string | null = null
-    let agree = 0
-    for (const v of values) {
-      if (v && (counts.get(v) ?? 0) > agree) {
-        value = v
-        agree = counts.get(v) ?? 0
-      }
-    }
-    return { ...f, value, agree }
-  })
+  const nameOf = (p: Person) => fullName(p.first_name, p.last_name)
+  const addressOf = (a: string | null, cs: string | null, z: string | null) => (a ? `${a}|${cs ?? ''}|${z ?? ''}` : null)
+  // each kind of field of the master's record, how many of its records say
+  // the same, and how it was chosen
+  const groups = [
+    { key: 'name' as const, label: 'Name', value: master.name || '—', agree: people.filter((p) => nameOf(p) === master.name).length },
+    { key: 'dob' as const, label: 'Born', value: formatDob(master.dob), agree: people.filter((p) => p.dob !== null && p.dob === master.dob).length },
+    {
+      key: 'address' as const,
+      label: 'Address',
+      value: master.address ? `${titleCase(master.address)}, ${place(master.city_state)} ${master.zip ?? ''}` : '—',
+      agree: people.filter((p) => p.address !== null && addressOf(p.address, p.city_state, p.zip) === addressOf(master.address, master.city_state, master.zip)).length,
+    },
+  ]
 
   return (
     <Page title={master.name || 'No name'} subtitle={`Master record #${master.id}, joined from ${master.records} record${master.records === 1 ? '' : 's'}.`}>
@@ -158,19 +147,24 @@ export default function MasterDetail() {
               <MapPin className="w-4 h-4 text-ink-muted" /> {titleCase(master.address) || 'No address'}, {place(master.city_state)} {master.zip ?? ''}
             </div>
             <dl className="divide-y divide-border rounded-lg border border-border">
-              {agreement.map((f) => (
-                <div key={f.key} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-                  <dt className="text-ink-muted">{f.label}</dt>
-                  <dd className="flex items-center gap-2 text-right font-medium text-ink">
-                    {f.show(f.value)}
-                    <span className={cn('rounded-full px-1.5 text-[10px] font-semibold tabular-nums', f.agree === people.length ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700')}>
-                      {f.agree}/{people.length}
-                    </span>
-                  </dd>
+              {groups.map((g) => (
+                <div key={g.key} className="px-3 py-2.5 text-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-ink-muted">{g.label}</dt>
+                    <dd className="flex items-center gap-2 text-right font-medium text-ink">
+                      {g.value}
+                      <span className={cn('rounded-full px-1.5 text-[10px] font-semibold tabular-nums', g.agree === people.length ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700')}>
+                        {g.agree}/{people.length}
+                      </span>
+                    </dd>
+                  </div>
+                  <p className="mt-0.5 text-right text-xs text-ink-muted">{chosen[g.key]}</p>
                 </div>
               ))}
             </dl>
-            <p className="text-xs text-ink-muted">Each field shows what most of its records say, and how many say it.</p>
+            <p className="text-xs text-ink-muted">
+              Each kind of field is chosen as <Link to="/survivorship" className="text-brand-600 hover:underline">survivorship</Link> says, and shows how many of its records say the same.
+            </p>
           </CardContent>
         </Card>
 

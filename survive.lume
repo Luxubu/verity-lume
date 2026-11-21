@@ -1,0 +1,198 @@
+# survive.lume — which value a master's golden record keeps, field by
+# field, where its records disagree: what most of them say, or what the
+# most trusted source says. As Verity's survivorship has it: each source a
+# rank (1, the most trusted), and a rank of its own for one kind of field —
+# a name, a birth date, an address — where a source is trusted more, or
+# less, for that. With no policy set, every field is what most records say.
+
+import json
+import postgres
+import postgres.Db
+import person
+import person.Person
+
+# how a field's value is chosen
+pub enum Strategy:
+  MostCommon
+  MostTrusted
+
+# a source's rank for one kind of field, in place of its own
+pub struct Override:
+  field: Str
+  source: Str
+  rank: Int
+
+pub struct Policy:
+  # each source's rank: 1 is the most trusted; a source not here comes last
+  ranks: {Str: Int}
+  name: Strategy
+  dob: Strategy
+  address: Strategy
+  overrides: [Override]
+
+# the kinds of field, as a policy names them
+pub FIELDS = ["name", "dob", "address"]
+
+pub def plain -> Policy = Policy(ranks: {}, name: Strategy.MostCommon, dob: Strategy.MostCommon, address: Strategy.MostCommon, overrides: [])
+
+# What is wrong with a policy, if anything.
+pub def check(p: Policy) -> () or Error:
+  for source, rank in p.ranks.to_list:
+    return Error("`#{source}` has rank #{rank}: a rank is 1 or more, 1 the most trusted") if rank < 1
+  for o in p.overrides:
+    return Error("`#{o.field}` is not a kind of field: they are #{FIELDS.map { |f| "`#{f}`" }.join(", ")}") if not FIELDS.contains?(o.field)
+    return Error("`#{o.source}` has rank #{o.rank} for `#{o.field}`: a rank is 1 or more") if o.rank < 1
+  ()
+
+def strategy_of(p: Policy, field: Str) -> Strategy:
+  match field:
+    "name" -> p.name
+    "dob" -> p.dob
+    _ -> p.address
+
+# a source's rank for a kind of field: its own for it, or its rank
+pub def rank(p: Policy, source: Str, field: Str) -> Int =
+  p.overrides.find { |o| o.field == field and o.source == source }.map { |o| o.rank }.or(p.ranks[source].or(1000))
+
+def source_of(id: Str) -> Str = id.split("-").first.or(id)
+
+# What most of the values say: the most common, and of those the first.
+pub def most(values: [Str?]) -> Str?:
+  var counts: {Str: Int} = {}
+  for v in values:
+    match v:
+      Some(x) -> counts[x] = counts[x].or(0) + 1
+      None -> ()
+  var pick: Str? = None
+  var top = 0
+  for v in values:
+    match v:
+      Some(x) if counts[x].or(0) > top ->
+        pick = Some(x)
+        top = counts[x].or(0)
+      _ -> ()
+  pick
+
+# A kind of field's value in a record, as one: a name is its first and
+# last, an address its street, city and ZIP. `None` for one it lacks.
+def key_of(field: Str, m: Person) -> Str?:
+  match field:
+    "name" -> if m.first_name == None and m.last_name == None: None else: Some("#{m.first_name.or("")}|#{m.last_name.or("")}")
+    "dob" -> m.dob
+    _ ->
+      match m.address:
+        Some(a) -> Some("#{a}|#{m.city_state.or("")}|#{m.zip.or("")}")
+        None -> None
+
+# The record a kind of field is taken from, when the most trusted source
+# says it: of the records that have it, those of the best rank, and of
+# those the one whose value most of them say.
+def trusted(p: Policy, field: Str, ms: [Person]) -> Person?:
+  having = ms.filter { |m| key_of(field, m) != None }.to_list
+  best = having.map { |m| rank(p, source_of(m.id), field) }.min?
+  tied = having.filter { |m| rank(p, source_of(m.id), field) == best }.to_list
+  value = most(tied.map { |m| key_of(field, m) }.to_list)
+  tied.find { |m| key_of(field, m) == value }
+
+# A master's record, from its records taken in the order of their ids.
+pub def golden(id: Str, members: [Person], p: Policy) -> Person:
+  ms = members.sort_by { |m| m.id }
+  name = if strategy_of(p, "name") == Strategy.MostTrusted: trusted(p, "name", ms) else: None
+  dob = if strategy_of(p, "dob") == Strategy.MostTrusted: trusted(p, "dob", ms) else: None
+  address = if strategy_of(p, "address") == Strategy.MostTrusted: trusted(p, "address", ms) else: None
+  Person(
+    id: id,
+    ssn_hash: most(ms.map { |m| m.ssn_hash }.to_list),
+    first_name: field_of(name, ms, "first_name"),
+    last_name: field_of(name, ms, "last_name"),
+    dob: field_of(dob, ms, "dob"),
+    address: field_of(address, ms, "address"),
+    city_state: field_of(address, ms, "city_state"),
+    zip: field_of(address, ms, "zip"),
+  )
+
+def value_of(m: Person, f: Str) -> Str?:
+  match f:
+    "first_name" -> m.first_name
+    "last_name" -> m.last_name
+    "dob" -> m.dob
+    "address" -> m.address
+    "city_state" -> m.city_state
+    _ -> m.zip
+
+# a field taken from the record its kind was chosen from, or, with none,
+# what most of the records say
+def field_of(chosen: Person?, ms: [Person], f: Str) -> Str?:
+  match chosen:
+    Some(r) -> value_of(r, f)
+    None -> most(ms.map { |m| value_of(m, f) }.to_list)
+
+# How each kind of field of a master's record was chosen, in words.
+pub def chosen(members: [Person], p: Policy) -> {Str: Str}:
+  ms = members.sort_by { |m| m.id }
+  var out: {Str: Str} = {}
+  for field in FIELDS:
+    out[field] = match strategy_of(p, field):
+      Strategy.MostTrusted ->
+        match trusted(p, field, ms):
+          Some(r) -> "from #{source_of(r.id)}, the most trusted source that has it"
+          None -> "no record has it"
+      Strategy.MostCommon ->
+        values = ms.map { |m| key_of(field, m) }.to_list
+        top = most(values)
+        n = values.count { |v| v != None and v == top }
+        if top == None: "no record has it" else: "what #{n} of #{ms.len} records say"
+  out
+
+# ---- kept in the database
+
+# The policy set, or the plain one.
+pub def policy(db: Db) -> Policy or Error:
+  match db.query_opt("SELECT policy::text AS p FROM mdm_config.survivorship WHERE id = 1", [])?:
+    Some(r) -> Policy.from_json(json.parse(r.str("p")?)?)
+    None -> Ok(plain())
+
+pub def save(db: Db, p: Policy, by: Str) -> () or Error:
+  check(p)?
+  db.execute("""
+    INSERT INTO mdm_config.survivorship (id, policy, updated_by, updated_at) VALUES (1, $1, $2, now())
+    ON CONFLICT (id) DO UPDATE SET policy = excluded.policy, updated_by = excluded.updated_by, updated_at = now()
+    """, [postgres.data(p.to_json), by.sql])?
+  ()
+
+test "with no policy, what most records say":
+  a = person.from_source("EHR-1", "Jon", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", "02134")
+  b = person.from_source("CRM-2", "John", "Smith", "1980-01-15", "", "Boston", "MA", "02134")
+  c = person.from_source("CRM-3", "John", "Smyth", "1980-01-16", "9 Oak Ave", "Albany", "NY", "12207")
+  g = golden("M", [c, b, a], plain())
+  assert g.first_name == Some("john")
+  assert g.dob == Some("1980-01-15")
+  # each field on its own: a street from one record and a city from others,
+  # which is what taking an address whole, from one record, keeps from
+  # happening
+  assert g.address == Some("9 oak avenue")
+  assert g.city_state == Some("BOSTON|MA")
+
+test "the most trusted source, an address taken whole":
+  a = person.from_source("EHR-1", "Jon", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", "02134")
+  b = person.from_source("CRM-2", "John", "Smith", "1980-01-15", "", "Boston", "MA", "02134")
+  c = person.from_source("CRM-3", "John", "Smyth", "1980-01-16", "9 Oak Ave", "Albany", "NY", "12207")
+  p = Policy(ranks: {"EHR": 1, "CRM": 2}, name: Strategy.MostTrusted, dob: Strategy.MostCommon, address: Strategy.MostTrusted,
+    overrides: [Override(field: "address", source: "CRM", rank: 1), Override(field: "address", source: "EHR", rank: 2)])
+  g = golden("M", [c, b, a], p)
+  assert g.first_name == Some("jon")
+  assert g.dob == Some("1980-01-15")
+  assert g.address == Some("9 oak avenue")
+  assert g.city_state == Some("ALBANY|NY")
+  assert g.zip == Some("12207")
+  why = chosen([c, b, a], p)
+  assert why["name"] == Some("from EHR, the most trusted source that has it")
+  assert why["dob"] == Some("what 2 of 3 records say")
+  assert why["address"] == Some("from CRM, the most trusted source that has it")
+
+test "what is wrong with a policy":
+  assert check(plain()).ok?
+  bad = Policy(ranks: {"EHR": 0}, name: Strategy.MostCommon, dob: Strategy.MostCommon, address: Strategy.MostCommon, overrides: [])
+  assert check(bad).error.map { |e| e.message } == Some("`EHR` has rank 0: a rank is 1 or more, 1 the most trusted")
+  odd = Policy(ranks: {}, name: Strategy.MostCommon, dob: Strategy.MostCommon, address: Strategy.MostCommon, overrides: [Override(field: "zip", source: "EHR", rank: 1)])
+  assert check(odd).error.map { |e| e.message } == Some("`zip` is not a kind of field: they are `name`, `dob`, `address`")

@@ -7,6 +7,7 @@ import person
 import person.Person
 import rules
 import rules.Pass
+import survive
 
 # Two records and how they did under the rules.
 pub struct Scored:
@@ -58,37 +59,9 @@ pub def plan(ids: [Str], scored: [Scored]) -> Plan:
   reviews = best.values.sort_by { |s| (s.a, s.b) }
   Plan(masters: groups.values.to_list, joined_by: joined_by, reviews: reviews)
 
-# What most of the values say: the most common, and of those the first.
-def most(values: [Str?]) -> Str?:
-  var counts: {Str: Int} = {}
-  for v in values:
-    match v:
-      Some(x) -> counts[x] = counts[x].or(0) + 1
-      None -> ()
-  var pick: Str? = None
-  var top = 0
-  for v in values:
-    match v:
-      Some(x) if counts[x].or(0) > top ->
-        pick = Some(x)
-        top = counts[x].or(0)
-      _ -> ()
-  pick
-
-# A master's record: field by field, what most of its records say, the
-# records taken in the order of their ids.
-pub def golden(id: Str, members: [Person]) -> Person:
-  ms = members.sort_by { |p| p.id }
-  Person(
-    id: id,
-    ssn_hash: most(ms.map { |p| p.ssn_hash }.to_list),
-    first_name: most(ms.map { |p| p.first_name }.to_list),
-    last_name: most(ms.map { |p| p.last_name }.to_list),
-    dob: most(ms.map { |p| p.dob }.to_list),
-    address: most(ms.map { |p| p.address }.to_list),
-    city_state: most(ms.map { |p| p.city_state }.to_list),
-    zip: most(ms.map { |p| p.zip }.to_list),
-  )
+# A master's record: field by field, what most of its records say — or,
+# by a survivorship policy, what the most trusted source says (survive.lume).
+pub def golden(id: Str, members: [Person]) -> Person = survive.golden(id, members, survive.plain())
 
 def merge(rule: Str) -> Pass = Pass(rule: rule, score: 1.0, matched: true, auto_merge: true)
 def review(rule: Str, score: Float) -> Pass = Pass(rule: rule, score: score, matched: true, auto_merge: false)

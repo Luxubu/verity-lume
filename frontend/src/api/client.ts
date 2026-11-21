@@ -40,6 +40,20 @@ export interface Summary {
 export interface MasterDetail {
   master: Master
   records: { record: Person; joined_by: string | null; join_event: number | null }[]
+  // how each kind of field of the master's record was chosen, in words
+  chosen: Record<TrustField, string>
+}
+
+export const TRUST_FIELDS = ['name', 'dob', 'address'] as const
+export type TrustField = (typeof TRUST_FIELDS)[number]
+export type Strategy = 'most_common' | 'most_trusted'
+
+export interface Policy {
+  ranks: Record<string, number>
+  name: Strategy
+  dob: Strategy
+  address: Strategy
+  overrides: { field: TrustField; source: string; rank: number }[]
 }
 
 export interface MergeEvent {
@@ -226,6 +240,8 @@ export const api = {
   masters: (q: string, limit: number, offset: number) =>
     call<{ total: number; masters: Master[] }>(`/masters?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
   master: (id: number) => call<MasterDetail>(`/masters/${id}`),
+  survivorship: () => call<{ policy: Policy; sources: string[] }>('/survivorship'),
+  setSurvivorship: (p: Policy) => call<{ policy: Policy; changed: number }>('/survivorship', { method: 'PUT', body: JSON.stringify(p) }),
   masterHistory: (id: number) => call<MergeEvent[]>(`/masters/${id}/history`),
   undo: (event: number) => call<{ event: number; master: number; how: string }>(`/merges/${event}/undo`, { method: 'POST' }),
   person: (id: string) => call<Person>(`/people/${encodeURIComponent(id)}`),

@@ -72,6 +72,25 @@ A steward may undo either, as Verity's unmerge does:
 Only what is still where the joining put it can be taken back; an undoing
 is kept too, and is not itself undone.
 
+## Which value a master keeps: survivorship
+
+Where a master's records disagree — `Conor` from one source, `Cono` from
+another — its record keeps what most of them say, unless an admin says
+otherwise on the *Survivorship* page, as Verity's source trust does:
+
+- **each source a rank**, 1 the most trusted;
+- **each kind of field** — the name, the birth date, the address — kept as
+  what most records say, or as what the most trusted source that has it
+  says;
+- **a rank for one kind of field alone**, where a source is trusted more,
+  or less, for that: CLAIMS for addresses, say.
+
+A name is taken whole, first and last from one record, and so is an
+address — street, city and ZIP — so a master never has one source's street
+in another's city. Saving makes every master's record again, and says how
+many changed; a master's page says how each of its fields was chosen. The
+policy is kept in `mdm_config`, which a load leaves alone.
+
 ## Loading a file
 
 A steward loads records as a source sends them, a CSV file, from *Load a

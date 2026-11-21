@@ -7,6 +7,8 @@
 #   GET  /api/masters/<id>            one master, and the records joined into it
 #   GET  /api/masters/<id>/history    what joined it, what it took in, and what was undone
 #   POST /api/merges/<id>/undo        a joining undone: a steward's merge, or a rule's join
+#   GET  /api/survivorship            which source is trusted for which field, and the sources
+#   PUT  /api/survivorship            an admin's policy: every master's record made again
 #   GET  /api/people/<id>             one record, as it was kept
 #   POST /api/match                   a record as JSON: the records it may be
 #   POST /api/records                 a record as JSON, kept: merged, or a master of its own
@@ -46,6 +48,8 @@ import auth
 import auth.User
 import ingest
 import csv
+import survive
+import survive.Policy
 import log
 
 # What a client sends. Each is read with the `from_json` its fields give it,
@@ -216,6 +220,15 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
   match (req.method, parts):
     ("GET", ["me"]) -> http.reply_json(200, u.to_json)
     (_, ["users"] | ["users", _] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
+    ("GET", ["survivorship"]) -> ok_json(survivorship(db))
+    ("PUT", ["survivorship"]) ->
+      return denied(u, "only an admin sets which source is trusted") if not u.role.may_admin?
+      match req.json.and_then { |d| Policy.from_json(d) }.and_then { |p| survive.save(db, p, u.username).map { |_| p } }:
+        Error(e) -> problem(400, e.message)
+        Ok(p) ->
+          match store.regild_all(db, p):
+            Ok(n) -> http.reply_json(200, json.obj([("policy", p.to_json), ("changed", n.to_json)]))
+            Error(e) -> problem(500, e.message)
     ("POST", ["records"] | ["reviews", _] | ["uploads"] | ["batches"] | ["quarantine", _, _] | ["merges", _, "undo"]) if not u.role.may_decide? -> denied(u, "only a steward or an admin changes the records")
     ("GET", ["masters", id, "history"]) ->
       match id.to_int:
@@ -242,7 +255,11 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
           match store.master(db, n):
             Ok(Some((m, members))) ->
               recs = members.map { |p, how, ev| json.obj([("record", person_json(p)), ("joined_by", how.to_json), ("join_event", ev.to_json)]) }.to_list
-              http.reply_json(200, json.obj([("master", master_json(m)), ("records", recs.to_json)]))
+              match survive.policy(db):
+                Ok(policy) ->
+                  why = survive.chosen(members.map { |p, _, _| p }.to_list, policy)
+                  http.reply_json(200, json.obj([("master", master_json(m)), ("records", recs.to_json), ("chosen", why.to_json)]))
+                Error(e) -> problem(500, e.message)
             Ok(None) -> problem(404, "no master #{id}")
             Error(e) -> problem(500, e.message)
     ("GET", ["people", id]) ->
@@ -281,6 +298,10 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
       ok_json(store.history(db, number(req, "limit", 50, 500).max(1)).map { |ds| ds.to_json })
     (_, ["masters"] | ["records"] | ["reviews"] | ["match"]) -> problem(405, "#{req.method} is not one of this path's methods")
     _ -> problem(404, "no such API: #{req.method} #{req.path}")
+
+# The policy set, and the sources there are to rank.
+def survivorship(db: Db) -> Json or Error =
+  Ok(json.obj([("policy", survive.policy(db)?.to_json), ("sources", store.sources(db)?.to_json)]))
 
 # Loading a file: an upload, its batch, and the rows kept out of it.
 def ingest_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
