@@ -1,11 +1,12 @@
 # rules.lume — Verity's match rules and how a pair is scored under one
 # (crates/match-rules/src/score.rs, and the rules in sql/reference_data.sql).
 #
-# These are the eight SOW rules whose fields these records have: the three
-# that an SSN anchors, which merge with no steward, and the five that an
-# address does, which a steward decides. The rest want an MBI, a HICN or a
-# carrier's ids. As Verity does, a rule's `city` and `state` weights are one
-# `city_state` field, and an SSN is compared by its hash.
+# All sixteen SOW rules, in their order, which is the order they are tried
+# in: those an SSN anchors, an MBI or a HICN, or a carrier's ids, which
+# merge with no steward, and those an address anchors, and rule 15's
+# carrier and account, which a steward decides. As Verity does, a rule's
+# `city` and `state` weights are one `city_state` field, and an SSN is
+# compared by its hash.
 
 import fuzzy
 import fuzzy.Matcher
@@ -36,6 +37,9 @@ pub RULES = [
   Rule(code: "SOW_03_FUZZY_FIRST_DOB_SSN", auto_merge: true, min_score: 0.95, parts: [
     Part(field: Field.FirstName, matcher: Matcher.Typical, weight: 0.34), exact(Field.BirthDate, 0.33), exact(Field.SsnHash, 0.33),
   ]),
+  Rule(code: "SOW_04_FUZZY_FIRST_DOB_MBI", auto_merge: true, min_score: 0.95, parts: [
+    Part(field: Field.FirstName, matcher: Matcher.Typical, weight: 0.34), exact(Field.BirthDate, 0.33), exact(Field.Mbi, 0.33),
+  ]),
   Rule(code: "SOW_05_FIRST_LAST_DOB_ADDR", auto_merge: false, min_score: 0.95, parts: [
     exact(Field.FirstName, 0.17), exact(Field.LastName, 0.17), exact(Field.BirthDate, 0.17),
     exact(Field.AddressLine, 0.17), exact(Field.CityState, 0.16), exact(Field.Zip, 0.16),
@@ -49,9 +53,34 @@ pub RULES = [
     Part(field: Field.AddressLine, matcher: Matcher.Typical, weight: 0.20), exact(Field.CityState, 0.20),
     exact(Field.Zip, 0.20),
   ]),
+  Rule(code: "SOW_08_FIRST_LAST_DOB_CAGM", auto_merge: true, min_score: 0.95, parts: [
+    exact(Field.FirstName, 0.15), exact(Field.LastName, 0.15), exact(Field.BirthDate, 0.14),
+    exact(Field.Carrier, 0.14), exact(Field.Account, 0.14), exact(Field.Group, 0.14), exact(Field.MemberId, 0.14),
+  ]),
+  Rule(code: "SOW_09_FIRST_DOB_CAGM", auto_merge: true, min_score: 0.95, parts: [
+    exact(Field.FirstName, 0.17), exact(Field.BirthDate, 0.17),
+    exact(Field.Carrier, 0.17), exact(Field.Account, 0.17), exact(Field.Group, 0.16), exact(Field.MemberId, 0.16),
+  ]),
+  Rule(code: "SOW_10_FIRST_LAST_DOB_CARRIER_MEMBER", auto_merge: true, min_score: 0.95, parts: [
+    exact(Field.FirstName, 0.20), exact(Field.LastName, 0.20), exact(Field.BirthDate, 0.20),
+    exact(Field.Carrier, 0.20), exact(Field.MemberId, 0.20),
+  ]),
+  Rule(code: "SOW_11_FIRST_DOB_HICN", auto_merge: true, min_score: 0.95, parts: [
+    exact(Field.FirstName, 0.34), exact(Field.BirthDate, 0.33), exact(Field.Hicn, 0.33),
+  ]),
+  Rule(code: "SOW_12_FIRST_DOB_MBI", auto_merge: true, min_score: 0.95, parts: [
+    exact(Field.FirstName, 0.34), exact(Field.BirthDate, 0.33), exact(Field.Mbi, 0.33),
+  ]),
+  Rule(code: "SOW_13_FUZZY_FIRST_DOB_MBI", auto_merge: true, min_score: 0.95, parts: [
+    Part(field: Field.FirstName, matcher: Matcher.Typical, weight: 0.34), exact(Field.BirthDate, 0.33), exact(Field.Mbi, 0.33),
+  ]),
   Rule(code: "SOW_14_FIRST_DOB_ADDR", auto_merge: false, min_score: 0.95, parts: [
     exact(Field.FirstName, 0.20), exact(Field.BirthDate, 0.20), exact(Field.AddressLine, 0.20),
     exact(Field.CityState, 0.20), exact(Field.Zip, 0.20),
+  ]),
+  Rule(code: "SOW_15_REVIEW_CONSERVATIVE_FIRST_DOB_ZIP_CARRIER_ACCT", auto_merge: false, min_score: 0.80, parts: [
+    Part(field: Field.FirstName, matcher: Matcher.Conservative, weight: 0.20), exact(Field.BirthDate, 0.20), exact(Field.Zip, 0.20),
+    exact(Field.Carrier, 0.20), exact(Field.Account, 0.20),
   ]),
   Rule(code: "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR", auto_merge: false, min_score: 0.80, parts: [
     Part(field: Field.FirstName, matcher: Matcher.Loose, weight: 0.20), exact(Field.BirthDate, 0.20),
@@ -91,21 +120,70 @@ pub def best(a: Person, b: Person) -> Pass?:
 
 def john(zip: Str) -> Person = person.from_source("A", "John", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", zip)
 
+# a rule by the start of its code: `rule("SOW_05")`
+def rule(code: Str) -> Rule = RULES.find { |r| r.code.starts_with?(code) }.or(RULES.at(0))
+
 test "a field missing on either side gives no score":
   b = person.from_source("B", "John", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", "")
-  assert score(john("02134"), b, RULES.at(3)) == None
-  assert score(john("02134"), b, RULES.at(4)) != None
+  assert score(john("02134"), b, rule("SOW_05")) == None
+  assert score(john("02134"), b, rule("SOW_06")) != None
 
 def johnny(ssn: Str, first: Str) -> Person = person.with_ssn("S", ssn, first, "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", "02134")
 
-test "the same person matches every rule, and only an SSN's merge alone":
+# a person with every id a health plan gives
+def planned(first: Str, ids: person.Ids) -> Person = person.with_ids(johnny("123-45-6789", first), ids)
+
+def all_ids -> person.Ids = person.ids_of("1eg4te5mk73", "123456789a", "aetna", "acc1", "grp1", "m001")
+
+test "the same person matches every rule; the anchored ones merge alone":
   for r in RULES:
-    p = score(johnny("123-45-6789", "John"), johnny("123-45-6789", "John"), r).or_error("no score")!
+    p = score(planned("John", all_ids()), planned("John", all_ids()), r).or_error("no score")!
     assert p.matched
-    assert p.auto_merge == (r.code < "SOW_04")
+    # rules 1 to 4 and 8 to 13 have an SSN, a Medicare number or a carrier's
+    # ids to anchor them; the address rules, and 15, go to a steward
+    n = r.code.slice(4, 2).to_int!
+    assert p.auto_merge == ((n >= 1 and n <= 4) or (n >= 8 and n <= 13))
 
 test "with no SSN, the SSN rules cannot judge":
-  assert score(john("02134"), john("02134"), RULES.at(0)) == None
+  assert score(john("02134"), john("02134"), rule("SOW_01")) == None
+
+test "an MBI and a birth date, with a typo in the first name, merge by rule 4":
+  ids = person.ids_of(" 1eg4te5mk73 ", "", "", "", "", "")
+  a = person.with_ids(person.from_source("A", "Margaret", "Okoro", "1950-03-04", "", "", "", ""), ids)
+  b = person.with_ids(person.from_source("B", "Margret", "Okafor", "1950-03-04", "", "", "", ""), person.ids_of("1EG4TE5MK73", "", "", "", "", ""))
+  assert a.ids.mbi == Some("1EG4TE5MK73")
+  assert a.block_keys.contains?("MBI:1EG4TE5MK73")
+  p = best(a, b).or_error("no score")!
+  assert p.rule == "SOW_04_FUZZY_FIRST_DOB_MBI" and p.auto_merge
+
+test "a HICN, a first name and a birth date merge by rule 11":
+  a = person.with_ids(person.from_source("A", "Walter", "Reyes", "1948-07-01", "", "", "", ""), person.ids_of("", "123456789A", "", "", "", ""))
+  b = person.with_ids(person.from_source("B", "Walter", "Reyez", "1948-07-01", "", "", "", ""), person.ids_of("", "123456789a", "", "", "", ""))
+  assert best(a, b).map { |p| p.rule } == Some("SOW_11_FIRST_DOB_HICN")
+
+test "a carrier's four ids merge by rule 8, its carrier and member by rule 10":
+  four = person.ids_of("", "", "AETNA", "ACC1", "GRP1", "M001")
+  a = person.with_ids(person.from_source("A", "Ana", "Silva", "1990-05-06", "", "", "", ""), four)
+  b = person.with_ids(person.from_source("B", "Ana", "Silva", "1990-05-06", "", "", "", ""), four)
+  assert best(a, b).map { |p| p.rule } == Some("SOW_08_FIRST_LAST_DOB_CAGM")
+  assert a.block_keys.contains?("CARRIER_MEMBER:AETNA-M001")
+  two = person.ids_of("", "", "AETNA", "", "", "M001")
+  c = person.with_ids(person.from_source("C", "Ana", "Silva", "1990-05-06", "", "", "", ""), two)
+  assert best(a, c).map { |p| p.rule } == Some("SOW_10_FIRST_LAST_DOB_CARRIER_MEMBER")
+
+test "a carrier and an account, a ZIP and a close first name, go to a steward by rule 15":
+  ids = person.ids_of("", "", "AETNA", "ACC1", "", "")
+  a = person.with_ids(person.from_source("A", "Katherine", "Lee", "1975-11-02", "", "", "", "02134"), ids)
+  b = person.with_ids(person.from_source("B", "Katharine", "Li", "1975-11-02", "", "", "", "02134"), ids)
+  p = best(a, b).or_error("no score")!
+  assert p.rule == "SOW_15_REVIEW_CONSERVATIVE_FIRST_DOB_ZIP_CARRIER_ACCT" and p.matched and not p.auto_merge
+  # and the two share a key, so the pair is found to be scored
+  assert a.block_keys.any? { |k| b.block_keys.contains?(k) }
+
+test "another MBI is no merge":
+  a = person.with_ids(person.from_source("A", "Margaret", "Okoro", "1950-03-04", "", "", "", ""), person.ids_of("1EG4TE5MK73", "", "", "", "", ""))
+  b = person.with_ids(person.from_source("B", "Margaret", "Okoro", "1950-03-04", "", "", "", ""), person.ids_of("2EG4TE5MK73", "", "", "", "", ""))
+  assert best(a, b).map { |p| p.matched } == Some(false)
 
 test "a typo in the first name, with the SSN, merges by rule 3":
   p = best(johnny("123-45-6789", "Jonathan"), johnny("123-45-6789", "Johnathan")).or_error("no score")!
@@ -124,8 +202,8 @@ test "another SSN is no merge, but the address still goes to a steward":
 
 test "a typo in the street is fuzzy for rule 6 and not for rule 5":
   b = person.from_source("B", "John", "Smith", "1980-01-15", "12 Elmm St", "Boston", "MA", "02134")
-  assert not score(john("02134"), b, RULES.at(3)).or_error("no score")!.matched
-  six = score(john("02134"), b, RULES.at(4)).or_error("no score")!
+  assert not score(john("02134"), b, rule("SOW_05")).or_error("no score")!.matched
+  six = score(john("02134"), b, rule("SOW_06")).or_error("no score")!
   assert six.score > 0.95 and six.score < 1.0
   assert best(john("02134"), b).map { |p| p.rule } == Some("SOW_06_FIRST_DOB_FUZZY_ADDR_CITY")
 

@@ -1,6 +1,8 @@
 # person.lume — a record, its fields normalized, and the block keys it is
-# found by: Verity's NormalizedRow (row.rs), for the fields its test data
-# has.
+# found by: Verity's NormalizedRow (row.rs) — names, a birth date, an SSN's
+# hash, an address, and the ids a health plan's records carry: a Medicare
+# number (MBI, or the older HICN) and a carrier's account, group and member
+# ids.
 
 import normalize
 
@@ -12,6 +14,12 @@ pub enum Field:
   AddressLine
   CityState
   Zip
+  Mbi
+  Hicn
+  Carrier
+  Account
+  Group
+  MemberId
 
   def name -> Str:
     match self:
@@ -22,6 +30,30 @@ pub enum Field:
       AddressLine -> "addr_line1"
       CityState   -> "city_state"
       Zip         -> "zip5"
+      Mbi         -> "mbi"
+      Hicn        -> "hicn"
+      Carrier     -> "carrier"
+      Account     -> "account"
+      Group       -> "group"
+      MemberId    -> "member_id"
+
+# The ids a record may carry, each trimmed and in capitals, as Verity's
+# `id_token` and `cagm` have them: a Medicare Beneficiary Identifier, a
+# Health Insurance Claim Number before it, and a carrier's account, group
+# and member ids (its CAGM).
+pub struct Ids:
+  mbi: Str?
+  hicn: Str?
+  carrier: Str?
+  account: Str?
+  group: Str?
+  member_id: Str?
+
+pub def no_ids -> Ids = Ids(mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+
+pub def ids_of(mbi: Str, hicn: Str, carrier: Str, account: Str, group: Str, member_id: Str) -> Ids =
+  Ids(mbi: normalize.id_token(mbi), hicn: normalize.id_token(hicn), carrier: normalize.id_token(carrier),
+    account: normalize.id_token(account), group: normalize.id_token(group), member_id: normalize.id_token(member_id))
 
 pub struct Person:
   id: Str
@@ -32,6 +64,7 @@ pub struct Person:
   address: Str?
   city_state: Str?
   zip: Str?
+  ids: Ids
 
   def field(f: Field) -> Str?:
     match f:
@@ -42,12 +75,19 @@ pub struct Person:
       AddressLine -> address
       CityState   -> city_state
       Zip         -> zip
+      Mbi         -> ids.mbi
+      Hicn        -> ids.hicn
+      Carrier     -> ids.carrier
+      Account     -> ids.account
+      Group       -> ids.group
+      MemberId    -> ids.member_id
 
   # The keys a record is filed under: a record is only ever compared with
   # the records that share one of them. Each is `KIND:value`. These are the
-  # keys Verity's server files a record under (crates/server/src/ingest.rs):
-  # the SSN's hash, and three that every rule here wants — the first name
-  # and birth date, or the address.
+  # keys Verity's server files a record under (crates/server/src/ingest.rs
+  # and, for a health plan's ids, bulk_ingest.rs): the SSN's hash, the
+  # Medicare numbers, a carrier with its member id, and three that every
+  # other rule wants — the first name and birth date, or the address.
   # block_keys.rs has more — a phonetic name, a birth year, a swapped day
   # and month — which the server left out, since the rules turn down every
   # pair only they would find.
@@ -56,6 +96,21 @@ pub struct Person:
     match ssn_hash:
       Some(h) -> keys.push("SSN_FULL:#{h}")
       None -> ()
+    match ids.mbi:
+      Some(m) -> keys.push("MBI:#{m}")
+      None -> ()
+    match ids.hicn:
+      Some(h) -> keys.push("HICN:#{h}")
+      None -> ()
+    match (ids.carrier, ids.member_id):
+      (Some(c), Some(m)) -> keys.push("CARRIER_MEMBER:#{c}-#{m}")
+      _ -> ()
+    # rule 15 — a carrier and its account, a ZIP, a birth date and a first
+    # name close but not the same — finds its pairs by no key Verity's
+    # server makes: a carrier and an account are one, here, so it can
+    match (ids.carrier, ids.account):
+      (Some(c), Some(a)) -> keys.push("CARRIER_ACCOUNT:#{c}-#{a}")
+      _ -> ()
     match (last_name, dob):
       (Some(l), Some(d)) -> keys.push("LAST_DOB:#{l}|#{d}")
       _ -> ()
@@ -84,7 +139,13 @@ pub def with_ssn(id: Str, ssn: Str, first: Str, last: Str, dob: Str, addr_line1:
     address: normalize.address(addr_line1, ""),
     city_state: normalize.city_state(city, state),
     zip: normalize.zip(zip),
+    ids: no_ids(),
   )
+
+# The same record, with these ids.
+pub def with_ids(p: Person, ids: Ids) -> Person =
+  Person(id: p.id, ssn_hash: p.ssn_hash, first_name: p.first_name, last_name: p.last_name, dob: p.dob,
+    address: p.address, city_state: p.city_state, zip: p.zip, ids: ids)
 
 test "block keys":
   p = from_source("A1", "John", "Smith", "01/15/1980", "123 Main St", "Boston", "MA", "02134")

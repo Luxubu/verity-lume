@@ -11,6 +11,17 @@ import { Failed, Loading, Page, RuleChip, SourceChip } from '../components/bits'
 import { formatDob, fullName, percent, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 
+// A record's health-plan ids, where it has any, on one small line.
+function IdLine({ ids }: { ids: Person['ids'] }) {
+  const parts = [
+    ids.mbi && `MBI ${ids.mbi}`,
+    ids.hicn && `HICN ${ids.hicn}`,
+    (ids.carrier || ids.member_id) && [ids.carrier, ids.account, ids.group, ids.member_id].filter(Boolean).join(' / '),
+  ].filter(Boolean)
+  if (!parts.length) return null
+  return <div className="mt-0.5 break-all font-mono text-[11px] font-normal text-ink-muted">{parts.join(' · ')}</div>
+}
+
 // Undoes a joining, and says what became of it.
 function useUndo(master: number) {
   const client = useQueryClient()
@@ -190,7 +201,10 @@ export default function MasterDetail() {
                       <span className="font-mono text-[10px] text-ink-muted">{r.id.split('-').slice(1).join('-')}</span>
                     </div>
                   </TableCell>
-                  <TableCell className="font-medium text-ink">{fullName(r.first_name, r.last_name)}</TableCell>
+                  <TableCell className="font-medium text-ink">
+                    {fullName(r.first_name, r.last_name)}
+                    <IdLine ids={r.ids} />
+                  </TableCell>
                   <TableCell className="whitespace-nowrap">{formatDob(r.dob)}</TableCell>
                   <TableCell className="hidden md:table-cell text-ink-secondary">{titleCase(r.address) || '—'}</TableCell>
                   <TableCell>

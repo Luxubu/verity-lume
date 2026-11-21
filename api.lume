@@ -99,6 +99,13 @@ struct RecordIn:
   city: Str?
   state: Str?
   zip: Str?
+  # a health plan's ids
+  mbi: Str?
+  hicn: Str?
+  carrier: Str?
+  account: Str?
+  group: Str?
+  member_id: Str?
 
 def problem(status: Int, why: Str) -> http.Reply =
   http.reply_json(status, json.obj([("error", why.to_json)]))
@@ -113,6 +120,7 @@ pub def person_json(p: Person) -> Json =
     ("id", p.id.to_json), ("source", source_of(p.id).to_json), ("has_ssn", (p.ssn_hash != None).to_json),
     ("first_name", p.first_name.to_json), ("last_name", p.last_name.to_json), ("dob", p.dob.to_json),
     ("address", p.address.to_json), ("city_state", p.city_state.to_json), ("zip", p.zip.to_json),
+    ("ids", p.ids.to_json),
   ])
 
 def master_json(m: Master) -> Json:
@@ -136,11 +144,12 @@ def pass_json(id: Str, master: Int, p: Pass) -> Json =
     ("matched", p.matched.to_json), ("auto_merge", p.auto_merge.to_json),
   ])
 
-def incoming(r: RecordIn, id: Str) -> Person =
-  person.with_ssn(
+def incoming(r: RecordIn, id: Str) -> Person:
+  p = person.with_ssn(
     id, r.ssn.or(""), r.first_name.or(""), r.last_name.or(""), r.dob.or(""),
     r.addr_line1.or(""), r.city.or(""), r.state.or(""), r.zip.or(""),
   )
+  person.with_ids(p, person.ids_of(r.mbi.or(""), r.hicn.or(""), r.carrier.or(""), r.account.or(""), r.group.or(""), r.member_id.or("")))
 
 def match_record(db: Db, r: RecordIn) -> Json or Error:
   p = incoming(r, "incoming")

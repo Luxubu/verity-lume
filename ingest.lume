@@ -25,7 +25,7 @@ pub MOST = 200 * 1024 * 1024
 
 # Verity's columns, and the names a file's header may give each
 FIELDS = [
-  ("source_object_id", ["source_object_id", "id", "record_id", "member_id", "mrn", "patient_id"]),
+  ("source_object_id", ["source_object_id", "id", "record_id", "mrn", "patient_id", "member_key"]),
   ("first_name", ["first_name", "first", "firstname", "given_name", "fname"]),
   ("last_name", ["last_name", "last", "lastname", "surname", "family_name", "lname"]),
   ("dob", ["dob", "birth_date", "date_of_birth", "birthdate", "born"]),
@@ -34,6 +34,12 @@ FIELDS = [
   ("city", ["city", "town"]),
   ("state", ["state", "st", "province"]),
   ("zip", ["zip", "zip_code", "zipcode", "postal_code", "postcode"]),
+  ("mbi", ["mbi", "medicare_beneficiary_identifier", "medicare_id"]),
+  ("hicn", ["hicn", "health_insurance_claim_number", "hic_number"]),
+  ("carrier", ["carrier_id", "carrier", "carrier_code"]),
+  ("account", ["account_id", "account", "account_number"]),
+  ("group", ["group_id", "group", "group_number"]),
+  ("member_id", ["member_id", "member", "subscriber_id"]),
 ]
 
 # Which column of a file goes to each of Verity's: a column's name, or none.
@@ -47,10 +53,17 @@ pub struct Mapping:
   city: Str?
   state: Str?
   zip: Str?
+  mbi: Str?
+  hicn: Str?
+  carrier: Str?
+  account: Str?
+  group: Str?
+  member_id: Str?
 
   def columns -> [(Str, Str?)] = [
     ("source_object_id", source_object_id), ("first_name", first_name), ("last_name", last_name), ("dob", dob), ("ssn", ssn),
     ("addr_line1", addr_line1), ("city", city), ("state", state), ("zip", zip),
+    ("mbi", mbi), ("hicn", hicn), ("carrier", carrier), ("account", account), ("group", group), ("member_id", member_id),
   ]
 
 # "First Name" and "first-name" as "first_name"
@@ -69,6 +82,7 @@ pub def suggest(header: [Str]) -> Mapping:
   Mapping(
     source_object_id: found["source_object_id"], first_name: found["first_name"], last_name: found["last_name"],
     dob: found["dob"], ssn: found["ssn"], addr_line1: found["addr_line1"], city: found["city"], state: found["state"], zip: found["zip"],
+    mbi: found["mbi"], hicn: found["hicn"], carrier: found["carrier"], account: found["account"], group: found["group"], member_id: found["member_id"],
   )
 
 # ---- an upload, before it is a batch
@@ -188,6 +202,13 @@ pub struct Record:
   city: Str
   state: Str
   zip: Str
+  # a health plan's ids, as they came; missing in a row kept before they were
+  mbi: Str?
+  hicn: Str?
+  carrier: Str?
+  account: Str?
+  group: Str?
+  member_id: Str?
 
 # What keeps a record out, in words; none, and it may be kept.
 pub def reasons(r: Record, ssn_given: Bool, ssn_hash: Str?) -> [Str]:
@@ -211,6 +232,7 @@ pub def person_of(r: Record, ssn_hash: Str?) -> Person =
     address: normalize.address(r.addr_line1, ""),
     city_state: normalize.city_state(r.city, r.state),
     zip: normalize.zip(r.zip),
+    ids: person.ids_of(r.mbi.or(""), r.hicn.or(""), r.carrier.or(""), r.account.or(""), r.group.or(""), r.member_id.or("")),
   )
 
 # A record's id: the file's, after its source unless it has it already; or,
@@ -239,6 +261,10 @@ def tally(db: Db, batch: Int, t: Tally) -> () or Error:
   db.execute("UPDATE mdm.batch SET rows = $2, merged = $3, new_masters = $4, for_review = $5, quarantined = $6 WHERE id = $1",
     [batch.sql, t.rows.sql, t.merged.sql, t.new_masters.sql, t.for_review.sql, t.quarantined.sql])?
   ()
+
+# a row's id for one of Verity's columns: `None` for one not mapped, or empty
+def id_cell(row: [Str], at: {Str: Int}, field: Str) -> Str? =
+  at[field].and_then { |i| row[i] }.and_then { |v| if v.trim.empty?: None else: Some(v.trim) }
 
 # a row's field for one of Verity's columns, "" for one not mapped
 def cell(row: [Str], at: {Str: Int}, field: Str) -> Str = at[field].and_then { |i| row[i] }.or("")
@@ -276,6 +302,8 @@ def read(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
     r = Record(
       source_object_id: id_for(source, raw_id, batch, line), first_name: cell(row, at, "first_name"), last_name: cell(row, at, "last_name"),
       dob: cell(row, at, "dob"), addr_line1: cell(row, at, "addr_line1"), city: cell(row, at, "city"), state: cell(row, at, "state"), zip: cell(row, at, "zip"),
+      mbi: id_cell(row, at, "mbi"), hicn: id_cell(row, at, "hicn"), carrier: id_cell(row, at, "carrier"), account: id_cell(row, at, "account"),
+      group: id_cell(row, at, "group"), member_id: id_cell(row, at, "member_id"),
     )
     ssn = cell(row, at, "ssn")
     hash = normalize.ssn_hash(ssn, person.salt())
@@ -349,9 +377,11 @@ test "a header suggests its mapping":
   assert m.zip == Some("Zip Code")
 
 test "what keeps a record out":
-  ok = Record(source_object_id: "P-1", first_name: "Ada", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "")
+  ok = Record(source_object_id: "P-1", first_name: "Ada", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "",
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
   assert reasons(ok, false, None).empty?
-  bad = Record(source_object_id: "", first_name: " ", last_name: "", dob: "1815-13", addr_line1: "", city: "", state: "Narnia", zip: "123")
+  bad = Record(source_object_id: "", first_name: " ", last_name: "", dob: "1815-13", addr_line1: "", city: "", state: "Narnia", zip: "123",
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
   assert reasons(bad, true, None) == [
     "no id", "no name: neither a first nor a last", "the birth date `1815-13` is not one: write it 1980-01-15 or 01/15/1980",
     "the SSN is not nine digits of a number that is issued, and was not kept", "the state `Narnia` is not one of the United States'",

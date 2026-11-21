@@ -37,7 +37,13 @@ SCHEMA = """
     city_state text,
     zip        text,
     master_id  int,
-    joined_by  text
+    joined_by  text,
+    mbi        text,
+    hicn       text,
+    carrier    text,
+    account    text,
+    group_id   text,
+    member_id  text
   );
   CREATE TABLE mdm.block (
     key       text NOT NULL,
@@ -126,12 +132,33 @@ pub def read_csv(path: Str) -> [Person] or Error:
       header = r
       for name in ["source_object_id", "ssn", "first_name", "last_name", "dob", "addr_line1", "city", "state", "zip"]:
         at.push(header.index_of(name).or_error("#{path} has no column `#{name}`")?)
+      # a health plan's ids, where the file has them, by Verity's CIL names
+      for names in [["mbi", "medicare_beneficiary_identifier"], ["hicn", "HICN"], ["carrier_id", "carrier"], ["account_id", "account"], ["group_id", "group"], ["member_id"]]:
+        at.push(first_column(header, names))
       next
     return Error("#{path}: line #{line} has #{r.len} fields, and the header has #{header.len}") if r.len != header.len
-    out.push(person.with_ssn(r.at(at.at(0)), r.at(at.at(1)), r.at(at.at(2)), r.at(at.at(3)), r.at(at.at(4)), r.at(at.at(5)), r.at(at.at(6)), r.at(at.at(7)), r.at(at.at(8))))
+    p = person.with_ssn(r.at(at.at(0)), r.at(at.at(1)), r.at(at.at(2)), r.at(at.at(3)), r.at(at.at(4)), r.at(at.at(5)), r.at(at.at(6)), r.at(at.at(7)), r.at(at.at(8)))
+    out.push(person.with_ids(p, person.ids_of(cell(r, at, 9), cell(r, at, 10), cell(r, at, 11), cell(r, at, 12), cell(r, at, 13), cell(r, at, 14))))
   out
 
+# where the first of `names` is in a header; -1 for none of them
+def first_column(header: [Str], names: [Str]) -> Int:
+  for n in names:
+    match header.index_of(n):
+      Some(i) -> return i
+      None -> ()
+  -1
+
+# the field at the place `at` keeps for the `k`th column; "" for one the
+# file has not
+def cell(r: [Str], at: [Int], k: Int) -> Str = if at.at(k) < 0: "" else: r[at.at(k)].or("")
+
 def fields(p: Person) -> [postgres.Value] = [p.first_name.sql, p.last_name.sql, p.dob.sql, p.address.sql, p.city_state.sql, p.zip.sql]
+
+# a record's ids, in the order IDS names their columns
+def id_fields(p: Person) -> [postgres.Value] = [p.ids.mbi.sql, p.ids.hicn.sql, p.ids.carrier.sql, p.ids.account.sql, p.ids.group.sql, p.ids.member_id.sql]
+
+IDS = "mbi, hicn, carrier, account, group_id, member_id"
 
 def from_row(r: Row) -> Person or Error =
   Ok(Person(
@@ -143,9 +170,11 @@ def from_row(r: Row) -> Person or Error =
     address: r.opt_str("address")?,
     city_state: r.opt_str("city_state")?,
     zip: r.opt_str("zip")?,
+    ids: person.Ids(mbi: r.opt_str("mbi")?, hicn: r.opt_str("hicn")?, carrier: r.opt_str("carrier")?, account: r.opt_str("account")?,
+      group: r.opt_str("group_id")?, member_id: r.opt_str("member_id")?),
   ))
 
-COLUMNS = "p.id, p.ssn_hash, p.first_name, p.last_name, p.dob, p.address, p.city_state, p.zip"
+COLUMNS = "p.id, p.ssn_hash, p.first_name, p.last_name, p.dob, p.address, p.city_state, p.zip, p.mbi, p.hicn, p.carrier, p.account, p.group_id, p.member_id"
 
 # What a load made.
 pub struct Loaded:
@@ -204,8 +233,8 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
     tx.copy("mdm.master (id, first_name, last_name, dob, address, city_state, zip, records)", rows)?
     tx.execute("SELECT setval('mdm.master_id_seq', $1)", [masters.len.max(1).sql])?
     # each record with its master already: no row is written twice
-    tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by)",
-      people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by[p.id].sql] })?
+    tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS})",
+      people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by[p.id].sql] + id_fields(p) })?
     tx.copy("mdm.review (a, b, rule, score)", plan.reviews.map { |s| [s.a.sql, s.b.sql, s.pass.rule.sql, s.pass.score.sql] })?
     # each record a rule joined to its master, as an event that may be undone
     tx.copy("mdm.merge_event (kind, kept, records, rule, made_by)",
@@ -285,8 +314,8 @@ pub def add(db: Db, p: Person, by: Str) -> Added or Error:
     master = match merge:
       Some(s) -> s.1
       None -> tx.query_one("INSERT INTO mdm.master (records) VALUES (0) RETURNING id", [])?.int("id")?
-    tx.execute("INSERT INTO mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-      [p.id.sql, p.ssn_hash.sql] + fields(p) + [master.sql, merge.map { |s| s.2.rule }.sql])?
+    tx.execute("INSERT INTO mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+      [p.id.sql, p.ssn_hash.sql] + fields(p) + [master.sql, merge.map { |s| s.2.rule }.sql] + id_fields(p))?
     # its few keys in one statement: a `copy` is for many rows
     tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [p.block_keys.sql, p.id.sql])?
     regild(tx, master)?
@@ -491,7 +520,7 @@ def master_of(r: Row) -> Master or Error =
   Ok(Master(
     id: r.int("id")?,
     record: Person(id: "", ssn_hash: None, first_name: r.opt_str("first_name")?, last_name: r.opt_str("last_name")?, dob: r.opt_str("dob")?,
-      address: r.opt_str("address")?, city_state: r.opt_str("city_state")?, zip: r.opt_str("zip")?),
+      address: r.opt_str("address")?, city_state: r.opt_str("city_state")?, zip: r.opt_str("zip")?, ids: person.no_ids()),
     records: r.int("records")?,
   ))
 

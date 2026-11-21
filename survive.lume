@@ -109,6 +109,7 @@ pub def golden(id: Str, members: [Person], p: Policy) -> Person:
     address: field_of(address, ms, "address"),
     city_state: field_of(address, ms, "city_state"),
     zip: field_of(address, ms, "zip"),
+    ids: person.no_ids(),
   )
 
 def value_of(m: Person, f: Str) -> Str?:

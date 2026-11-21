@@ -145,6 +145,11 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
     post_as(session, "#{api_}/records", json.obj([("source_object_id", "PORTAL-new-0001".to_json), ("ssn", ssn.to_json)] + record("Conor", "Ryan", "1954-10-04", "", "", "", "")))))
   seen.push(line("POST /api/records, again", post_as(session, "#{api_}/records", json.obj([("source_object_id", "PORTAL-new-0001".to_json)] + record("Conor", "Ryan", "", "", "", "", "")))))
   seen.push(line("POST /api/records, no id", post_as(session, "#{api_}/records", json.obj(record("Bo", "Bo", "", "", "", "", "")))))
+  # a health plan's records, which a Medicare number joins
+  seen.push(line("POST /api/records, Margaret with her MBI",
+    post_as(session, "#{api_}/records", json.obj([("source_object_id", "CIL-0001".to_json), ("mbi", "1eg4-te5-mk73".to_json)] + record("Margaret", "Okoro", "03/04/1950", "", "", "", "")))))
+  seen.push(line("POST /api/records, the same MBI with a misspelled first name",
+    post_as(session, "#{api_}/records", json.obj([("source_object_id", "CIL-0002".to_json), ("mbi", "1EG4-TE5-MK73".to_json)] + record("Margret", "Okafor", "1950-03-04", "", "", "", "")))))
   reviews = as_(session, "GET", "#{api_}/reviews?limit=1").send
   seen.push(line("GET /api/reviews?limit=1", reviews))
   first = first_id(reviews, "reviews", "id")

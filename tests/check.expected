@@ -42,15 +42,19 @@ GET /api/masters?q=ryan&limit=3
 GET /api/masters/<Conor>
   -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"
 POST /api/match, Conor as another source writes him
-  -> 200 {"record":{"id":"incoming","source":"incoming","has_ssn":false,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373"},"block_keys":3,"candidates":4,"best":[{"id":"CLAIMS-937c7ae3edac1311","master":372,"rule":"SOW_05_FIRST_L
+  -> 200 {"record":{"id":"incoming","source":"incoming","has_ssn":false,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null}},"block_keys":3
 POST /api/records, Conor from a new source
   -> 201 {"id":"PORTAL-new-0001","master":372,"how":"merged by SOW_01_FIRST_LAST_DOB_SSN with CLAIMS-937c7ae3edac1311"}
 POST /api/records, again
   -> 409 {"error":"there is a record `PORTAL-new-0001` already"}
 POST /api/records, no id
   -> 400 {"error":"`source_object_id` is missing"}
+POST /api/records, Margaret with her MBI
+  -> 201 {"id":"CIL-0001","master":965,"how":"a master of its own"}
+POST /api/records, the same MBI with a misspelled first name
+  -> 201 {"id":"CIL-0002","master":965,"how":"merged by SOW_04_FUZZY_FIRST_DOB_MBI with CIL-0001"}
 GET /api/reviews?limit=1
-  -> 200 {"total":126,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943"},"b":{"id":"CRM-9
+  -> 200 {"total":126,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","ids":{"mbi":null
 POST /api/reviews/<first> merge
   -> 200 {"result":"merged master 650 into 3"}
 POST /api/reviews/<first> again
@@ -63,7 +67,7 @@ POST /api/uploads, no file
   -> 400 {"error":"send the file as a form's `file` (`multipart/form-data`)"}
 POST /api/uploads, hospital.csv
   -> 201 "hospital.csv", columns ["Record ID","First Name","Last Name","Date of Birth","SSN","Street","City","State","Zip Code","Email"], 5 rows shown
-  mapping {"source_object_id":"Record ID","first_name":"First Name","last_name":"Last Name","dob":"Date of Birth","ssn":"SSN","addr_line1":"Street","city":"City","state":"State","zip":"Zip Code"}
+  mapping {"source_object_id":"Record ID","first_name":"First Name","last_name":"Last Name","dob":"Date of Birth","ssn":"SSN","addr_line1":"Street","city":"City","state":"State","zip":"Zip Code","mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null}
 POST /api/batches, a source with a space
   -> 400 {"error":"a source is 2 to 16 letters, digits or `_`, as `PORTAL`"}
 POST /api/batches
@@ -77,7 +81,7 @@ GET /api/batches/<it>, once read
 POST /api/quarantine/<Ida>/fix, still a bad date
   -> 400 {"error":"the birth date `31/12/1990` is not one: write it 1980-01-15 or 01/15/1980"}
 POST /api/quarantine/<Ida>/fix
-  -> 200 {"master":967,"how":"a master of its own"}
+  -> 200 {"master":968,"how":"a master of its own"}
 POST /api/quarantine/<Ida>/fix, again
   -> 409 {"error":"row 1 was fixed already"}
 POST /api/quarantine/<the nameless>/drop
@@ -85,9 +89,9 @@ POST /api/quarantine/<the nameless>/drop
 GET /api/batches/<it>, after
   -> rows 7, merged 1, new_masters 2, for_review 1, quarantined 4, fixed 1, dropped 1
 GET /api/people/HOSP-h-3
-  -> 200 {"id":"HOSP-h-3","source":"HOSP","has_ssn":false,"first_name":"ida","last_name":"moss","dob":"1990-12-31","address":null,"city_state":null,"zip":null}
+  -> 200 {"id":"HOSP-h-3","source":"HOSP","has_ssn":false,"first_name":"ida","last_name":"moss","dob":"1990-12-31","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null}}
 GET /api/export/masters.csv
-  -> 200 text/csv; charset=utf-8, chunked: master_id,name,dob,address,city_state,zip,records, and a line for each of the 966 masters: true
+  -> 200 text/csv; charset=utf-8, chunked: master_id,name,dob,address,city_state,zip,records, and a line for each of the 967 masters: true
 GET /api/export/masters.csv, signed in as no one
   -> 401 {"error":"sign in first"}
 GET /api/masters/<kept>/history
@@ -96,29 +100,29 @@ GET /api/masters/<kept>/history
 POST /api/merges/<the steward's>/undo, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin changes the records"}
 POST /api/merges/<the steward's>/undo
-  -> 201 {"event":1040,"master":650,"how":"master 650 back as it was, its review open again"}
+  -> 201 {"event":1041,"master":650,"how":"master 650 back as it was, its review open again"}
 POST /api/merges/<the steward's>/undo, again
-  -> 409 {"error":"merge event 1038 was undone already, by 1040"}
+  -> 409 {"error":"merge event 1039 was undone already, by 1041"}
 GET /api/masters/<the one it took in>, back
   -> 200 {"master":{"id":650,"name":"Lauryn Boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","records":1},"records":[{"record":{"id":"CRM-92446fccb9d3fd5c","source":"CRM","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":
 GET /api/reviews?limit=1, open again
-  -> 200 {"total":127,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943"},"b":{"id":"CRM-9
+  -> 200 {"total":127,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","ids":{"mbi":null
 GET /api/masters/<Conor>: 6 records, 5 joined by a rule there
 POST /api/merges/<a join of Conor's>/undo
-  -> 201 {"event":1041,"master":968,"how":"CRM-a443724eda438763 in a master of its own, 968, for a steward to review"}
+  -> 201 {"event":1042,"master":969,"how":"CRM-a443724eda438763 in a master of its own, 969, for a steward to review"}
 GET /api/masters/<Conor>, after
   -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":5},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"
 GET /api/masters/<Conor>/history
-  kind "unmerge", kept 372, gone 968, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "check-admin", reverses 27, reversed_by null
+  kind "unmerge", kept 372, gone 969, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "check-admin", reverses 27, reversed_by null
   kind "auto", kept 372, gone null, records ["HOSP-h-1"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "batch 1", reverses null, reversed_by null
   kind "auto", kept 372, gone null, records ["PORTAL-new-0001"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "check-admin", reverses null, reversed_by null
   kind "auto", kept 372, gone null, records ["PORTAL-e3449b2c06f209c9"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null
-  kind "auto", kept 372, gone null, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by 1041
+  kind "auto", kept 372, gone null, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by 1042
   kind "auto", kept 372, gone null, records ["EHR-841eebf5fc1a003c"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null
 POST /api/merges/999999/undo
   -> 404 {"error":"no merge event 999999"}
 GET /api/survivorship
-  -> 200 {"policy":{"ranks":{},"name":"most_common","dob":"most_common","address":"most_common","overrides":[]},"sources":["CLAIMS","CRM","EHR","HOSP","PORTAL"]}
+  -> 200 {"policy":{"ranks":{},"name":"most_common","dob":"most_common","address":"most_common","overrides":[]},"sources":["CIL","CLAIMS","CRM","EHR","HOSP","PORTAL"]}
 PUT /api/survivorship, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only an admin sets which source is trusted"}
 PUT /api/survivorship, a rank of 0

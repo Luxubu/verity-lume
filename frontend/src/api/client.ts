@@ -10,6 +10,18 @@ export interface Person {
   address: string | null
   city_state: string | null
   zip: string | null
+  ids: Ids
+}
+
+// a health plan's ids: a Medicare number, and a carrier's account, group
+// and member ids
+export interface Ids {
+  mbi: string | null
+  hicn: string | null
+  carrier: string | null
+  account: string | null
+  group: string | null
+  member_id: string | null
 }
 
 export interface Master {
@@ -108,6 +120,12 @@ export interface MatchResult {
 }
 
 export interface NewRecord {
+  mbi?: string
+  hicn?: string
+  carrier?: string
+  account?: string
+  group?: string
+  member_id?: string
   source_object_id?: string
   ssn?: string
   first_name?: string
@@ -139,7 +157,7 @@ export interface ApiKey {
   last_used_ms: number | null
 }
 
-export const FIELDS = ['source_object_id', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip'] as const
+export const FIELDS = ['source_object_id', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
 export type Field = (typeof FIELDS)[number]
 export type Mapping = Record<Field, string | null>
 
@@ -177,6 +195,12 @@ export interface HeldRecord {
   city: string
   state: string
   zip: string
+  mbi?: string | null
+  hicn?: string | null
+  carrier?: string | null
+  account?: string | null
+  group?: string | null
+  member_id?: string | null
 }
 
 export interface Held {

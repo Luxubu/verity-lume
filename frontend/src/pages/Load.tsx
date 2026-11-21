@@ -21,6 +21,12 @@ const LABELS: Record<Field, string> = {
   city: 'City',
   state: 'State',
   zip: 'ZIP',
+  mbi: 'MBI (Medicare)',
+  hicn: 'HICN (Medicare, before the MBI)',
+  carrier: 'Carrier',
+  account: 'Account',
+  group: 'Group',
+  member_id: 'Member id',
 }
 
 // a source's name from a file's: `hospital-2026.csv` -> HOSPITAL_2026

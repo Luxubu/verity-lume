@@ -19,6 +19,12 @@ const FIELDS: { key: keyof NewRecord; label: string; placeholder: string; wide?:
   { key: 'city', label: 'City', placeholder: 'Bins ville' },
   { key: 'state', label: 'State', placeholder: 'MA or Massachusetts' },
   { key: 'zip', label: 'ZIP', placeholder: '50373' },
+  { key: 'mbi', label: 'MBI', placeholder: '1EG4-TE5-MK73' },
+  { key: 'hicn', label: 'HICN', placeholder: '123456789A' },
+  { key: 'carrier', label: 'Carrier', placeholder: 'AETNA' },
+  { key: 'account', label: 'Account', placeholder: 'ACC-10' },
+  { key: 'group', label: 'Group', placeholder: 'GRP-7' },
+  { key: 'member_id', label: 'Member id', placeholder: 'M-0001' },
 ]
 
 const EXAMPLE: NewRecord = { first_name: 'CONOR', last_name: 'Ryan', dob: '10/04/1954', addr_line1: '428 Bethel Manr', city: 'Bins ville', state: 'Massachusetts', zip: '50373-0001' }

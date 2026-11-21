@@ -52,6 +52,32 @@ service on 8080.
 **For release**, `lume build -o verity-lume` makes one binary; run it from
 this folder, so it finds `frontend/dist`.
 
+## A health plan's ids, and the rules they anchor
+
+A record may carry the ids a health plan's records do, as Verity's CIL
+files have them: a Medicare Beneficiary Identifier (MBI), the Health
+Insurance Claim Number before it (HICN), and a carrier's account, group and
+member ids. Each is kept trimmed and in capitals, as Verity keeps them; a
+file's columns of them are found by their names (`MEDICARE_BENEFICIARY_IDENTIFIER`,
+`CARRIER_ID`, `MEMBER_ID`), and a record sent to the API may carry them.
+
+They are what eight of the sixteen SOW rules want, which are all here now,
+tried in their order:
+
+| rule | anchors | |
+|---|---|---|
+| 4, 12, 13 | an MBI, a birth date, and a first name the same or close | merge |
+| 11 | a HICN, a birth date and a first name | merge |
+| 8, 9 | a carrier's four ids, a birth date, a first name, and a last name for 8 | merge |
+| 10 | a carrier and a member id, a birth date and both names | merge |
+| 15 | a carrier and an account, a ZIP, a birth date, and a first name close but not the same | a steward |
+
+A record is found by an `MBI`, a `HICN` and a `CARRIER_MEMBER` key, as
+Verity's server files one. Rule 15's pairs share none of those, nor a
+first name and birth date — that is what makes them close — so a carrier
+and an account are a key here too, `CARRIER_ACCOUNT`, which Verity's
+server has not; without it, rule 15 sees no pair.
+
 ## A master's history, and undoing it
 
 Each time records come together is kept, as Verity's `merge_event` keeps

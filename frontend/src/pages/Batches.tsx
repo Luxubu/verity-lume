@@ -94,6 +94,12 @@ const FIX_FIELDS: { key: keyof HeldRecord; label: string }[] = [
   { key: 'city', label: 'City' },
   { key: 'state', label: 'State' },
   { key: 'zip', label: 'ZIP' },
+  { key: 'mbi', label: 'MBI' },
+  { key: 'hicn', label: 'HICN' },
+  { key: 'carrier', label: 'Carrier' },
+  { key: 'account', label: 'Account' },
+  { key: 'group', label: 'Group' },
+  { key: 'member_id', label: 'Member id' },
 ]
 
 function FixRow({ h, onClose }: { h: Held; onClose: () => void }) {
@@ -118,7 +124,7 @@ function FixRow({ h, onClose }: { h: Held; onClose: () => void }) {
             {FIX_FIELDS.map((f) => (
               <label key={f.key}>
                 <span className="mb-1 block text-xs font-medium text-ink-secondary">{f.label}</span>
-                <Input value={record[f.key]} onChange={(e) => setRecord({ ...record, [f.key]: e.target.value })} />
+                <Input value={record[f.key] ?? ''} onChange={(e) => setRecord({ ...record, [f.key]: e.target.value })} />
               </label>
             ))}
             <label>
