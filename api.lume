@@ -5,6 +5,8 @@
 #   GET  /api/summary                 counts, and records by source, rule and master size
 #   GET  /api/masters?q=&limit=&offset=   masters whose name holds q, the largest first
 #   GET  /api/masters/<id>            one master, and the records joined into it
+#   GET  /api/masters/<id>/history    what joined it, what it took in, and what was undone
+#   POST /api/merges/<id>/undo        a joining undone: a steward's merge, or a rule's join
 #   GET  /api/people/<id>             one record, as it was kept
 #   POST /api/match                   a record as JSON: the records it may be
 #   POST /api/records                 a record as JSON, kept: merged, or a master of its own
@@ -214,7 +216,19 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
   match (req.method, parts):
     ("GET", ["me"]) -> http.reply_json(200, u.to_json)
     (_, ["users"] | ["users", _] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
-    ("POST", ["records"] | ["reviews", _] | ["uploads"] | ["batches"] | ["quarantine", _, _]) if not u.role.may_decide? -> denied(u, "only a steward or an admin changes the records")
+    ("POST", ["records"] | ["reviews", _] | ["uploads"] | ["batches"] | ["quarantine", _, _] | ["merges", _, "undo"]) if not u.role.may_decide? -> denied(u, "only a steward or an admin changes the records")
+    ("GET", ["masters", id, "history"]) ->
+      match id.to_int:
+        Ok(n) -> ok_json(store.history_of(db, n).map { |es| es.to_json })
+        Error(_) -> problem(404, "no master #{id}")
+    ("POST", ["merges", id, "undo"]) ->
+      match id.to_int.ok.map { |n| store.undo(db, n, u.username) }:
+        Some(Ok(done)) -> http.reply_json(201, done.to_json)
+        Some(Error(e)) if e.message.starts_with?("no merge event") -> problem(404, e.message)
+        Some(Error(e)) if e.message.contains?("is itself an unmerge") -> problem(400, e.message)
+        Some(Error(e)) if e.message.contains?("undone already") or e.message.contains?("moved since") -> problem(409, e.message)
+        Some(Error(e)) -> problem(500, e.message)
+        None -> problem(404, "no merge event #{id}")
     (_, ["uploads"] | ["batches", ..] | ["quarantine", ..]) -> ingest_routes(db, req, parts, u)
     ("GET", ["summary"]) -> ok_json(store.summary(db).map { |s| s.to_json })
     ("GET", ["masters"]) ->
@@ -227,7 +241,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Ok(n) ->
           match store.master(db, n):
             Ok(Some((m, members))) ->
-              recs = members.map { |p, how| json.obj([("record", person_json(p)), ("joined_by", how.to_json)]) }.to_list
+              recs = members.map { |p, how, ev| json.obj([("record", person_json(p)), ("joined_by", how.to_json), ("join_event", ev.to_json)]) }.to_list
               http.reply_json(200, json.obj([("master", master_json(m)), ("records", recs.to_json)]))
             Ok(None) -> problem(404, "no master #{id}")
             Error(e) -> problem(500, e.message)
@@ -246,7 +260,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Ok(r) if r.source_object_id.or("").trim == "" -> problem(400, "`source_object_id` is missing")
         Ok(r) ->
           p = incoming(r, r.source_object_id.or("").trim)
-          match store.add(db, p):
+          match store.add(db, p, u.username):
             Ok(a) -> http.reply_json(201, json.obj([("id", p.id.to_json), ("master", a.master.to_json), ("how", a.how.to_json)]))
             Error(e) if e.message.contains?("already") -> problem(409, e.message)
             Error(e) -> problem(500, e.message)
@@ -258,7 +272,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         (Error(_), _) -> problem(404, "no review #{id}")
         (_, Error(e)) -> problem(400, e.message)
         (Ok(n), Ok(d)) ->
-          match store.decide(db, n, d.decision == Decision.Merge):
+          match store.decide(db, n, d.decision == Decision.Merge, u.username):
             Ok(what) -> http.reply_json(200, json.obj([("result", what.to_json)]))
             Error(e) if e.message.starts_with?("no review") -> problem(404, e.message)
             Error(e) if e.message.contains?("decided already") -> problem(409, e.message)
@@ -308,7 +322,7 @@ def ingest_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Rep
         (Error(_), _) -> problem(404, "no row #{id} in quarantine")
         (_, Error(e)) -> problem(400, e.message)
         (Ok(n), Ok(f)) ->
-          match ingest.fix(db, n, f.record, f.ssn):
+          match ingest.fix(db, n, f.record, f.ssn, u.username):
             Ok(a) -> http.reply_json(200, json.obj([("master", a.master.to_json), ("how", a.how.to_json)]))
             Error(e) if e.message.starts_with?("no row") -> problem(404, e.message)
             Error(e) if e.message.contains?("already") -> problem(409, e.message)

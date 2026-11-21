@@ -52,6 +52,26 @@ service on 8080.
 **For release**, `lume build -o verity-lume` makes one binary; run it from
 this folder, so it finds `frontend/dist`.
 
+## A master's history, and undoing it
+
+Each time records come together is kept, as Verity's `merge_event` keeps
+it: a rule joining a record to a master — at a load, in a batch, or one
+record sent — and a steward joining two masters by deciding a review, each
+with the rule, the score, who sent it or decided it, and when. A master's
+page shows its history, the latest first.
+
+A steward may undo either, as Verity's unmerge does:
+
+- **a steward's merge**, *Undo the merge*: the master it took in comes
+  back under its own number, with its records, and the review it decided
+  is open again;
+- **a rule's join**, the scissors beside a record: the record is a master
+  of its own, and a review puts the pair to a steward, to say whether the
+  rule was right.
+
+Only what is still where the joining put it can be taken back; an undoing
+is kept too, and is not itself undone.
+
 ## Loading a file
 
 A steward loads records as a source sends them, a CSV file, from *Load a

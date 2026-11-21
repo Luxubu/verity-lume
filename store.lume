@@ -50,6 +50,24 @@ SCHEMA = """
     state      text NOT NULL DEFAULT 'open',
     decided_at timestamptz
   );
+  -- each time records came together, and each time it was undone: a rule
+  -- joining a record to a master (`auto`), a steward joining two masters
+  -- (`steward`), or the undoing of either (`unmerge`), as Verity's
+  -- merge_event keeps them
+  CREATE TABLE mdm.merge_event (
+    id          serial PRIMARY KEY,
+    kind        text NOT NULL CHECK (kind IN ('auto', 'steward', 'unmerge')),
+    kept        int NOT NULL,
+    gone        int,
+    records     text[] NOT NULL,
+    rule        text,
+    score       double precision,
+    review_id   int,
+    made_by     text NOT NULL,
+    made_at     timestamptz NOT NULL DEFAULT now(),
+    reverses    int,
+    reversed_by int
+  );
   CREATE TABLE mdm.batch (
     id          serial PRIMARY KEY,
     file_name   text NOT NULL,
@@ -84,6 +102,8 @@ KEYS = """
   ALTER TABLE mdm.person ADD FOREIGN KEY (master_id) REFERENCES mdm.master (id);
   CREATE INDEX person_master ON mdm.person (master_id);
   CREATE INDEX block_key ON mdm.block (key);
+  CREATE INDEX merge_event_kept ON mdm.merge_event (kept);
+  CREATE INDEX merge_event_gone ON mdm.merge_event (gone);
   ALTER TABLE mdm.block ADD FOREIGN KEY (person_id) REFERENCES mdm.person (id);
   ALTER TABLE mdm.review ADD FOREIGN KEY (a) REFERENCES mdm.person (id);
   ALTER TABLE mdm.review ADD FOREIGN KEY (b) REFERENCES mdm.person (id);
@@ -183,7 +203,10 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
     # each record with its master already: no row is written twice
     tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by)",
       people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by[p.id].sql] })?
-    tx.copy("mdm.review (a, b, rule, score)", plan.reviews.map { |s| [s.a.sql, s.b.sql, s.pass.rule.sql, s.pass.score.sql] })
+    tx.copy("mdm.review (a, b, rule, score)", plan.reviews.map { |s| [s.a.sql, s.b.sql, s.pass.rule.sql, s.pass.score.sql] })?
+    # each record a rule joined to its master, as an event that may be undone
+    tx.copy("mdm.merge_event (kind, kept, records, rule, made_by)",
+      people.enumerate.filter { |i, p| plan.joined_by[p.id] != None }.map { |i, p| ["auto".sql, master_of_record.at(i).sql, [p.id].sql, plan.joined_by[p.id].sql, "the load".sql] })
   kept?
   t = took("masters and records kept", t, [])
   db.batch(KEYS)?
@@ -244,7 +267,8 @@ pub struct Added:
 # One record more, as a source sends it: filed, scored against the records
 # it shares a key with, and merged into the best one's master if a rule may
 # merge it; or a master of its own, with a review if a steward should look.
-pub def add(db: Db, p: Person) -> Added or Error:
+# `by` says who or what sent it — a user, a batch — for its history.
+pub def add(db: Db, p: Person, by: Str) -> Added or Error:
   db.transaction do |tx|
     if tx.query_opt("SELECT 1 FROM mdm.person WHERE id = $1", [p.id.sql])? != None:
       return Error("there is a record `#{p.id}` already")
@@ -264,7 +288,9 @@ pub def add(db: Db, p: Person) -> Added or Error:
     tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [p.block_keys.sql, p.id.sql])?
     regild(tx, master)?
     match merge:
-      Some(s) -> Ok(Added(master: master, how: "merged by #{s.2.rule} with #{s.0.id}", kind: "merged"))
+      Some(s) ->
+        event(tx, "auto", master, None, [p.id], Some(s.2.rule), Some(s.2.score), None, by, None)?
+        Ok(Added(master: master, how: "merged by #{s.2.rule} with #{s.0.id}", kind: "merged"))
       None ->
         match scored.filter { |s| s.1 != master }.max_by { |s| s.2.score }:
           Some(s) ->
@@ -273,11 +299,12 @@ pub def add(db: Db, p: Person) -> Added or Error:
           None -> Ok(Added(master: master, how: "a master of its own", kind: "new"))
 
 # A steward's decision on a review: `merge` joins the two masters, the
-# smaller keeping its number; `separate` keeps them apart.
-pub def decide(db: Db, review: Int, merge: Bool) -> Str or Error:
+# smaller keeping its number; `separate` keeps them apart. `by` is the
+# steward, for the master's history.
+pub def decide(db: Db, review: Int, merge: Bool, by: Str) -> Str or Error:
   db.transaction do |tx|
     r = tx.query_opt("""
-      SELECT r.state, r.rule, pa.master_id AS ma, pb.master_id AS mb FROM mdm.review r
+      SELECT r.state, r.rule, r.score, pa.master_id AS ma, pb.master_id AS mb FROM mdm.review r
       JOIN mdm.person pa ON pa.id = r.a JOIN mdm.person pb ON pb.id = r.b WHERE r.id = $1
       """, [review.sql])?.or_error("no review #{review}")?
     if r.str("state")? != "open":
@@ -287,10 +314,114 @@ pub def decide(db: Db, review: Int, merge: Bool) -> Str or Error:
     if not merge or ma == mb:
       return Ok(if merge: "already one master" else: "kept apart")
     (keep, gone) = (ma.min(mb), ma.max(mb))
-    tx.execute("UPDATE mdm.person SET master_id = $1, joined_by = coalesce(joined_by, $3) WHERE master_id = $2", [keep.sql, gone.sql, "a steward, by #{r.str("rule")?}".sql])?
+    moving = tx.query("SELECT id FROM mdm.person WHERE master_id = $1 ORDER BY id", [gone.sql])?.try_map { |x| x.str("id") }?
+    tx.execute("UPDATE mdm.person SET master_id = $1, joined_by = coalesce(joined_by, $3) WHERE master_id = $2", [keep.sql, gone.sql, steward_join(r.str("rule")?).sql])?
     tx.execute("DELETE FROM mdm.master WHERE id = $1", [gone.sql])?
     regild(tx, keep)?
+    event(tx, "steward", keep, Some(gone), moving, Some(r.str("rule")?), Some(r.float("score")?), Some(review), by, None)?
     Ok("merged master #{gone} into #{keep}")
+
+# what a record a steward's merge brought over, the first of its master,
+# was joined by
+def steward_join(rule: Str) -> Str = "a steward, by #{rule}"
+
+# ---- the history of masters: what joined them, and what undid it ----------
+
+# Notes that records came together, or that a joining was undone; gives its
+# number.
+def event(tx: Db, kind: Str, kept: Int, gone: Int?, records: [Str], rule: Str?, score: Float?, review: Int?, by: Str, reverses: Int?) -> Int or Error:
+  tx.query_one("""
+    INSERT INTO mdm.merge_event (kind, kept, gone, records, rule, score, review_id, made_by, reverses)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id
+    """, [kind.sql, kept.sql, gone.sql, records.sql, rule.sql, score.sql, review.sql, by.sql, reverses.sql])?.int("id")
+
+# Records coming together, or coming apart, as a master's history shows it.
+pub struct MergeEvent:
+  id: Int
+  # `auto`, a rule joining a record; `steward`, a steward joining two
+  # masters; `unmerge`, one of those undone
+  kind: Str
+  # the master the records went to
+  kept: Int
+  # the master they came from: one a steward's merge took in, or the one an
+  # unmerge brought them back to
+  gone: Int?
+  records: [Str]
+  rule: Str?
+  score: Float?
+  review: Int?
+  by: Str
+  at_ms: Int
+  # the event this one undid, and the one that undid this
+  reverses: Int?
+  reversed_by: Int?
+
+def event_of(r: Row) -> MergeEvent or Error =
+  Ok(MergeEvent(
+    id: r.int("id")?, kind: r.str("kind")?, kept: r.int("kept")?, gone: r.opt_int("gone")?, records: r.strs("records")?,
+    rule: r.opt_str("rule")?, score: r.opt_float("score")?, review: r.opt_int("review_id")?, by: r.str("made_by")?,
+    at_ms: r.time_ms("made_at")?, reverses: r.opt_int("reverses")?, reversed_by: r.opt_int("reversed_by")?,
+  ))
+
+# A master's history, the latest first: what joined it, what it took in, and
+# what was undone.
+pub def history_of(db: Db, master: Int) -> [MergeEvent] or Error =
+  db.query("SELECT * FROM mdm.merge_event WHERE kept = $1 OR gone = $1 ORDER BY id DESC", [master.sql])?.try_map(event_of)
+
+# What an undoing did: its own event, and the master the records went to.
+pub struct Undone:
+  event: Int
+  master: Int
+  how: Str
+
+# Undoes a joining, as Verity's unmerge does: a steward's merge brings the
+# master it took in back, under its own number, and its review is open
+# again; a rule's join of a record puts the record in a master of its own,
+# with a review for a steward to say whether it was right. Only what is
+# still where the joining put it can be taken back.
+pub def undo(db: Db, id: Int, by: Str) -> Undone or Error:
+  db.transaction do |tx|
+    row = tx.query_opt("SELECT * FROM mdm.merge_event WHERE id = $1 FOR UPDATE", [id.sql])?.or_error("no merge event #{id}")?
+    e = event_of(row)?
+    return Error("merge event #{id} is itself an unmerge") if e.kind == "unmerge"
+    match e.reversed_by:
+      Some(n) -> return Error("merge event #{id} was undone already, by #{n}")
+      None -> ()
+    still = tx.query("SELECT id FROM mdm.person WHERE id = ANY($1) AND master_id = $2", [e.records.sql, e.kept.sql])?
+    if still.len != e.records.len:
+      return Error("merge event #{id} cannot be undone: its records have moved since, to other masters")
+    target = match e.gone:
+      Some(g) if e.kind == "steward" ->
+        tx.execute("INSERT INTO mdm.master (id, records) VALUES ($1, 0)", [g.sql])?
+        g
+      _ -> tx.query_one("INSERT INTO mdm.master (records) VALUES (0) RETURNING id", [])?.int("id")?
+    # a record a steward's merge marked goes back unmarked; one a rule joined
+    # is the first of its own master now
+    clear = if e.kind == "steward": steward_join(e.rule.or("")) else: ""
+    tx.execute("""
+      UPDATE mdm.person SET master_id = $1, joined_by = CASE WHEN $4 = '' OR joined_by = $4 THEN NULL ELSE joined_by END
+      WHERE id = ANY($2) AND master_id = $3
+      """, [target.sql, e.records.sql, e.kept.sql, clear.sql])?
+    left = tx.query_one("SELECT count(*)::int AS n FROM mdm.person WHERE master_id = $1", [e.kept.sql])?.int("n")?
+    if left == 0:
+      tx.execute("DELETE FROM mdm.master WHERE id = $1", [e.kept.sql])?
+    else:
+      regild(tx, e.kept)?
+    regild(tx, target)?
+    # the question goes back to a steward
+    match e.review:
+      Some(rv) -> tx.execute("UPDATE mdm.review SET state = 'open', decided_at = NULL WHERE id = $1", [rv.sql])?
+      None ->
+        if left > 0:
+          other = tx.query_one("SELECT min(id) AS id FROM mdm.person WHERE master_id = $1", [e.kept.sql])?.str("id")?
+          tx.execute("INSERT INTO mdm.review (a, b, rule, score) VALUES ($1, $2, $3, $4)",
+            [other.sql, e.records.first.or("").sql, e.rule.or("undone").sql, e.score.or(1.0).sql])?
+        else:
+          0
+    n = event(tx, "unmerge", e.kept, Some(target), e.records, e.rule, e.score, e.review, by, Some(id))?
+    tx.execute("UPDATE mdm.merge_event SET reversed_by = $2 WHERE id = $1", [id.sql, n.sql])?
+    how = if e.kind == "steward": "master #{target} back as it was, its review open again" else: "#{e.records.first.or("the record")} in a master of its own, #{target}, for a steward to review"
+    Undone(event: n, master: target, how: how)
 
 # --- what the service shows ---------------------------------------------------
 
@@ -324,13 +455,23 @@ pub def masters(db: Db, q: Str, limit: Int, offset: Int) -> ([Master], Int) or E
   total = rows.first.map { |r| r.int("total").or(0) }.or(0)
   Ok((rows.try_map(master_of)?, total))
 
-pub def master(db: Db, id: Int) -> (Master, [(Person, Str?)])? or Error:
+# A master and its records, each with what joined it and, for one a rule
+# joined here, the event that may be undone.
+pub def master(db: Db, id: Int) -> (Master, [(Person, Str?, Int?)])? or Error:
   match db.query_opt("SELECT * FROM mdm.master WHERE id = $1", [id.sql])?:
     None -> Ok(None)
     Some(r) ->
       m = master_of(r)?
-      members = db.query("SELECT #{COLUMNS}, p.joined_by FROM mdm.person p WHERE p.master_id = $1 ORDER BY p.id", [id.sql])?
-      Ok(Some((m, members.try_map { |row| Ok((from_row(row)?, row.opt_str("joined_by")?)) }?)))
+      members = db.query("""
+        SELECT #{COLUMNS}, p.joined_by, j.id AS join_event FROM mdm.person p
+        LEFT JOIN LATERAL (
+          SELECT e.id FROM mdm.merge_event e
+          WHERE e.kept = p.master_id AND e.kind = 'auto' AND e.reversed_by IS NULL AND p.id = ANY(e.records)
+          ORDER BY e.id DESC LIMIT 1
+        ) j ON true
+        WHERE p.master_id = $1 ORDER BY p.id
+        """, [id.sql])?
+      Ok(Some((m, members.try_map { |row| Ok((from_row(row)?, row.opt_str("joined_by")?, row.opt_int("join_event")?)) }?)))
 
 pub struct Review:
   id: Int

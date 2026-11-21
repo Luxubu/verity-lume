@@ -90,6 +90,33 @@ GET /api/export/masters.csv
   -> 200 text/csv; charset=utf-8, chunked: master_id,name,dob,address,city_state,zip,records, and a line for each of the 966 masters: true
 GET /api/export/masters.csv, signed in as no one
   -> 401 {"error":"sign in first"}
+GET /api/masters/<kept>/history
+  kind "steward", kept 3, gone 650, records ["CRM-92446fccb9d3fd5c"], rule "SOW_05_FIRST_LAST_DOB_ADDR", by "check-admin", reverses null, reversed_by null
+  kind "auto", kept 3, gone null, records ["EHR-6672c8760be342b2"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null
+POST /api/merges/<the steward's>/undo, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin changes the records"}
+POST /api/merges/<the steward's>/undo
+  -> 201 {"event":1040,"master":650,"how":"master 650 back as it was, its review open again"}
+POST /api/merges/<the steward's>/undo, again
+  -> 409 {"error":"merge event 1038 was undone already, by 1040"}
+GET /api/masters/<the one it took in>, back
+  -> 200 {"master":{"id":650,"name":"Lauryn Boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","records":1},"records":[{"record":{"id":"CRM-92446fccb9d3fd5c","source":"CRM","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":
+GET /api/reviews?limit=1, open again
+  -> 200 {"total":127,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943"},"b":{"id":"CRM-9
+GET /api/masters/<Conor>: 6 records, 5 joined by a rule there
+POST /api/merges/<a join of Conor's>/undo
+  -> 201 {"event":1041,"master":968,"how":"CRM-a443724eda438763 in a master of its own, 968, for a steward to review"}
+GET /api/masters/<Conor>, after
+  -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":5},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"
+GET /api/masters/<Conor>/history
+  kind "unmerge", kept 372, gone 968, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "check-admin", reverses 27, reversed_by null
+  kind "auto", kept 372, gone null, records ["HOSP-h-1"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "batch 1", reverses null, reversed_by null
+  kind "auto", kept 372, gone null, records ["PORTAL-new-0001"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "check-admin", reverses null, reversed_by null
+  kind "auto", kept 372, gone null, records ["PORTAL-e3449b2c06f209c9"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null
+  kind "auto", kept 372, gone null, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by 1041
+  kind "auto", kept 372, gone null, records ["EHR-841eebf5fc1a003c"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null
+POST /api/merges/999999/undo
+  -> 404 {"error":"no merge event 999999"}
 GET /api/nothing
   -> 404 {"error":"no such API: GET /api/nothing"}
 GET /

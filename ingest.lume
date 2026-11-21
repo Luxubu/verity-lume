@@ -284,7 +284,7 @@ def read(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
       held(db, batch, line, r, hash, why)?
       t.quarantined += 1
     else:
-      match store.add(db, person_of(r, hash)):
+      match store.add(db, person_of(r, hash), "batch #{batch}"):
         Ok(a) if a.kind == "merged" -> t.merged += 1
         Ok(a) if a.kind == "new" -> t.new_masters += 1
         Ok(_) -> t.for_review += 1
@@ -319,14 +319,14 @@ pub def quarantine(db: Db, batch: Int) -> [Held] or Error =
 
 # A row in quarantine, fixed: checked again as it is now, then kept as any
 # record is. A new SSN takes the place of the one it had.
-pub def fix(db: Db, id: Int, r: Record, ssn: Str?) -> store.Added or Error:
+pub def fix(db: Db, id: Int, r: Record, ssn: Str?, by: Str) -> store.Added or Error:
   row = db.query_opt("SELECT batch_id, ssn_hash, state FROM mdm.quarantine WHERE id = $1", [id.sql])?.or_error("no row #{id} in quarantine")?
   return Error("row #{id} was #{row.str("state")?} already") if row.str("state")? != "open"
   given = ssn.or("").trim
   hash = if given.empty?: row.opt_str("ssn_hash")? else: normalize.ssn_hash(given, person.salt())
   why = reasons(r, not given.empty?, hash)
   return Error(why.join("; ")) if not why.empty?
-  a = store.add(db, person_of(r, hash))?
+  a = store.add(db, person_of(r, hash), by)?
   col = if a.kind == "merged": "merged" elif a.kind == "new": "new_masters" else: "for_review"
   db.execute("UPDATE mdm.quarantine SET state = 'fixed', record = $2, ssn_hash = $3 WHERE id = $1", [id.sql, json.show(r.to_json).sql, hash.sql])?
   db.execute("UPDATE mdm.batch SET #{col} = #{col} + 1 WHERE id = $1", [row.int("batch_id")?.sql])?

@@ -1,11 +1,14 @@
-import { useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { CheckCircle2, MapPin, ShieldCheck, ShieldOff } from 'lucide-react'
-import { api, type Person } from '../api/client'
+import { Link, useParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CheckCircle2, GitMerge, MapPin, Scissors, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
+import { api, type MergeEvent, type Person } from '../api/client'
+import { Button } from '../components/ui/button'
+import { useToast } from '../components/ui/toast'
+import { useSession } from '../auth'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import { Failed, Loading, Page, RuleChip, SourceChip } from '../components/bits'
-import { formatDob, fullName, place, titleCase } from '../lib/format'
+import { formatDob, fullName, percent, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 
 const FIELDS: { key: keyof Person; label: string; show: (v: string | null) => string }[] = [
@@ -17,9 +20,112 @@ const FIELDS: { key: keyof Person; label: string; show: (v: string | null) => st
   { key: 'zip', label: 'ZIP', show: (v) => v ?? '—' },
 ]
 
+// Undoes a joining, and says what became of it.
+function useUndo(master: number) {
+  const client = useQueryClient()
+  const { toast } = useToast()
+  return useMutation({
+    mutationFn: (event: number) => api.undo(event),
+    onSuccess: (done) => {
+      toast({ title: 'Undone', description: done.how })
+      client.invalidateQueries({ queryKey: ['master', master] })
+      client.invalidateQueries({ queryKey: ['master-history', master] })
+      client.invalidateQueries({ queryKey: ['summary'] })
+    },
+    onError: (e) => toast({ title: 'Not undone', description: e instanceof Error ? e.message : String(e), variant: 'destructive' }),
+  })
+}
+
+function MasterLinkTo({ id }: { id: number | null }) {
+  return <Link to={`/masters/${id}`} className="font-medium text-brand-600 hover:underline">#{id}</Link>
+}
+
+// One event, in words.
+function Said({ e, here }: { e: MergeEvent; here: number }) {
+  const who = <span className="font-medium text-ink">{e.by}</span>
+  const rule = e.rule ? (
+    <>
+      {' '}by <span className="break-all font-mono text-xs">{e.rule}</span>
+      {e.score !== null && <> ({percent(e.score)})</>}
+    </>
+  ) : null
+  if (e.kind === 'auto') {
+    return <span><span className="break-all font-mono text-xs">{e.records[0]}</span> joined{rule}, sent by {who}</span>
+  }
+  if (e.kind === 'steward') {
+    const other = e.kept === here ? e.gone : e.kept
+    return (
+      <span>
+        {e.kept === here ? 'Took in' : 'Went into'} master <MasterLinkTo id={other} /> ({e.records.length} record{e.records.length === 1 ? '' : 's'}){rule}, decided by {who}
+      </span>
+    )
+  }
+  return (
+    <span>
+      Undone by {who}: <span className="break-all font-mono text-xs">{e.records.join(", ")}</span>{' '}
+      {e.gone === here ? 'came back here' : <>went to master <MasterLinkTo id={e.gone} /></>}
+    </span>
+  )
+}
+
+const KIND_ICON = {
+  auto: <UserPlus className="h-3.5 w-3.5" />,
+  steward: <GitMerge className="h-3.5 w-3.5" />,
+  unmerge: <Undo2 className="h-3.5 w-3.5" />,
+}
+
+const KIND_TONE = {
+  auto: 'bg-emerald-50 text-emerald-700',
+  steward: 'bg-brand-50 text-brand-700',
+  unmerge: 'bg-amber-50 text-amber-700',
+}
+
+function History({ master }: { master: number }) {
+  const { mayDecide } = useSession()
+  const undo = useUndo(master)
+  const { data, error, isLoading } = useQuery({ queryKey: ['master-history', master], queryFn: () => api.masterHistory(master) })
+  return (
+    <Card className="overflow-hidden lg:col-span-3">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+        <CardTitle>History</CardTitle>
+        <span className="text-xs text-ink-muted">Each time records came together here, and each time that was undone, the latest first.</span>
+      </CardHeader>
+      {error ? (
+        <CardContent><Failed error={error} /></CardContent>
+      ) : isLoading ? (
+        <Loading />
+      ) : !data?.length ? (
+        <CardContent className="text-sm text-ink-muted">Nothing has joined it: it is one record, the first of its master.</CardContent>
+      ) : (
+        <ul className="divide-y divide-border">
+          {data.map((e) => (
+            <li key={e.id} className={cn('flex flex-wrap items-center gap-3 px-6 py-3 text-sm text-ink-secondary', e.reversed_by !== null && 'opacity-60')}>
+              <span className={cn('flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full', KIND_TONE[e.kind])}>{KIND_ICON[e.kind]}</span>
+              <span className="min-w-0 flex-1">
+                <Said e={e} here={master} />
+                <span className="block text-xs text-ink-muted">
+                  #{e.id} · {new Date(e.at_ms).toLocaleString()}
+                  {e.reversed_by !== null && <> · undone by #{e.reversed_by}</>}
+                </span>
+              </span>
+              {mayDecide && e.kind === 'steward' && e.kept === master && e.reversed_by === null && (
+                <Button variant="outline" size="sm" onClick={() => undo.mutate(e.id)} disabled={undo.isPending}>
+                  <Undo2 className="h-3.5 w-3.5" /> Undo the merge
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  )
+}
+
 export default function MasterDetail() {
   const id = Number(useParams().id)
   const { data, error, isLoading } = useQuery({ queryKey: ['master', id], queryFn: () => api.master(id), enabled: Number.isFinite(id) })
+  const { mayDecide } = useSession()
+  const undo = useUndo(id)
   if (isLoading) return <Loading />
   if (error || !data) return <Page title={`Master #${id}`}><Failed error={error ?? 'No such master'} /></Page>
 
@@ -82,7 +188,7 @@ export default function MasterDetail() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {records.map(({ record: r, joined_by }) => (
+              {records.map(({ record: r, joined_by, join_event }) => (
                 <TableRow key={r.id}>
                   <TableCell>
                     <div className="flex flex-col gap-1">
@@ -104,12 +210,26 @@ export default function MasterDetail() {
                     ) : (
                       <span className="text-xs text-ink-muted">first</span>
                     )}
+                    {mayDecide && join_event !== null && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="ml-1"
+                        onClick={() => undo.mutate(join_event)}
+                        disabled={undo.isPending}
+                        aria-label={`Split ${r.id} out`}
+                        title="Split it out: a master of its own, for a steward to review"
+                      >
+                        <Scissors className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </Card>
+        <History master={master.id} />
       </div>
     </Page>
   )

@@ -85,6 +85,14 @@ def post_as(session: Str, url: Str, doc: Json) -> http.Response or Error =
 # a number from a JSON answer's object
 def first_of(r: http.Response or Error, key: Str) -> Int = r.ok.and_then { |x| x.json.ok }.and_then { |j| j.get(key) }.and_then { |j| j.int }.or(0)
 
+# a master's history, each event without its time
+def events_line(what: Str, r: http.Response or Error) -> Str:
+  match r.and_then { |x| x.json }:
+    Error(e) -> "#{what}\n  -> #{e.message}"
+    Ok(j) ->
+      shown = j.items.map { |e| ["kind", "kept", "gone", "records", "rule", "by", "reverses", "reversed_by"].map { |k| "#{k} #{e.get(k).map { |v| json.show(v) }.or("?")}" }.join(", ") }.to_list
+      "#{what}\n" + shown.map { |l| "  #{l}" }.join("\n")
+
 # how far a batch has got, without its times
 def counts(b: Json) -> Str =
   ["rows", "merged", "new_masters", "for_review", "quarantined", "fixed", "dropped"].map { |k| "#{k} #{b.get(k).and_then { |j| j.int }.or(-1)}" }.join(", ")
@@ -140,6 +148,10 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   reviews = as_(session, "GET", "#{api_}/reviews?limit=1").send
   seen.push(line("GET /api/reviews?limit=1", reviews))
   first = first_id(reviews, "reviews", "id")
+  # the two masters it is between: the smaller keeps its number
+  pair = reviews.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("reviews") }.and_then { |j| j.at(0) }.or(Json.Null)
+  (ma, mb) = (pair.get("master_a").and_then { |j| j.int }.or(0), pair.get("master_b").and_then { |j| j.int }.or(0))
+  (keep, gone) = (ma.min(mb), ma.max(mb))
   merge = json.obj([("decision", "merge".to_json)])
   seen.push(line("POST /api/reviews/<first> merge", post_as(session, "#{api_}/reviews/#{first}", merge)))
   seen.push(line("POST /api/reviews/<first> again", post_as(session, "#{api_}/reviews/#{first}", merge)))
@@ -199,6 +211,24 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   total = as_(session, "GET", "#{api_}/summary").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("masters") }.and_then { |j| j.int }.or(-1)
   seen.push("GET /api/export/masters.csv\n  -> #{out.map { |r| "#{r.status} #{r.header("content-type").or("")}, #{r.header("transfer-encoding").or("a length")}" }.or("no answer")}: #{rows.first.or("")}, and a line for each of the #{total} masters: #{rows.len == total + 1}")
   seen.push(line("GET /api/export/masters.csv, signed in as no one", http.get("#{api_}/export/masters.csv")))
+  # a master's history, and joinings undone
+  seen.push(events_line("GET /api/masters/<kept>/history", as_(session, "GET", "#{api_}/masters/#{keep}/history").send))
+  merged = as_(session, "GET", "#{api_}/masters/#{keep}/history").send.ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([]).find { |e| e.get("kind").and_then { |k| k.str } == Some("steward") }
+  merge_id = merged.and_then { |e| e.get("id") }.and_then { |j| j.int }.or(0)
+  seen.push(line("POST /api/merges/<the steward's>/undo, the viewer", as_(viewer_again, "POST", "#{api_}/merges/#{merge_id}/undo").send))
+  seen.push(line("POST /api/merges/<the steward's>/undo", as_(session, "POST", "#{api_}/merges/#{merge_id}/undo").send))
+  seen.push(line("POST /api/merges/<the steward's>/undo, again", as_(session, "POST", "#{api_}/merges/#{merge_id}/undo").send))
+  seen.push(line("GET /api/masters/<the one it took in>, back", as_(session, "GET", "#{api_}/masters/#{gone}").send))
+  seen.push(line("GET /api/reviews?limit=1, open again", as_(session, "GET", "#{api_}/reviews?limit=1").send))
+  # a record a rule joined to Conor, split out
+  conors = as_(session, "GET", "#{api_}/masters/#{conor}").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("records") }.map { |j| j.items }.or([])
+  joined = conors.find { |x| x.get("join_event").map { |j| not j.null? }.or(false) }
+  join_id = joined.and_then { |x| x.get("join_event") }.and_then { |j| j.int }.or(0)
+  seen.push("GET /api/masters/<Conor>: #{conors.len} records, #{conors.count { |x| x.get("join_event").map { |j| not j.null? }.or(false) }} joined by a rule there")
+  seen.push(line("POST /api/merges/<a join of Conor's>/undo", as_(session, "POST", "#{api_}/merges/#{join_id}/undo").send))
+  seen.push(line("GET /api/masters/<Conor>, after", as_(session, "GET", "#{api_}/masters/#{conor}").send))
+  seen.push(events_line("GET /api/masters/<Conor>/history", as_(session, "GET", "#{api_}/masters/#{conor}/history").send))
+  seen.push(line("POST /api/merges/999999/undo", as_(session, "POST", "#{api_}/merges/999999/undo").send))
   seen.push(line("GET /api/nothing", as_(session, "GET", "#{api_}/nothing").send))
   for path in ["/", "/masters/1", "/reviews"]:
     page = http.get("#{base}#{path}")

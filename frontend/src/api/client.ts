@@ -39,7 +39,22 @@ export interface Summary {
 
 export interface MasterDetail {
   master: Master
-  records: { record: Person; joined_by: string | null }[]
+  records: { record: Person; joined_by: string | null; join_event: number | null }[]
+}
+
+export interface MergeEvent {
+  id: number
+  kind: 'auto' | 'steward' | 'unmerge'
+  kept: number
+  gone: number | null
+  records: string[]
+  rule: string | null
+  score: number | null
+  review: number | null
+  by: string
+  at_ms: number
+  reverses: number | null
+  reversed_by: number | null
 }
 
 export interface Review {
@@ -211,6 +226,8 @@ export const api = {
   masters: (q: string, limit: number, offset: number) =>
     call<{ total: number; masters: Master[] }>(`/masters?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
   master: (id: number) => call<MasterDetail>(`/masters/${id}`),
+  masterHistory: (id: number) => call<MergeEvent[]>(`/masters/${id}/history`),
+  undo: (event: number) => call<{ event: number; master: number; how: string }>(`/merges/${event}/undo`, { method: 'POST' }),
   person: (id: string) => call<Person>(`/people/${encodeURIComponent(id)}`),
   reviews: (limit: number, offset: number) => call<{ total: number; reviews: Review[] }>(`/reviews?limit=${limit}&offset=${offset}`),
   decide: (id: number, decision: 'merge' | 'separate') => post<{ result: string }>(`/reviews/${id}`, { decision }),
