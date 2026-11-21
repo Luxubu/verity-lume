@@ -14,12 +14,21 @@
 #   POST /api/login                   {"username", "password"}: a session, in a cookie
 #   POST /api/logout                  ends it
 #   GET  /api/me                      who is asking
+#   POST /api/uploads                 a CSV file, as a form's `file`: saved, with its columns,
+#                                     its first rows, and the mapping its header suggests
+#   POST /api/batches                 {"upload", "source", "mapping"}: the file read in a batch
+#   GET  /api/batches, /api/batches/<id>   the batches, and how far each has got
+#   GET  /api/batches/<id>/quarantine the rows kept out, and why
+#   POST /api/quarantine/<id>/fix     {"record", "ssn"?}: the row checked again, and kept
+#   POST /api/quarantine/<id>/drop    the row given up
+#   GET  /api/export/masters.csv      every master, as CSV, sent as it is made
 #   GET  /api/users, POST /api/users, DELETE /api/users/<id>      an admin's
 #   GET  /api/keys,  POST /api/keys,  DELETE /api/keys/<id>       an admin's
 #
 # Every route but health and login wants a user: a session's cookie or
 # `Authorization: Bearer`, or an `X-API-Key`. A viewer reads; deciding a
-# review and adding a record want a steward; users and keys, an admin.
+# review, adding a record and loading a file want a steward; users and
+# keys, an admin.
 
 import http
 import json
@@ -33,6 +42,8 @@ import store
 import store.Master
 import auth
 import auth.User
+import ingest
+import csv
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -57,6 +68,18 @@ enum Decision:
 
 struct Decide:
   decision: Decision
+
+# a batch to begin: the upload, the source its records come from, and
+# which of its columns is which
+struct BatchIn:
+  upload: Str
+  source: Str
+  mapping: ingest.Mapping
+
+# a row in quarantine, fixed; a new SSN, or the one it had
+struct FixIn:
+  record: ingest.Record
+  ssn: Str?
 
 # a record as a source sends it: Verity's column names, each optional
 struct RecordIn:
@@ -190,7 +213,8 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
   match (req.method, parts):
     ("GET", ["me"]) -> http.reply_json(200, u.to_json)
     (_, ["users"] | ["users", _] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
-    ("POST", ["records"] | ["reviews", _]) if not u.role.may_decide? -> denied(u, "only a steward or an admin changes the records")
+    ("POST", ["records"] | ["reviews", _] | ["uploads"] | ["batches"] | ["quarantine", _, _]) if not u.role.may_decide? -> denied(u, "only a steward or an admin changes the records")
+    (_, ["uploads"] | ["batches", ..] | ["quarantine", ..]) -> ingest_routes(db, req, parts, u)
     ("GET", ["summary"]) -> ok_json(store.summary(db).map { |s| s.to_json })
     ("GET", ["masters"]) ->
       q = http.value(req.params.or([]), "q").or("")
@@ -242,6 +266,80 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
       ok_json(store.history(db, number(req, "limit", 50, 500).max(1)).map { |ds| ds.to_json })
     (_, ["masters"] | ["records"] | ["reviews"] | ["match"]) -> problem(405, "#{req.method} is not one of this path's methods")
     _ -> problem(404, "no such API: #{req.method} #{req.path}")
+
+# Loading a file: an upload, its batch, and the rows kept out of it.
+def ingest_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
+  match (req.method, parts):
+    ("POST", ["uploads"]) ->
+      return problem(400, "send the file as a form's `file` (`multipart/form-data`)") if not req.upload?
+      up = ingest.new_upload()
+      match req.save_parts(ingest.upload_dir(up), ingest.MOST):
+        Error(e) -> problem(if e.message.contains?("more than"): 413 else: 400, e.message)
+        Ok(got) ->
+          match got.find { |p| p.file != None }:
+            None -> problem(400, "the form has no file")
+            Some(f) ->
+              match ingest.look(up, f.file_name.or("upload.csv")):
+                Ok(seen) -> http.reply_json(201, seen.to_json)
+                Error(e) -> problem(400, e.message)
+    ("POST", ["batches"]) ->
+      match req.json.and_then { |d| BatchIn.from_json(d) }.and_then { |b| ingest.begin(db, b.upload, b.source, b.mapping, u.username).map { |idp| (idp, b) } }:
+        Error(e) -> problem(400, e.message)
+        Ok(((id, path), b)) ->
+          # read as other requests are answered; its page asks how far it has got
+          _ = spawn: ingest.run(db, id, path, ingest.source_name(b.source).or(b.source), b.mapping)
+          match ingest.batch(db, id):
+            Ok(Some(bt)) -> http.reply_json(202, bt.to_json)
+            Ok(None) -> problem(500, "batch #{id} is gone")
+            Error(e) -> problem(500, e.message)
+    ("GET", ["batches"]) -> ok_json(ingest.batches(db).map { |bs| bs.to_json })
+    ("GET", ["batches", id]) ->
+      match id.to_int.ok.map { |n| ingest.batch(db, n) }:
+        Some(Ok(Some(b))) -> http.reply_json(200, b.to_json)
+        Some(Error(e)) -> problem(500, e.message)
+        _ -> problem(404, "no batch #{id}")
+    ("GET", ["batches", id, "quarantine"]) ->
+      match id.to_int:
+        Ok(n) -> ok_json(ingest.quarantine(db, n).map { |hs| hs.to_json })
+        Error(_) -> problem(404, "no batch #{id}")
+    ("POST", ["quarantine", id, "fix"]) ->
+      match (id.to_int, req.json.and_then { |d| FixIn.from_json(d) }):
+        (Error(_), _) -> problem(404, "no row #{id} in quarantine")
+        (_, Error(e)) -> problem(400, e.message)
+        (Ok(n), Ok(f)) ->
+          match ingest.fix(db, n, f.record, f.ssn):
+            Ok(a) -> http.reply_json(200, json.obj([("master", a.master.to_json), ("how", a.how.to_json)]))
+            Error(e) if e.message.starts_with?("no row") -> problem(404, e.message)
+            Error(e) if e.message.contains?("already") -> problem(409, e.message)
+            Error(e) -> problem(400, e.message)
+    ("POST", ["quarantine", id, "drop"]) ->
+      match id.to_int.ok.map { |n| ingest.drop(db, n) }:
+        Some(Ok(_)) -> http.reply(204, "")
+        Some(Error(e)) if e.message.contains?("already") -> problem(409, e.message)
+        _ -> problem(404, "no row #{id} in quarantine")
+    _ -> problem(405, "#{req.method} is not one of this path's methods")
+
+# every master, a CSV line at a time
+def master_lines(ms: [Master]) -> Iterator[Str]:
+  yield csv.line(["master_id", "name", "dob", "address", "city_state", "zip", "records"]) + "\n"
+  for m in ms:
+    r = m.record
+    yield csv.line([m.id.to_s, "#{title(r.first_name)} #{title(r.last_name)}".trim, r.dob.or(""), title(r.address), r.city_state.or(""), r.zip.or(""), m.records.to_s]) + "\n"
+
+# A request answered: the export of masters sent as it is made, every
+# other answer as `answer` gives it.
+pub def handle(db: Db, app: Str, req: http.Incoming) -> () or Error:
+  if req.method == "GET" and req.path == "/api/export/masters.csv":
+    match auth.who(db, req):
+      Ok(Some(_)) ->
+        # every master, held while it is sent; a query read as it arrives is
+        # the postgres package's to give
+        match store.masters(db, "", 100000000, 0):
+          Ok((ms, _)) -> return req.respond_parts(http.reply(200, "").with_body("", "text/csv; charset=utf-8").header("Content-Disposition", "attachment; filename=\"masters.csv\""), master_lines(ms))
+          Error(e) -> return req.respond(problem(500, e.message))
+      Ok(None) -> return req.respond(problem(401, "sign in first"))
+      Error(e) -> return req.respond(problem(500, e.message))
+  req.respond(answer(db, app, req))
 
 pub def answer(db: Db, app: Str, req: http.Incoming) -> http.Reply:
   match req.path.split("/").reject(_.empty?).to_list:

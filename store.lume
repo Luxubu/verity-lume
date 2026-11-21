@@ -51,6 +51,30 @@ SCHEMA = """
     state      text NOT NULL DEFAULT 'open',
     decided_at timestamptz
   );
+  CREATE TABLE mdm.batch (
+    id          serial PRIMARY KEY,
+    file_name   text NOT NULL,
+    source      text NOT NULL,
+    made_by     text NOT NULL,
+    made_at     timestamptz NOT NULL DEFAULT now(),
+    state       text NOT NULL DEFAULT 'reading',
+    rows        int NOT NULL DEFAULT 0,
+    merged      int NOT NULL DEFAULT 0,
+    new_masters int NOT NULL DEFAULT 0,
+    for_review  int NOT NULL DEFAULT 0,
+    quarantined int NOT NULL DEFAULT 0,
+    error       text
+  );
+  CREATE TABLE mdm.quarantine (
+    id       serial PRIMARY KEY,
+    batch_id int NOT NULL REFERENCES mdm.batch (id),
+    line     int NOT NULL,
+    record   text NOT NULL,
+    ssn_hash text,
+    reasons  text NOT NULL,
+    state    text NOT NULL DEFAULT 'open'
+  );
+  CREATE INDEX quarantine_batch ON mdm.quarantine (batch_id);
   """
 
 # The records of a CSV file with Verity's columns, normalized.
@@ -170,10 +194,12 @@ def regild(tx: Db, master: Int) -> Int or Error:
     WHERE id = $1
     """, [master.sql] + fields(g) + [members.len.sql])
 
-# What became of a record that came in.
+# What became of a record that came in: `kind` is `merged`, `review` (a
+# master of its own, put to a steward) or `new` (a master of its own).
 pub struct Added:
   master: Int
   how: Str
+  kind: Str
 
 # One record more, as a source sends it: filed, scored against the records
 # it shares a key with, and merged into the best one's master if a rule may
@@ -197,13 +223,13 @@ pub def add(db: Db, p: Person) -> Added or Error:
     tx.copy("mdm.block (key, person_id)", p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list)?
     regild(tx, master)?
     match merge:
-      Some(s) -> Ok(Added(master: master, how: "merged by #{s.2.rule} with #{s.0.id}"))
+      Some(s) -> Ok(Added(master: master, how: "merged by #{s.2.rule} with #{s.0.id}", kind: "merged"))
       None ->
         match scored.filter { |s| s.1 != master }.max_by { |s| s.2.score }:
           Some(s) ->
             tx.execute("INSERT INTO mdm.review (a, b, rule, score) VALUES ($1, $2, $3, $4)", [s.0.id.sql, p.id.sql, s.2.rule.sql, s.2.score.sql])?
-            Ok(Added(master: master, how: "a master of its own, for a steward to compare with #{s.0.id} by #{s.2.rule}"))
-          None -> Ok(Added(master: master, how: "a master of its own"))
+            Ok(Added(master: master, how: "a master of its own, for a steward to compare with #{s.0.id} by #{s.2.rule}", kind: "review"))
+          None -> Ok(Added(master: master, how: "a master of its own", kind: "new"))
 
 # A steward's decision on a review: `merge` joins the two masters, the
 # smaller keeping its number; `separate` keeps them apart.

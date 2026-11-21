@@ -57,6 +57,39 @@ POST /api/reviews/<first> again
   -> 409 {"error":"review 1 was decided already: merged"}
 GET /api/history
   -> ["merged CLAIMS-00ae0d0ca57e551d + CRM-92446fccb9d3fd5c, at a time: true"]
+POST /api/uploads, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin changes the records"}
+POST /api/uploads, no file
+  -> 400 {"error":"send the file as a form's `file` (`multipart/form-data`)"}
+POST /api/uploads, hospital.csv
+  -> 201 "hospital.csv", columns ["Record ID","First Name","Last Name","Date of Birth","SSN","Street","City","State","Zip Code","Email"], 5 rows shown
+  mapping {"source_object_id":"Record ID","first_name":"First Name","last_name":"Last Name","dob":"Date of Birth","ssn":"SSN","addr_line1":"Street","city":"City","state":"State","zip":"Zip Code"}
+POST /api/batches, a source with a space
+  -> 400 {"error":"a source is 2 to 16 letters, digits or `_`, as `PORTAL`"}
+POST /api/batches
+  -> 202 batch 1, "reading"
+GET /api/batches/<it>, once read
+  -> done: rows 7, merged 1, new_masters 1, for_review 1, quarantined 4, fixed 0, dropped 0
+  quarantine, line 4: ["the birth date `31/12/1990` is not one: write it 1980-01-15 or 01/15/1980"]
+  quarantine, line 5: ["no name: neither a first nor a last","the SSN is not nine digits of a number that is issued, and was not kept"]
+  quarantine, line 6: ["there is a record `HOSP-h-1` already"]
+  quarantine, line 7: ["the row has 2 fields, and the header 10"]
+POST /api/quarantine/<Ida>/fix, still a bad date
+  -> 400 {"error":"the birth date `31/12/1990` is not one: write it 1980-01-15 or 01/15/1980"}
+POST /api/quarantine/<Ida>/fix
+  -> 200 {"master":967,"how":"a master of its own"}
+POST /api/quarantine/<Ida>/fix, again
+  -> 409 {"error":"row 1 was fixed already"}
+POST /api/quarantine/<the nameless>/drop
+  -> 204 
+GET /api/batches/<it>, after
+  -> rows 7, merged 1, new_masters 2, for_review 1, quarantined 4, fixed 1, dropped 1
+GET /api/people/HOSP-h-3
+  -> 200 {"id":"HOSP-h-3","source":"HOSP","has_ssn":false,"first_name":"ida","last_name":"moss","dob":"1990-12-31","address":null,"city_state":null,"zip":null}
+GET /api/export/masters.csv
+  -> 200 text/csv; charset=utf-8, chunked: master_id,name,dob,address,city_state,zip,records, and a line for each of the 966 masters: true
+GET /api/export/masters.csv, signed in as no one
+  -> 401 {"error":"sign in first"}
 GET /api/nothing
   -> 404 {"error":"no such API: GET /api/nothing"}
 GET /

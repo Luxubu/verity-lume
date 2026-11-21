@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { createColumnHelper, flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table'
-import { ChevronLeft, ChevronRight, Search } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Download, Search } from 'lucide-react'
 import { api, type Master } from '../api/client'
 import { Card } from '../components/ui/card'
 import { Input } from '../components/ui/input'
@@ -54,7 +54,15 @@ export default function Masters() {
   const go = (p: number) => setParams({ ...(q ? { q } : {}), page: String(p) })
 
   return (
-    <Page title="Master records" subtitle="One per person: what most of their records agree on, the most joined first.">
+    <Page
+      title="Master records"
+      subtitle="One per person: what most of their records agree on, the most joined first."
+      actions={
+        <a href={api.exportUrl} download className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-subtle">
+          <Download className="h-4 w-4" /> Export CSV
+        </a>
+      }
+    >
       <div className="relative max-w-md">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
         <Input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Search by name: conor ryan" className="pl-9" autoFocus />

@@ -30,6 +30,10 @@ import crypto
 
 APP = "frontend/dist"
 
+# the longest body read whole; an upload, or a longer body, is saved as it
+# arrives
+WHOLE = 8 * 1024 * 1024
+
 def report(loaded: store.Loaded):
   n = loaded.records
   puts "loaded #{n} records, under #{loaded.keys} block keys"
@@ -41,7 +45,7 @@ def report(loaded: store.Loaded):
 async def serve(server: http.Server, db: Db) -> () or Error:
   var answering: [Task[() or Error]] = []
   for req in server.incoming:
-    answering.push(spawn: req.respond(api.answer(db, APP, req)))
+    answering.push(spawn: api.handle(db, APP, req))
   for t in answering:
     await t?
   ()
@@ -71,6 +75,13 @@ def post_as(session: Str, url: Str, doc: Json) -> http.Response or Error =
 
 # Who `/api/me` says is asking: the name and role, not the id, which a
 # counter gives.
+# a number from a JSON answer's object
+def first_of(r: http.Response or Error, key: Str) -> Int = r.ok.and_then { |x| x.json.ok }.and_then { |j| j.get(key) }.and_then { |j| j.int }.or(0)
+
+# how far a batch has got, without its times
+def counts(b: Json) -> Str =
+  ["rows", "merged", "new_masters", "for_review", "quarantined", "fixed", "dropped"].map { |k| "#{k} #{b.get(k).and_then { |j| j.int }.or(-1)}" }.join(", ")
+
 def me_line(what: Str, r: http.Response or Error) -> Str:
   match r:
     Ok(resp) ->
@@ -128,6 +139,59 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   # the history without its times, which differ each run
   decided = as_(session, "GET", "#{api_}/history").send.ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([])
   seen.push("GET /api/history\n  -> #{decided.map { |d| "#{d.get("state").and_then { |s| s.str }.or("?")} #{d.get("a").and_then { |s| s.str }.or("?")} + #{d.get("b").and_then { |s| s.str }.or("?")}, at a time: #{d.get("at_ms").and_then { |t| t.int }.map { |t| t > 0 }.or(false)}" }.to_list}")
+  # a file from a new source: read in a batch, its bad rows kept out
+  Dir.make(".lume/check")?
+  File.write(".lume/check/hospital.csv", [
+    "Record ID,First Name,Last Name,Date of Birth,SSN,Street,City,State,Zip Code,Email",
+    "h-1,Conor,Ryan,1954-10-04,#{ssn},,,,,conor@example.com",
+    "h-2,Wren,Okafor,02/03/1990,,1 Elm St,Salem,OR,97301,",
+    "h-3,Ida,Moss,31/12/1990,,,,,,",
+    "h-4,,,1990-01-01,123,,,,,",
+    "h-1,Conor,Ryan,1954-10-04,,,,,,",
+    "h-6,Only",
+    "h-7,Conor,Ryan,1954-10-04,,428 Bethel Manor,Bins ville,MA,50373,",
+  ].join("\n") + "\n")?
+  viewer_again = session_of(http.post_json("#{api_}/login", json.obj([("username", "check-viewer".to_json), ("password", viewer_pw.to_json)])))
+  seen.push(line("POST /api/uploads, the viewer", as_(viewer_again, "POST", "#{api_}/uploads").with_upload([], [("file", ".lume/check/hospital.csv", "text/csv")]).send))
+  seen.push(line("POST /api/uploads, no file", post_as(session, "#{api_}/uploads", json.obj([]))))
+  up = as_(session, "POST", "#{api_}/uploads").with_upload([], [("file", ".lume/check/hospital.csv", "text/csv")]).send
+  doc = up.ok.and_then { |r| r.json.ok }.or(Json.Null)
+  seen.push("POST /api/uploads, hospital.csv\n  -> #{up.map { |r| r.status }.or(0)} #{doc.get("file_name").map { |j| json.show(j) }.or("?")}, columns #{doc.get("columns").map { |j| json.show(j) }.or("?")}, #{doc.get("preview").map { |j| j.items.len }.or(0)} rows shown\n  mapping #{doc.get("mapping").map { |j| json.show(j) }.or("?")}")
+  begin = json.obj([("upload", doc.get("upload").or(Json.Null)), ("source", "hosp".to_json), ("mapping", doc.get("mapping").or(Json.Null))])
+  seen.push(line("POST /api/batches, a source with a space", post_as(session, "#{api_}/batches", json.obj([("upload", doc.get("upload").or(Json.Null)), ("source", "a b".to_json), ("mapping", doc.get("mapping").or(Json.Null))]))))
+  started = post_as(session, "#{api_}/batches", begin)
+  batch = first_of(started, "id")
+  seen.push("POST /api/batches\n  -> #{started.map { |r| r.status }.or(0)} batch #{batch}, #{started.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("state") }.map { |j| json.show(j) }.or("?")}")
+  var state = "reading"
+  var tries = 0
+  var shown = ""
+  while state == "reading" and tries < 300:
+    Time.sleep(50)
+    got = as_(session, "GET", "#{api_}/batches/#{batch}").send.ok.and_then { |r| r.json.ok }.or(Json.Null)
+    state = got.get("state").and_then { |j| j.str }.or("?")
+    shown = counts(got)
+    tries += 1
+  seen.push("GET /api/batches/<it>, once read\n  -> #{state}: #{shown}")
+  held = as_(session, "GET", "#{api_}/batches/#{batch}/quarantine").send.ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([])
+  for h in held:
+    seen.push("  quarantine, line #{h.get("line").and_then { |j| j.int }.or(0)}: #{h.get("reasons").map { |j| json.show(j) }.or("?")}")
+  ida = held.find { |h| h.get("line").and_then { |j| j.int } == Some(4) }
+  nameless = held.find { |h| h.get("line").and_then { |j| j.int } == Some(5) }
+  ida_id = ida.and_then { |h| h.get("id") }.and_then { |j| j.int }.or(0)
+  fixed_rec = json.obj(ida.and_then { |h| h.get("record") }.map { |r| r.pairs.map { |k, v| if k == "dob": (k, "12/31/1990".to_json) else: (k, v) }.to_list }.or([]))
+  seen.push(line("POST /api/quarantine/<Ida>/fix, still a bad date", post_as(session, "#{api_}/quarantine/#{ida_id}/fix", json.obj([("record", ida.and_then { |h| h.get("record") }.or(Json.Null))]))))
+  seen.push(line("POST /api/quarantine/<Ida>/fix", post_as(session, "#{api_}/quarantine/#{ida_id}/fix", json.obj([("record", fixed_rec)]))))
+  seen.push(line("POST /api/quarantine/<Ida>/fix, again", post_as(session, "#{api_}/quarantine/#{ida_id}/fix", json.obj([("record", fixed_rec)]))))
+  seen.push(line("POST /api/quarantine/<the nameless>/drop", as_(session, "POST", "#{api_}/quarantine/#{nameless.and_then { |h| h.get("id") }.and_then { |j| j.int }.or(0)}/drop").send))
+  after = as_(session, "GET", "#{api_}/batches/#{batch}").send.ok.and_then { |r| r.json.ok }.or(Json.Null)
+  seen.push("GET /api/batches/<it>, after\n  -> #{counts(after)}")
+  seen.push(line("GET /api/people/HOSP-h-3", as_(session, "GET", "#{api_}/people/HOSP-h-3").send))
+  # every master, sent as it is made
+  out = as_(session, "GET", "#{api_}/export/masters.csv").send
+  rows = out.map { |r| r.body.lines.to_list }.or([])
+  total = as_(session, "GET", "#{api_}/summary").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("masters") }.and_then { |j| j.int }.or(-1)
+  seen.push("GET /api/export/masters.csv\n  -> #{out.map { |r| "#{r.status} #{r.header("content-type").or("")}, #{r.header("transfer-encoding").or("a length")}" }.or("no answer")}: #{rows.first.or("")}, and a line for each of the #{total} masters: #{rows.len == total + 1}")
+  seen.push(line("GET /api/export/masters.csv, signed in as no one", http.get("#{api_}/export/masters.csv")))
   seen.push(line("GET /api/nothing", as_(session, "GET", "#{api_}/nothing").send))
   for path in ["/", "/masters/1", "/reviews"]:
     page = http.get("#{base}#{path}")
@@ -170,7 +234,7 @@ async def main -> () or Error:
     ["load", path] -> load(db, path)
     ["serve"] | ["serve", _] ->
       address = args[1].or("127.0.0.1:8080")
-      server = http.listen(address)?
+      server = http.listen(address)?.whole_bodies(WHOLE)
       warn "verity-lume on http://#{server.address}#{if Dir.exists?(APP): "" else: " (no web app built yet: npm run build in frontend/)"}"
       await serve(server, db)
     ["check"] ->
@@ -181,7 +245,7 @@ async def main -> () or Error:
       (admin_pw, viewer_pw) = (crypto.token(16), crypto.token(16))
       auth.add_user(db, "check-admin", admin_pw, "admin")?
       auth.add_user(db, "check-viewer", viewer_pw, "viewer")?
-      server = http.listen("127.0.0.1:0")?
+      server = http.listen("127.0.0.1:0")?.whole_bodies(WHOLE)
       asking = spawn: client("http://#{server.address}", server, admin_pw, viewer_pw)
       await serve(server, db)?
       for u in auth.users(db)?:

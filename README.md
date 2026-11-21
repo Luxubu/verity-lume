@@ -12,8 +12,8 @@ waits for a steward, who decides it in the browser.
   path.
 - **The web app** (`frontend/`) is React with TypeScript, Tailwind, Radix and
   TanStack Query and Table, from Verity's own scaffold. It has a dashboard,
-  master records, a review queue, the decisions made, and pages to match and
-  to add a record.
+  master records, a review queue, the decisions made, pages to match and to
+  add a record, and to load a file of them.
 - **The data** is the first 2,000 records of Verity's `test_10k.csv`, each
   person given a made-up SSN (`fixture.lume` says how, and why no one's).
 
@@ -51,6 +51,33 @@ service on 8080.
 
 **For release**, `lume build -o verity-lume` makes one binary; run it from
 this folder, so it finds `frontend/dist`.
+
+## Loading a file
+
+A steward loads records as a source sends them, a CSV file, from *Load a
+file*: the file is uploaded and saved as it arrives (up to 200 MB), and its
+header and first rows are shown, with each of Verity's columns matched to
+one of the file's by its name — `Patient ID`, `Given Name`, `Postal Code` —
+to be changed as needed. The source names where the records come from, and
+begins each record's id (`CLINIC_NORTH-p-100`).
+
+The file is then read in a batch, a row at a time, as other requests are
+answered; its page shows how far it has got. Each row is checked first:
+
+- an id, and a first or a last name;
+- a birth date that is one, as `1980-01-15` or `01/15/1980`;
+- an SSN, if it has one, of nine digits and a number that is issued;
+- a ZIP of five digits, and a state that is one of the United States';
+- an id no record has already.
+
+A row that passes is kept, scored and merged as any record is: into a
+master, or a master of its own, put to a steward if a rule finds it like
+another. A row that fails waits in quarantine with the reasons, for a
+steward to fix — it is checked again — or drop. An SSN is never kept as it
+came: a row in quarantine keeps only its hash, as a record does.
+
+*Export CSV* on the masters page sends every master as CSV, made as it is
+sent.
 
 ## Users and keys
 

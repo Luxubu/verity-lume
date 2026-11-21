@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Circle, GitMerge, History, KeyRound, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
+import { ChevronRight, Circle, FileUp, GitMerge, History, KeyRound, Layers, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
 import { useSession } from '../auth'
 import { RoleChip } from '../pages/Admin'
 import { api } from '../api/client'
@@ -13,6 +13,8 @@ const LABELS: Record<string, string> = {
   history: 'Decisions',
   match: 'Match a record',
   add: 'Add a record',
+  load: 'Load a file',
+  batches: 'Batches',
   users: 'Users',
   keys: 'API keys',
 }
@@ -112,6 +114,8 @@ export default function Layout() {
           <NavSection label="Records" />
           <NavItem to="/match" icon={<Search className="w-4 h-4" />} label="Match a record" />
           <NavItem to="/add" icon={<UserPlus className="w-4 h-4" />} label="Add a record" />
+          <NavItem to="/load" icon={<FileUp className="w-4 h-4" />} label="Load a file" />
+          <NavItem to="/batches" icon={<Layers className="w-4 h-4" />} label="Batches" />
           {session.isAdmin && (
             <>
               <NavSection label="Access" />

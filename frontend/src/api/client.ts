@@ -110,6 +110,56 @@ export interface ApiKey {
   last_used_ms: number | null
 }
 
+export const FIELDS = ['source_object_id', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip'] as const
+export type Field = (typeof FIELDS)[number]
+export type Mapping = Record<Field, string | null>
+
+export interface Upload {
+  upload: string
+  file_name: string
+  columns: string[]
+  preview: string[][]
+  mapping: Mapping
+}
+
+export interface Batch {
+  id: number
+  file_name: string
+  source: string
+  made_by: string
+  made_ms: number
+  state: 'reading' | 'done' | 'failed'
+  rows: number
+  merged: number
+  new_masters: number
+  for_review: number
+  quarantined: number
+  fixed: number
+  dropped: number
+  error: string | null
+}
+
+export interface HeldRecord {
+  source_object_id: string
+  first_name: string
+  last_name: string
+  dob: string
+  addr_line1: string
+  city: string
+  state: string
+  zip: string
+}
+
+export interface Held {
+  id: number
+  batch: number
+  line: number
+  record: HeldRecord
+  has_ssn: boolean
+  reasons: string[]
+  state: 'open' | 'fixed' | 'dropped'
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message)
@@ -132,6 +182,24 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(resp.status, message || `${resp.status} ${resp.statusText}`)
   }
   return (text ? JSON.parse(text) : null) as T
+}
+
+// a file, sent as a form's `file`, as a browser uploads one
+async function send_file<T>(path: string, file: File): Promise<T> {
+  const form = new FormData()
+  form.append('file', file)
+  const resp = await fetch('/api' + path, { method: 'POST', body: form })
+  const text = await resp.text()
+  if (!resp.ok) {
+    let message = text
+    try {
+      message = JSON.parse(text).error ?? text
+    } catch {
+      // the body was not JSON: keep it as it came
+    }
+    throw new ApiError(resp.status, message || `${resp.status} ${resp.statusText}`)
+  }
+  return JSON.parse(text) as T
 }
 
 const post = <T>(path: string, body: unknown) => call<T>(path, { method: 'POST', body: JSON.stringify(body) })
@@ -158,4 +226,12 @@ export const api = {
   keys: () => call<ApiKey[]>('/keys'),
   addKey: (name: string) => post<{ id: number; key: string }>('/keys', { name }),
   removeKey: (id: number) => del(`/keys/${id}`),
+  upload: (file: File) => send_file<Upload>('/uploads', file),
+  startBatch: (upload: string, source: string, mapping: Mapping) => post<Batch>('/batches', { upload, source, mapping }),
+  batches: () => call<Batch[]>('/batches'),
+  batch: (id: number) => call<Batch>(`/batches/${id}`),
+  quarantine: (id: number) => call<Held[]>(`/batches/${id}/quarantine`),
+  fix: (id: number, record: HeldRecord, ssn: string) => post<{ master: number; how: string }>(`/quarantine/${id}/fix`, ssn ? { record, ssn } : { record }),
+  drop: (id: number) => call<null>(`/quarantine/${id}/drop`, { method: 'POST' }),
+  exportUrl: '/api/export/masters.csv',
 }

@@ -8,6 +8,8 @@ import History from './pages/History'
 import { AddPage, MatchPage } from './pages/RecordForm'
 import { KeysPage, UsersPage } from './pages/Admin'
 import { SessionGate } from './auth'
+import Load from './pages/Load'
+import { BatchPage, BatchesPage } from './pages/Batches'
 import { Page } from './components/bits'
 
 export default function App() {
@@ -22,6 +24,9 @@ export default function App() {
         <Route path="history" element={<History />} />
         <Route path="match" element={<MatchPage />} />
         <Route path="add" element={<AddPage />} />
+        <Route path="load" element={<Load />} />
+        <Route path="batches" element={<BatchesPage />} />
+        <Route path="batches/:id" element={<BatchPage />} />
         <Route path="users" element={<UsersPage />} />
         <Route path="keys" element={<KeysPage />} />
         <Route path="*" element={<Page title="Not found" subtitle="There is no page at this address." children={null} />} />
