@@ -1,0 +1,12 @@
+# what the image is not built from
+.git
+.lume
+.local
+uploads
+frontend/node_modules
+frontend/dist
+data/*
+!data/people.csv
+tests
+*.log
+.DS_Store

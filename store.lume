@@ -2,6 +2,7 @@
 # joined into, and the pairs a steward is to decide, kept in PostgreSQL.
 
 import csv
+import json
 import postgres
 import postgres.Db
 import postgres.Row
@@ -195,13 +196,13 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
   # the block keys first, on a table with no index yet: the pairs come from them
   # made as they are sent: a million records have millions of keys
   keys = db.copy("mdm.block (key, person_id)", people.flat_map { |p| p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list })?
-  t = took("block keys kept", t, [("keys", keys.to_s)])
+  t = took("block keys kept", t, [("keys", keys)])
   # each record's place in `people`, by its id
   var at: {Str: Int} = {}
   for i, p in people.enumerate:
     at[p.id] = i
   found = pairs(db)?
-  t = took("pairs found", t, [("pairs", found.len.to_s)])
+  t = took("pairs found", t, [("pairs", found.len)])
   var scored: [Scored] = []
   var verdicts: {Str: Int} = {}
   for a, b in found:
@@ -214,9 +215,9 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
       Some(_) -> "no rule met"
       None -> "no rule could judge"
     verdicts[verdict] = verdicts[verdict].or(0) + 1
-  t = took("pairs scored", t, [("matched", scored.len.to_s)])
+  t = took("pairs scored", t, [("matched", scored.len)])
   plan = cluster.plan(people.map { |p| p.id }.to_list, scored)
-  t = took("masters planned", t, [("masters", plan.masters.len.to_s)])
+  t = took("masters planned", t, [("masters", plan.masters.len)])
   policy = survive.policy(db)?
   # the masters, numbered in the order of their first records; each record's
   # master, by its place
@@ -247,13 +248,30 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
   Ok(Loaded(records: people.len, keys: keys, pairs: found.len, masters: masters.len, reviews: plan.reviews.len, verdicts: verdicts))
 
 # Logs a step of a load as it ends, with how long it took; gives the time.
-def took(step: Str, since: Int, fields: [(Str, Str)]) -> Int:
+def took(step: Str, since: Int, fields: [(Str, json.ToJson)]) -> Int:
   now = Time.now_ms
-  rss = match Process.run("sh", ["-c", "ps -o rss= -p $PPID"]):
-    Ok((_, out, _)) -> out.trim
-    Error(_) -> "?"
-  log.info(step, [("ms", (now - since).to_s), ("rss_kb", rss)] + fields)
+  log.info(step, [("ms", now - since), ("rss_kb", rss_kb())] + fields)
   now
+
+# What the program holds in memory, in kilobytes, as `ps` says; `None`
+# where there is no `ps`, as in a slim container.
+pub def rss_kb -> Int? =
+  Process.run("sh", ["-c", "ps -o rss= -p $PPID"]).ok.and_then { |r| r.1.trim.to_int.ok }
+
+# A database with no records yet, as a deployment begins with, is given
+# their tables, empty, so files can be loaded into them; one that has them
+# is left as it is. Says whether it made them.
+pub def ready(db: Db) -> Bool or Error:
+  made = db.transaction do |tx|
+    # one at a time, when two start together
+    tx.execute("SELECT pg_advisory_xact_lock(1650165)", [])?
+    there = tx.query_one("SELECT count(*) AS n FROM information_schema.schemata WHERE schema_name = 'mdm'", [])?.int("n")?
+    if there > 0:
+      return Ok(false)
+    tx.batch(SCHEMA)?
+    tx.batch(KEYS)?
+    Ok(true)
+  made
 
 # Every pair of records that share a block key, each pair once.
 pub def pairs(db: Db) -> [(Str, Str)] or Error:

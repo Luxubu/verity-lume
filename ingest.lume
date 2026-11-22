@@ -298,13 +298,16 @@ def cell(row: [Str], at: {Str: Int}, field: Str) -> Str = at[field].and_then { |
 # Reads a batch's file a row at a time, and says how it ended.
 pub def run(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
   t = Time.now_ms
-  at = log.with([("batch", batch.to_s), ("source", source)])
+  at = log.with([("batch", batch), ("source", source)])
   at.info("reading a batch", [("file", name_of(path))])
   match read(db, batch, path, source, m):
     Ok(_) ->
       db.execute("UPDATE mdm.batch SET state = 'done' WHERE id = $1", [batch.sql])?
       b = batch(db, batch)?
-      at.info("read a batch", [("ms", (Time.now_ms - t).to_s)] + b.map { |x| [("rows", x.rows.to_s), ("merged", x.merged.to_s), ("new_masters", x.new_masters.to_s), ("for_review", x.for_review.to_s), ("quarantined", x.quarantined.to_s)] }.or([]))
+      counts: [(Str, json.ToJson)] = match b:
+        Some(x) -> [("rows", x.rows), ("merged", x.merged), ("new_masters", x.new_masters), ("for_review", x.for_review), ("quarantined", x.quarantined), ("noted", x.noted)]
+        None -> []
+      at.info("read a batch", [("ms", Time.now_ms - t)] + counts)
     Error(e) ->
       db.execute("UPDATE mdm.batch SET state = 'failed', error = $2 WHERE id = $1", [batch.sql, e.message.sql])?
       at.error("a batch failed", [("why", e.message)])

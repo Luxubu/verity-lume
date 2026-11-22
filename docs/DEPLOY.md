@@ -1,0 +1,105 @@
+# Deploying verity-lume
+
+The service is one program, compiled by Lume, beside the web app's built
+files and the SQL of its migrations. `Dockerfile` makes an image of the
+three: the web app is built with Node, the service compiled with Lume and
+Rust, and what runs holds neither — a Debian with OpenSSL, the program,
+`frontend/dist`, `migrations/`, and `data/people.csv`, the made-up records
+to try it on. It runs as a user of its own, not root.
+
+What it needs, wherever it runs:
+
+| | |
+|---|---|
+| `LUME_PG_URL` | the PostgreSQL database: `postgresql://user:password@host:5432/name` |
+| `MDM_SSN_SALT` | a salt for hashing SSNs, the deployment's own, kept secret. Served beyond its own machine, the service will not start without it: SSNs hashed with a salt everyone can read are found again by hashing every SSN there is. Change it, and the SSNs already kept no longer match new ones |
+| `LUME_LOG_FORMAT=json` | set in the image: a JSON line for each request and batch |
+| `LUME_LOG` | `info` unless it says otherwise; `debug` adds the web app's files |
+
+It listens on `0.0.0.0:8080`. `GET /api/health` answers `ok`, with no user,
+for a health check.
+
+**A new database** is made ready when the service starts: its own tables
+by the migrations, each applied once, and the records' tables, `mdm`,
+empty. Two starting at once take turns.
+
+**Stopping**: SIGTERM — `docker stop`, a deploy, a machine stopped —
+closes the server; what it is answering is finished, and it exits with 0.
+A second SIGTERM ends it at once.
+
+**Uploads** wait in `uploads/` inside the container until their batch reads
+them, a moment later; a file uploaded and never read is gone when the
+container is.
+
+## Building the image
+
+Lume's repository is a second build context: `lume.toml` names Lume's
+packages by path, `../lume/packages/…`, and the image compiles Lume from it.
+
+```sh
+docker build --build-context lume=../lume -t verity-lume .
+```
+
+The first build takes some minutes — Rust's crates and the compiler are
+built — and later ones only what changed.
+
+## On this machine: Docker Compose
+
+`compose.yaml` runs the service beside a PostgreSQL of its own, kept in a
+volume:
+
+```sh
+export MDM_SSN_SALT=$(openssl rand -hex 16)   # keep it: it is the data's
+docker compose up --build -d
+```
+
+Then a user to sign in with, and the made-up records to try it on:
+
+```sh
+docker compose exec -e VERITY_PASSWORD='…' app verity-lume user add admin admin
+docker compose exec app verity-lume load data/people.csv
+```
+
+and <http://localhost:8080>. `docker compose logs -f app` shows its log;
+`docker compose stop` stops it cleanly; `docker compose down -v` forgets
+the database too.
+
+## On Fly.io
+
+`fly.toml` describes the service: port 8080 behind Fly's HTTPS, the health
+check, SIGTERM and 30 seconds to finish, and a machine stopped when no one
+uses it. Name the app your own in it, then, once:
+
+```sh
+fly apps create <name>
+fly postgres create --name <name>-db
+fly postgres attach <name>-db -a <name>      # prints the database's URL
+fly secrets set -a <name> LUME_PG_URL='<that URL>' MDM_SSN_SALT=$(openssl rand -hex 16)
+```
+
+`flyctl` builds an image from one folder, and this one needs Lume's too,
+so it is built here and pushed:
+
+```sh
+docker build --platform linux/amd64 --build-context lume=../lume -t registry.fly.io/<name>:v1 .
+fly auth docker
+docker push registry.fly.io/<name>:v1
+fly deploy -a <name> --image registry.fly.io/<name>:v1
+```
+
+and the first user, from a console on the machine:
+
+```sh
+fly ssh console -a <name> -C "env VERITY_PASSWORD='…' verity-lume user add admin admin"
+```
+
+Each deploy after is the build, the push and `fly deploy`, with a new tag.
+
+## How it was tried
+
+Milestone 165 built the image and ran it with `compose.yaml` on a Mac (an
+arm64 image): a new database made ready, a user added, the records loaded,
+the pages used in a browser through it, a file loaded, and `docker compose
+stop` with a request being answered — finished, then stopped, exit 0. The
+Fly steps are as Fly documents them; they were not run, as they make an
+app on an account.

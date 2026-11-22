@@ -7,7 +7,9 @@
 #   lume run -- load data/people.csv     loads records afresh, then reports
 #   lume run -- batch <file.csv> <source>   a file read in a batch, into the
 #                                        records there are, as an upload is
-#   lume run -- serve [address]          the API and the web app; 127.0.0.1:8080
+#   lume run -- serve [address]          the API and the web app; 127.0.0.1:8080.
+#                                        A new database gets its tables; SIGTERM
+#                                        or Ctrl-C stops it, once it has answered
 #   lume run -- check                    loads, serves its own client, then stops
 #   lume run -- fixture                  makes data/people.csv again
 #   lume run -- scale <csv> <n> <out>    a file of n copies of a file of Verity's,
@@ -49,12 +51,25 @@ def report(loaded: store.Loaded):
     puts "  #{count.to_s.pad(5)}  #{v}"
   puts "#{n} records are #{loaded.masters} master records; #{loaded.reviews} pairs wait for a steward"
 
+# the most requests answered at once; the next waits for one of them
+MOST_AT_ONCE = 64
+
+# Answers each request in a task of its own, until the server closes — when
+# the program is told to stop, say — then finishes those it is answering.
+# A request that could not be answered is logged, and the rest go on.
 async def serve(server: http.Server, db: Db) -> () or Error:
   var answering: [Task[() or Error]] = []
   for req in server.incoming:
     answering.push(spawn: api.handle(db, APP, req))
-  for t in answering:
-    await t?
+    while answering.len >= MOST_AT_ONCE:
+      match await answering.next_done:
+        Some(Error(e)) -> log.error("a request was not answered", [("why", e.message)])
+        _ -> ()
+  log.info("finishing what is being answered", [("requests", answering.len)]) if not answering.empty?
+  while not answering.empty?:
+    match await answering.next_done:
+      Some(Error(e)) -> log.error("a request was not answered", [("why", e.message)])
+      _ -> ()
   ()
 
 # --- the check's client ------------------------------------------------------
@@ -295,12 +310,9 @@ def batch(db: Db, path: Str, source: Str) -> () or Error:
 def load(db: Db, path: Str) -> () or Error:
   t = Time.now_ms
   people = store.read_csv(path)?
-  rss = match Process.run("sh", ["-c", "ps -o rss= -p $PPID"]):
-    Ok((_, out, _)) -> out.trim
-    Error(_) -> "?"
-  log.info("file read and normalized", [("ms", (Time.now_ms - t).to_s), ("rss_kb", rss), ("records", people.len.to_s)])
+  log.info("file read and normalized", [("ms", Time.now_ms - t), ("rss_kb", store.rss_kb()), ("records", people.len)])
   report(store.load(db, people)?)
-  log.info("loaded", [("ms", (Time.now_ms - t).to_s)])
+  log.info("loaded", [("ms", Time.now_ms - t)])
   ()
 
 async def main -> () or Error:
@@ -325,10 +337,16 @@ async def main -> () or Error:
     ["batch", path, source] -> batch(db, path, source)
     ["serve"] | ["serve", _] ->
       address = args[1].or("127.0.0.1:8080")
-      server = http.listen(address)?.whole_bodies(WHOLE)
+      # SSNs hashed with the salt everyone can read are found again by
+      # hashing every SSN there is: beyond this machine, a salt of its own
+      local = address.starts_with?("127.") or address.starts_with?("localhost:") or address.starts_with?("[::1]:")
+      return Error("serving on #{address}, beyond this machine, wants a salt of its own for SSNs: set MDM_SSN_SALT") if not local and Env.get("MDM_SSN_SALT") == None
+      log.info("a new database: its tables made, empty", []) if store.ready(db)?
+      server = http.listen(address)?.whole_bodies(WHOLE).close_on_signal
       log.info("serving", [("address", "http://#{server.address}")])
       log.warning("no web app built yet: npm run build in frontend/", []) if not Dir.exists?(APP)
-      await serve(server, db)
+      await serve(server, db)?
+      log.info("stopped", [])
     ["check"] ->
       load(db, "data/people.csv")?
       # users of its own, for this check alone, removed after

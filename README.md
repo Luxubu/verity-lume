@@ -190,7 +190,19 @@ once, sent as `X-API-Key: vl_...`; or a session's token as
 **The database's own tables** — users, sessions, keys — are made by the SQL
 files in `migrations/`, each applied once, in order, when the service
 starts (`Db.migrate`). A change is a new file: `002_….sql`. The records'
-schema, `mdm`, is made afresh by a load.
+schema, `mdm`, is made afresh by a load; a new database gets it empty
+when the service first starts, so files can be loaded into it.
+
+**In a container**, on Docker or on Fly.io: `Dockerfile` builds the web
+app and compiles the service, and the image holds the two and nothing else.
+`docker compose up --build` runs it beside a PostgreSQL of its own.
+[docs/DEPLOY.md](docs/DEPLOY.md) says how, on each.
+
+**It stops cleanly**: SIGTERM — `docker stop`, a deploy — or Ctrl-C closes
+the server, and what it is answering is finished before it exits. Served
+beyond this machine, it wants `MDM_SSN_SALT`, a salt for SSNs of its own,
+and will not start without one; reached through HTTPS, its session cookie
+goes back only that way.
 
 **It logs** each request it answers — method, path, status, milliseconds —
 and each batch it reads, to standard error. `LUME_LOG=debug` adds the web

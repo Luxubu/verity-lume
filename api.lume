@@ -402,7 +402,7 @@ def master_lines(ms: Iterator[Master or Error]) -> Iterator[Str]:
 pub def handle(db: Db, app: Str, req: http.Incoming) -> () or Error:
   t = Time.now_ms
   (status, sent) = if req.method == "GET" and req.path == "/api/export/masters.csv": export(db, req) else: plain(db, app, req)
-  fields = [("method", req.method), ("path", req.path), ("status", status.to_s), ("ms", (Time.now_ms - t).to_s)]
+  fields: [(Str, json.ToJson)] = [("method", req.method), ("path", req.path), ("status", status), ("ms", Time.now_ms - t)]
   if req.path.starts_with?("/api/"):
     log.info("answered", fields)
   else:
@@ -411,7 +411,10 @@ pub def handle(db: Db, app: Str, req: http.Incoming) -> () or Error:
 
 def plain(db: Db, app: Str, req: http.Incoming) -> (Int, () or Error):
   r = answer(db, app, req)
-  (r.status, req.respond(r))
+  # reached through TLS, as behind Fly's proxy: the session's cookie goes
+  # back only that way
+  sent = if req.header("x-forwarded-proto") == Some("https"): r.secure_cookies else: r
+  (sent.status, req.respond(sent))
 
 def export(db: Db, req: http.Incoming) -> (Int, () or Error):
   match auth.who(db, req):

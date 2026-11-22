@@ -1,0 +1,46 @@
+# verity-lume and a PostgreSQL of its own, on this machine:
+#
+#   MDM_SSN_SALT=$(openssl rand -hex 16) docker compose up --build
+#
+# then http://localhost:8080. A user to sign in with, and the made-up
+# records to try it on:
+#
+#   docker compose exec -e VERITY_PASSWORD=... app verity-lume user add admin admin
+#   docker compose exec app verity-lume load data/people.csv
+#
+# docs/DEPLOY.md says more.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: verity
+      # this machine's alone; a deployment's comes from its secrets
+      POSTGRES_PASSWORD: verity
+      POSTGRES_DB: verity
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U verity -d verity"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build:
+      context: .
+      additional_contexts:
+        lume: ../lume
+    environment:
+      LUME_PG_URL: postgresql://verity:verity@db:5432/verity
+      MDM_SSN_SALT: ${MDM_SSN_SALT:?set MDM_SSN_SALT, as MDM_SSN_SALT=$(openssl rand -hex 16)}
+      LUME_LOG: ${LUME_LOG:-info}
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    # time to finish what it is answering after `docker compose stop`
+    stop_grace_period: 30s
+
+volumes:
+  db:
