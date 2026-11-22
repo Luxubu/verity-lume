@@ -14,6 +14,7 @@ import cluster.Scored
 import log
 import survive
 import survive.Policy
+import feed
 
 SCHEMA = """
   DROP SCHEMA IF EXISTS mdm CASCADE;
@@ -240,7 +241,9 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
     tx.copy("mdm.review (a, b, rule, score)", plan.reviews.map { |s| [s.a.sql, s.b.sql, s.pass.rule.sql, s.pass.score.sql] })?
     # each record a rule joined to its master, as an event that may be undone
     tx.copy("mdm.merge_event (kind, kept, records, rule, made_by)",
-      people.enumerate.filter { |i, p| plan.joined_by[p.id] != None }.map { |i, p| ["auto".sql, master_of_record.at(i).sql, [p.id].sql, plan.joined_by[p.id].sql, "the load".sql] })
+      people.enumerate.filter { |_, p| plan.joined_by[p.id] != None }.map { |i, p| ["auto".sql, master_of_record.at(i).sql, [p.id].sql, plan.joined_by[p.id].sql, "the load".sql] })?
+    # one change for all of it: a client reads the masters afresh
+    feed.note(tx, "records.loaded", [("records", people.len), ("masters", masters.len), ("reviews", plan.reviews.len)])
   kept?
   t = took("masters and records kept", t, [])
   db.batch(KEYS)?
@@ -338,16 +341,18 @@ pub def add(db: Db, p: Person, by: Str) -> Added or Error:
     # its few keys in one statement: a `copy` is for many rows
     tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [p.block_keys.sql, p.id.sql])?
     regild(tx, master)?
-    match merge:
+    added = match merge:
       Some(s) ->
         event(tx, "auto", master, None, [p.id], Some(s.2.rule), Some(s.2.score), None, by, None)?
-        Ok(Added(master: master, how: "merged by #{s.2.rule} with #{s.0.id}", kind: "merged"))
+        Added(master: master, how: "merged by #{s.2.rule} with #{s.0.id}", kind: "merged")
       None ->
         match scored.filter { |s| s.1 != master }.max_by { |s| s.2.score }:
           Some(s) ->
             tx.execute("INSERT INTO mdm.review (a, b, rule, score) VALUES ($1, $2, $3, $4)", [s.0.id.sql, p.id.sql, s.2.rule.sql, s.2.score.sql])?
-            Ok(Added(master: master, how: "a master of its own, for a steward to compare with #{s.0.id} by #{s.2.rule}", kind: "review"))
-          None -> Ok(Added(master: master, how: "a master of its own", kind: "new"))
+            Added(master: master, how: "a master of its own, for a steward to compare with #{s.0.id} by #{s.2.rule}", kind: "review")
+          None -> Added(master: master, how: "a master of its own", kind: "new")
+    feed.note(tx, "record.added", [("record", p.id), ("master", master), ("kind", added.kind), ("rule", merge.map { |s| s.2.rule }), ("by", by)])?
+    Ok(added)
 
 # A steward's decision on a review: `merge` joins the two masters, the
 # smaller keeping its number; `separate` keeps them apart. `by` is the
@@ -363,13 +368,15 @@ pub def decide(db: Db, review: Int, merge: Bool, by: Str) -> Str or Error:
     (ma, mb) = (r.int("ma")?, r.int("mb")?)
     tx.execute("UPDATE mdm.review SET state = $2, decided_at = now() WHERE id = $1", [review.sql, (if merge: "merged" else: "kept apart").sql])?
     if not merge or ma == mb:
+      feed.note(tx, "review.kept_apart", [("review", review), ("by", by)])? if not merge
       return Ok(if merge: "already one master" else: "kept apart")
     (keep, gone) = (ma.min(mb), ma.max(mb))
     moving = tx.query("SELECT id FROM mdm.person WHERE master_id = $1 ORDER BY id", [gone.sql])?.try_map { |x| x.str("id") }?
     tx.execute("UPDATE mdm.person SET master_id = $1, joined_by = coalesce(joined_by, $3) WHERE master_id = $2", [keep.sql, gone.sql, steward_join(r.str("rule")?).sql])?
     tx.execute("DELETE FROM mdm.master WHERE id = $1", [gone.sql])?
     regild(tx, keep)?
-    event(tx, "steward", keep, Some(gone), moving, Some(r.str("rule")?), Some(r.float("score")?), Some(review), by, None)?
+    n = event(tx, "steward", keep, Some(gone), moving, Some(r.str("rule")?), Some(r.float("score")?), Some(review), by, None)?
+    feed.note(tx, "masters.merged", [("kept", keep), ("gone", gone), ("records", moving), ("review", review), ("event", n), ("by", by)])?
     Ok("merged master #{gone} into #{keep}")
 
 # what a record a steward's merge brought over, the first of its master,
@@ -471,6 +478,7 @@ pub def undo(db: Db, id: Int, by: Str) -> Undone or Error:
           0
     n = event(tx, "unmerge", e.kept, Some(target), e.records, e.rule, e.score, e.review, by, Some(id))?
     tx.execute("UPDATE mdm.merge_event SET reversed_by = $2 WHERE id = $1", [id.sql, n.sql])?
+    feed.note(tx, "merge.undone", [("event", id), ("undone_by", n), ("from", e.kept), ("master", target), ("records", e.records), ("by", by)])?
     how = if e.kind == "steward": "master #{target} back as it was, its review open again" else: "#{e.records.first.or("the record")} in a master of its own, #{target}, for a steward to review"
     Undone(event: n, master: target, how: how)
 
@@ -515,7 +523,8 @@ pub def regild_all(db: Db, policy: Policy) -> Int or Error:
     tx.execute("""
       UPDATE mdm.master m SET first_name = g.first_name, last_name = g.last_name, dob = g.dob, address = g.address, city_state = g.city_state, zip = g.zip
       FROM golden g WHERE m.id = g.id
-      """, [])
+      """, [])?
+    feed.note(tx, "masters.regilded", [("changed", changed.len)])
   kept?
   changed.len
 

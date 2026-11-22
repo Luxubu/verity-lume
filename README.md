@@ -119,6 +119,27 @@ A steward may undo either, as Verity's unmerge does:
 Only what is still where the joining put it can be taken back; an undoing
 is kept too, and is not itself undone.
 
+## What changed, as it happens
+
+Each change to the masters is noted with the transaction that makes it, as
+Verity's outbox notes it — a record added and what became of it, two
+masters merged, a joining undone, a review kept apart, a batch finished,
+the records loaded afresh, a new survivorship policy — so the change and
+the note of it are kept together or not at all. Changes are numbered in
+the order they are kept, and kept a week.
+
+`GET /api/events?after=n` gives those after the change numbered `n`, the
+oldest first; `?latest=n` the last `n`. Another system reads after the last
+one it had, and misses none, whenever it asks. Asked for as an event stream
+(`Accept: text/event-stream`, what a browser's `EventSource` asks for), it
+sends each as it happens, for as long as the client listens; a browser
+that reconnects carries on from where it was. The dashboard shows the
+latest changes, and each new one as it comes.
+
+Each instance listens for changes once (PostgreSQL's `LISTEN`), whichever
+instance made them, and its streams read what is new when it hears; at
+most sixteen are open at once, and they end when the service stops.
+
 ## Which value a master keeps: survivorship
 
 Where a master's records disagree — `Conor` from one source, `Cono` from

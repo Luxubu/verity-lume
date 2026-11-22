@@ -24,8 +24,14 @@ by the migrations, each applied once, and the records' tables, `mdm`,
 empty. Two starting at once take turns.
 
 **Stopping**: SIGTERM — `docker stop`, a deploy, a machine stopped —
-closes the server; what it is answering is finished, and it exits with 0.
-A second SIGTERM ends it at once.
+closes the server; what it is answering is finished, an event stream ends,
+and it exits with 0. A second SIGTERM ends it at once.
+
+**More than one instance** share the database, and each hears of every
+change, whichever made it: it listens with a connection of its own, beside
+its pool of eight, so each takes nine of the database's connections. A
+proxy in front must pass an event stream through as it comes, not hold it
+until it ends; Fly's does.
 
 **Uploads** wait in `uploads/` inside the container until their batch reads
 them, a moment later; a file uploaded and never read is gone when the
@@ -103,3 +109,7 @@ the pages used in a browser through it, a file loaded, and `docker compose
 stop` with a request being answered — finished, then stopped, exit 0. The
 Fly steps are as Fly documents them; they were not run, as they make an
 app on an account.
+
+Milestone 166 sent the service SIGTERM, outside a container, with the
+dashboard's event stream open: the stream ended, and the service with it,
+in a second, with 0.

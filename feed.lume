@@ -1,0 +1,151 @@
+# feed.lume — what changed, as Verity's outbox keeps it: each change to the
+# masters is noted in the transaction that makes it, so a change and the
+# news of it are kept together or not at all, and told at once (`NOTIFY`) to
+# whoever listens, on this instance or another. A client reads the changes
+# after the last one it had — as JSON, or as an event stream that sends
+# each as it happens — so it misses none, whenever it comes.
+#
+#   feed.note(tx, "record.added", [("record", id), ("master", m)])?
+#   feed.since(db, after, 100)?     the changes after one, oldest first
+#   feed.stream(db, f, after)       an event stream of them, as they come
+
+import http
+import json
+import json.Json
+import postgres
+import postgres.Db
+import postgres.Row
+import log
+
+# the channel a change is told on
+CHANNEL = "mdm_feed"
+
+# the most changes read at once
+PAGE = 500
+
+# A change, as a client reads it.
+pub struct Change:
+  id: Int
+  # what happened: `record.added`, `masters.merged`, `merge.undone`, ...
+  kind: Str
+  # what it happened to
+  payload: Json
+  at_ms: Int
+
+# What the streams of one instance share: the newest change heard of, which
+# one listener keeps up to date, and how many streams are open.
+pub struct Feed:
+  server: http.Server
+  newest: shared var Int
+  streams: shared var Int
+
+# Notes a change in `tx`, told to the listeners when `tx` is kept. Changes
+# are numbered in the order they are kept — a transaction that notes one
+# waits for any other doing so to end — so a client that has had change N
+# has had every one before it.
+pub def note(tx: Db, kind: Str, fields: [(Str, json.ToJson)]) -> () or Error:
+  tx.execute("SELECT pg_advisory_xact_lock(1660166)", [])?
+  doc = json.obj(fields.map { |k, v| (k, v.to_json) }.to_list)
+  id = tx.query_one("INSERT INTO mdm_feed.event (kind, payload) VALUES ($1, $2) RETURNING id", [kind.sql, postgres.data(doc)])?.int("id")?
+  tx.notify(CHANNEL, id.to_s)
+
+def change_of(r: Row) -> Change or Error =
+  Ok(Change(id: r.int("id")?, kind: r.str("kind")?, payload: r.json("payload")?, at_ms: r.time_ms("made_at")?))
+
+# The changes after `after`, oldest first, at most `limit` of them.
+pub def since(db: Db, after: Int, limit: Int) -> [Change] or Error =
+  db.query("SELECT id, kind, payload, made_at FROM mdm_feed.event WHERE id > $1 ORDER BY id LIMIT $2", [after.sql, limit.max(1).min(PAGE).sql])?.try_map(change_of)
+
+# The last `n` changes, oldest first.
+pub def latest(db: Db, n: Int) -> [Change] or Error =
+  db.query("SELECT * FROM (SELECT id, kind, payload, made_at FROM mdm_feed.event ORDER BY id DESC LIMIT $1) e ORDER BY id", [n.max(1).min(PAGE).sql])?.try_map(change_of)
+
+# The number of the newest change; 0 for none.
+pub def newest(db: Db) -> Int or Error =
+  db.query_one("SELECT coalesce(max(id), 0) AS n FROM mdm_feed.event", [])?.int("n")
+
+# Forgets the changes older than `days`, as Verity forgets its outbox's
+# after seven; gives how many.
+pub def sweep(db: Db, days: Int) -> Int or Error =
+  db.execute("DELETE FROM mdm_feed.event WHERE made_at < now() - make_interval(days => $1)", [days.sql])
+
+# A change as an event of a stream: named by its kind, numbered by its id.
+def event_of(c: Change) -> http.Event =
+  http.event(json.show(c.to_json)).named(c.kind).with_id(c.id.to_s)
+
+# Keeps `f.newest` up to date, listening for changes until the server
+# closes: one connection for the instance, however many streams it sends.
+# A lost connection is listened again a second later.
+pub def relay(db: Db, url: Str, f: Feed) -> ():
+  var listening: postgres.Listener? = None
+  while f.server.open?:
+    match listening:
+      None ->
+        match postgres.listen(url, [CHANNEL]):
+          Ok(l) ->
+            listening = Some(l)
+            # what was noted before it listened
+            match newest(db):
+              Ok(n) -> f.newest = n.max(f.newest)
+              Error(e) -> log.error("cannot read the newest change", [("why", e.message)])
+          Error(e) ->
+            log.error("cannot listen for changes", [("why", e.message)])
+            Time.sleep(1000)
+      Some(l) ->
+        match l.wait(500):
+          Ok(Some(n)) -> f.newest = n.payload.to_int.or(0).max(f.newest)
+          Ok(None) -> ()
+          Error(e) ->
+            log.warning("stopped hearing of changes; listening again", [("why", e.message)])
+            listening = None
+  match listening:
+    Some(l) -> l.close
+    None -> ()
+
+# The changes after `after` as an event stream: those noted already, then
+# each as it is noted, until the client goes or the server closes — and
+# then what was noted before it closed; a ping after 15 seconds of nothing.
+pub def stream(db: Db, f: Feed, after: Int) -> Iterator[http.Event]:
+  var last = after
+  var quiet = 0
+  while f.server.open?:
+    if f.newest > last:
+      match since(db, last, PAGE):
+        Ok(cs) ->
+          for c in cs:
+            yield event_of(c)
+            last = c.id
+          # forgotten by a sweep, or never kept: nothing to wait for
+          last = f.newest if cs.empty?
+          quiet = 0
+        Error(e) ->
+          log.error("cannot read the changes", [("why", e.message)])
+          return
+    else:
+      Time.sleep(250)
+      quiet += 1
+      if quiet >= 60:
+        yield http.ping()
+        quiet = 0
+  # the server closed: what was noted before it, which the listener may not
+  # have heard of yet
+  match since(db, last, PAGE):
+    Ok(cs) ->
+      for c in cs:
+        yield event_of(c)
+    Error(_) -> ()
+
+# Sweeps an hour apart, until the server closes.
+pub async def sweeping(db: Db, server: http.Server) -> ():
+  var due = 0
+  while server.open?:
+    if Time.now_ms >= due:
+      match sweep(db, 7):
+        Ok(n) -> log.info("old changes forgotten", [("changes", n)]) if n > 0
+        Error(e) -> log.error("cannot forget old changes", [("why", e.message)])
+      due = Time.now_ms + 3600 * 1000
+    await Time.sleep(1000)
+
+# Notes a change in a transaction of its own.
+pub def tell(db: Db, kind: Str, fields: [(Str, json.ToJson)]) -> () or Error =
+  db.transaction { |tx| note(tx, kind, fields) }

@@ -28,6 +28,9 @@
 #   POST /api/quarantine/<id>/fix     {"record", "ssn"?}: the row checked again, and kept
 #   POST /api/quarantine/<id>/drop    the row given up
 #   GET  /api/export/masters.csv      every master, as CSV, sent as it is made
+#   GET  /api/events?after=&limit=    what changed after a change, oldest first; ?latest=n the
+#                                     last n. Asked for as `text/event-stream`, each as it
+#                                     happens, from `after` or the `Last-Event-ID` it reconnects with
 #   GET  /api/users, POST /api/users, DELETE /api/users/<id>      an admin's
 #   GET  /api/keys,  POST /api/keys,  DELETE /api/keys/<id>       an admin's
 #
@@ -55,6 +58,8 @@ import survive.Policy
 import dq
 import dq.DqRule
 import log
+import feed
+import feed.Feed
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -235,6 +240,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
     (_, ["users"] | ["users", _] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
     ("GET", ["survivorship"]) -> ok_json(survivorship(db))
     ("GET", ["dq-rules"]) -> ok_json(dq.rules(db).map { |rs| rs.to_json })
+    ("GET", ["events"]) -> ok_json(changes(db, req))
     ("PUT" | "DELETE", ["dq-rules", _]) if not u.role.may_admin? -> denied(u, "only an admin keeps the data-quality rules")
     ("PUT", ["dq-rules", code]) ->
       match req.json.and_then { |d| DqRule.from_json(d) }:
@@ -399,9 +405,14 @@ def master_lines(ms: Iterator[Master or Error]) -> Iterator[Str]:
 # A request answered, and logged: the export of masters sent as it is
 # made, every other answer as `answer` gives it. The web app's own files are
 # logged only at `debug`.
-pub def handle(db: Db, app: Str, req: http.Incoming) -> () or Error:
+# the most event streams open at once: each holds one of the requests
+# answered at once while it is
+MOST_STREAMS = 16
+
+pub def handle(db: Db, app: Str, f: Feed, req: http.Incoming) -> () or Error:
   t = Time.now_ms
-  (status, sent) = if req.method == "GET" and req.path == "/api/export/masters.csv": export(db, req) else: plain(db, app, req)
+  streamed = req.method == "GET" and req.path == "/api/events" and req.header("accept").or("").contains?("text/event-stream")
+  (status, sent) = if req.method == "GET" and req.path == "/api/export/masters.csv": export(db, req) elif streamed: events(db, f, req) else: plain(db, app, req)
   fields: [(Str, json.ToJson)] = [("method", req.method), ("path", req.path), ("status", status), ("ms", Time.now_ms - t)]
   if req.path.starts_with?("/api/"):
     log.info("answered", fields)
@@ -423,6 +434,29 @@ def export(db: Db, req: http.Incoming) -> (Int, () or Error):
       (200, req.respond_parts(head, master_lines(store.every_master(db))))
     Ok(None) -> (401, req.respond(problem(401, "sign in first")))
     Error(e) -> (500, req.respond(problem(500, e.message)))
+
+# What changed, each as it happens, for as long as the client listens.
+def events(db: Db, f: Feed, req: http.Incoming) -> (Int, () or Error):
+  match auth.who(db, req):
+    Ok(Some(_)) ->
+      if f.streams >= MOST_STREAMS:
+        return (503, req.respond(problem(503, "#{MOST_STREAMS} clients are listening already: ask for /api/events as JSON instead")))
+      # a browser that reconnects says where it was
+      after = req.header("last-event-id").and_then { |s| s.to_int.ok }.or(number(req, "after", 0, 1000000000000000))
+      f.streams += 1
+      sent = req.respond_events(feed.stream(db, f, after))
+      f.streams -= 1
+      (200, sent)
+    Ok(None) -> (401, req.respond(problem(401, "sign in first")))
+    Error(e) -> (500, req.respond(problem(500, e.message)))
+
+# What changed, as JSON: after a change, or the latest.
+def changes(db: Db, req: http.Incoming) -> Json or Error:
+  params = req.params.or([])
+  cs = match http.value(params, "latest").and_then { |s| s.to_int.ok }:
+    Some(n) -> feed.latest(db, n)?
+    None -> feed.since(db, number(req, "after", 0, 1000000000000000), number(req, "limit", 100, 500))?
+  Ok(json.obj([("events", cs.to_json), ("newest", feed.newest(db)?.to_json)]))
 
 pub def answer(db: Db, app: Str, req: http.Incoming) -> http.Reply:
   match req.path.split("/").reject(_.empty?).to_list:

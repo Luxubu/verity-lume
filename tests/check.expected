@@ -156,9 +156,29 @@ PUT /api/survivorship, the plain one again
   -> 200 {"policy":{"ranks":{},"name":"most_common","dob":"most_common","address":"most_common","overrides":[]},"changed":4}
 GET /api/nothing
   -> 404 {"error":"no such API: GET /api/nothing"}
+GET /api/events?latest=3
+  -> ["merge.undone", "masters.regilded", "masters.regilded"]
+GET /api/events, as a stream, signed in as no one
+  -> 401 {"error":"sign in first"}
 GET /
   -> 200 text/html; charset=utf-8
 GET /masters/1
   -> 200 text/html; charset=utf-8
 GET /reviews
   -> 200 text/html; charset=utf-8
+GET /api/events, as a stream, while the client works
+  -> 200 text/event-stream
+  record.added {"by":"check-admin","kind":"merged","rule":"SOW_01_FIRST_LAST_DOB_SSN","master":372,"record":"PORTAL-new-0001"}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":965,"record":"CIL-0001"}
+  record.added {"by":"check-admin","kind":"merged","rule":"SOW_04_FUZZY_FIRST_DOB_MBI","master":965,"record":"CIL-0002"}
+  masters.merged {"by":"check-admin","gone":650,"kept":3,"event":1039,"review":1,"records":["CRM-92446fccb9d3fd5c"]}
+  record.added {"by":"batch 1","kind":"merged","rule":"SOW_01_FIRST_LAST_DOB_SSN","master":372,"record":"HOSP-h-1"}
+  record.added {"by":"batch 1","kind":"new","rule":null,"master":966,"record":"HOSP-h-2"}
+  record.added {"by":"batch 1","kind":"review","rule":null,"master":967,"record":"HOSP-h-7"}
+  batch.finished {"rows":7,"batch":1,"noted":1,"state":"done","merged":1,"source":"HOSP","for_review":1,"new_masters":1,"quarantined":4}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":968,"record":"HOSP-h-3"}
+  merge.undone {"by":"check-admin","from":3,"event":1039,"master":650,"records":["CRM-92446fccb9d3fd5c"],"undone_by":1041}
+  merge.undone {"by":"check-admin","from":372,"event":27,"master":969,"records":["CRM-a443724eda438763"],"undone_by":1042}
+  masters.regilded {"changed":4}
+  masters.regilded {"changed":4}
+  each after the one before: true

@@ -275,9 +275,20 @@ async function send_file<T>(path: string, file: File): Promise<T> {
 const post = <T>(path: string, body: unknown) => call<T>(path, { method: 'POST', body: JSON.stringify(body) })
 const del = (path: string) => call<null>(path, { method: 'DELETE' })
 
+// A change to the masters, as the API's feed has it: /api/events
+export const CHANGE_KINDS = ['record.added', 'masters.merged', 'merge.undone', 'review.kept_apart', 'batch.finished', 'records.loaded', 'masters.regilded'] as const
+
+export interface Change {
+  id: number
+  kind: (typeof CHANGE_KINDS)[number]
+  payload: Record<string, unknown>
+  at_ms: number
+}
+
 export const api = {
   health: () => fetch('/api/health').then((r) => r.ok),
   summary: () => call<Summary>('/summary'),
+  latestChanges: (n: number) => call<{ events: Change[]; newest: number }>(`/events?latest=${n}`),
   masters: (q: string, limit: number, offset: number) =>
     call<{ total: number; masters: Master[] }>(`/masters?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
   master: (id: number) => call<MasterDetail>(`/masters/${id}`),

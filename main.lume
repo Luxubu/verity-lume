@@ -36,6 +36,8 @@ import crypto
 import log
 import scale
 import ingest
+import feed
+import feed.Feed
 
 APP = "frontend/dist"
 
@@ -57,10 +59,18 @@ MOST_AT_ONCE = 64
 # Answers each request in a task of its own, until the server closes — when
 # the program is told to stop, say — then finishes those it is answering.
 # A request that could not be answered is logged, and the rest go on.
-async def serve(server: http.Server, db: Db) -> () or Error:
+# Beside it, one listener hears of each change (feed.lume), for the event
+# streams, and the old changes are swept away an hour apart; both stop with
+# the server, and an event stream ends with it.
+async def serve(server: http.Server, db: Db, url: Str) -> () or Error:
+  shared var newest = feed.newest(db)?
+  shared var streams = 0
+  f = Feed(server: server, newest: newest, streams: streams)
+  relaying = spawn: feed.relay(db, url, f)
+  sweeping = spawn: await feed.sweeping(db, server)
   var answering: [Task[() or Error]] = []
   for req in server.incoming:
-    answering.push(spawn: api.handle(db, APP, req))
+    answering.push(spawn: api.handle(db, APP, f, req))
     while answering.len >= MOST_AT_ONCE:
       match await answering.next_done:
         Some(Error(e)) -> log.error("a request was not answered", [("why", e.message)])
@@ -70,6 +80,8 @@ async def serve(server: http.Server, db: Db) -> () or Error:
     match await answering.next_done:
       Some(Error(e)) -> log.error("a request was not answered", [("why", e.message)])
       _ -> ()
+  await relaying
+  await sweeping
   ()
 
 # --- the check's client ------------------------------------------------------
@@ -123,6 +135,25 @@ def me_line(what: Str, r: http.Response or Error) -> Str:
 # The session a login's answer set, from its `Set-Cookie`.
 def session_of(r: http.Response or Error) -> Str =
   r.ok.and_then { |resp| resp.header("set-cookie") }.and_then { |c| c.split(";").first }.and_then { |kv| kv.split("=").to_list[1] }.or("")
+
+# What the event stream sent while the client worked: each change as it
+# happened, from the last one before the client began, until the server
+# closed. Its numbers differ from run to run — the changes outlive a
+# load — so it says only that each came after the one before.
+async def watch(base: Str, password: Str, after: Int) -> [Str] or Error:
+  session = session_of(http.post_json("#{base}/api/login", json.obj([("username", "check-admin".to_json), ("password", password.to_json)])))
+  opened = as_(session, "GET", "#{base}/api/events?after=#{after}").header("Accept", "text/event-stream").open?
+  var seen = ["GET /api/events, as a stream, while the client works\n  -> #{opened.status} #{opened.header("content-type").or("")}"]
+  var last = after
+  var ordered = true
+  for e in opened.events:
+    id = e.id.and_then { |i| i.to_int.ok }.or(0)
+    ordered = ordered and id > last
+    last = id
+    payload = json.parse(e.data).ok.and_then { |j| j.get("payload") }.map { |j| json.show(j) }.or("?")
+    seen.push("  #{e.name} #{payload}")
+  seen.push("  each after the one before: #{ordered}")
+  Ok(seen)
 
 def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [Str] or Error:
   var seen: [Str] = []
@@ -269,6 +300,9 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   seen.push(line("DELETE /api/dq-rules/check_member_format, again", as_(session, "DELETE", "#{api_}/dq-rules/check_member_format").send))
   seen.push(line("PUT /api/survivorship, the plain one again", as_(session, "PUT", "#{api_}/survivorship").with_body("""{"ranks": {}, "name": "most_common", "dob": "most_common", "address": "most_common", "overrides": []}""", "application/json").send))
   seen.push(line("GET /api/nothing", as_(session, "GET", "#{api_}/nothing").send))
+  latest = as_(session, "GET", "#{api_}/events?latest=3").send.ok.and_then { |r| r.json.ok }
+  seen.push("GET /api/events?latest=3\n  -> #{latest.and_then { |j| j.get("events") }.map { |j| j.items.map { |e| e.get("kind").and_then { |k| k.str }.or("?") }.to_list }.or([])}")
+  seen.push(line("GET /api/events, as a stream, signed in as no one", http.request("GET", "#{api_}/events").header("Accept", "text/event-stream").send))
   for path in ["/", "/masters/1", "/reviews"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")
@@ -345,7 +379,7 @@ async def main -> () or Error:
       server = http.listen(address)?.whole_bodies(WHOLE).close_on_signal
       log.info("serving", [("address", "http://#{server.address}")])
       log.warning("no web app built yet: npm run build in frontend/", []) if not Dir.exists?(APP)
-      await serve(server, db)?
+      await serve(server, db, url)?
       log.info("stopped", [])
     ["check"] ->
       load(db, "data/people.csv")?
@@ -356,11 +390,15 @@ async def main -> () or Error:
       auth.add_user(db, "check-admin", admin_pw, "admin")?
       auth.add_user(db, "check-viewer", viewer_pw, "viewer")?
       server = http.listen("127.0.0.1:0")?.whole_bodies(WHOLE)
+      start = feed.newest(db)?
+      watching = spawn: await watch("http://#{server.address}", admin_pw, start)
       asking = spawn: client("http://#{server.address}", server, admin_pw, viewer_pw)
-      await serve(server, db)?
+      await serve(server, db, url)?
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("check-")
       for l in (await asking)?:
+        puts l
+      for l in (await watching)?:
         puts l
       ()
     _ ->

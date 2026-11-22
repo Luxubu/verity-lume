@@ -4,6 +4,7 @@ import { ArrowRight, Database, GitMerge, History, Sparkles } from 'lucide-react'
 import { api, type Count } from '../api/client'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Failed, Loading, Page, RuleChip, SourceChip, Stat } from '../components/bits'
+import RecentChanges from '../components/RecentChanges'
 
 function Bars({ items, render }: { items: Count[]; render: (name: string) => React.ReactNode }) {
   const top = Math.max(1, ...items.map((i) => i.count))
@@ -66,6 +67,8 @@ export default function Dashboard() {
           <CardContent><Bars items={sizes} render={(n) => <span className="text-ink-secondary">{n}</span>} /></CardContent>
         </Card>
       </div>
+
+      <RecentChanges />
     </Page>
   )
 }
