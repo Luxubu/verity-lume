@@ -19,8 +19,8 @@ waits for a steward, who decides it in the browser.
 
 ## Running it
 
-It needs Lume (the checkout beside this one: `../lume`, which `lume.toml`
-names), Node.js, and PostgreSQL. In Docker:
+It needs Lume 1.8 or later (the checkout beside this one: `../lume`, which
+`lume.toml` names), Node.js, and PostgreSQL. In Docker:
 
 ```sh
 docker run -d --name lume-postgres -e POSTGRES_USER=lume -e POSTGRES_PASSWORD=lume -e POSTGRES_DB=lume -p 127.0.0.1:5440:5432 postgres:16-alpine
