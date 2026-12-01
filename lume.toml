@@ -3,7 +3,7 @@ name = "verity_lume"
 version = "0.1.0"
 
 # Lume's packages from the Lume checkout beside this one, so a fix there is
-# here at once; or a release, `{ git = "https://github.com/Luxubu/lume", tag = "v1.8.0" }`.
+# here at once; or a release, `{ git = "https://github.com/Luxubu/lume", tag = "v1.9.0" }`.
 [dependencies]
 postgres = { path = "../lume/packages/postgres" }
 json = { path = "../lume/packages/json" }
