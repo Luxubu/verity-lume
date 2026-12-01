@@ -141,6 +141,56 @@ pub def who(db: Db, req: http.Incoming) -> User? or Error:
     Some(r) -> Ok(Some(user_of(r)?))
     None -> Ok(None)
 
+# ---- tickets: a minute's leave to open the live feed ----------------------
+#
+# A browser's `EventSource` sends no header of its own, so a program signed
+# in with an API key, or a page served from elsewhere, cannot open
+# `/api/events` as a stream with what it signs in with. It asks for a ticket
+# instead, `POST /api/events/ticket`: the user's number signed with the
+# service's secret, good for a minute, given back as `?ticket=`. Signed, not
+# stored: nothing is kept for it, and nothing is left to clear.
+
+pub TICKET_SECONDS = 60
+
+# The service's secret: made by the first instance to want it, kept in
+# `mdm_auth.signing_key`, and so the same for every instance.
+pub def secret(db: Db) -> Str or Error:
+  match db.query_opt("SELECT secret FROM mdm_auth.signing_key WHERE id = 1", [])?:
+    Some(r) -> r.str("secret")
+    None ->
+      _ = db.execute("INSERT INTO mdm_auth.signing_key (id, secret) VALUES (1, $1) ON CONFLICT (id) DO NOTHING", [crypto.token(32).sql])?
+      db.query_one("SELECT secret FROM mdm_auth.signing_key WHERE id = 1", [])?.str("secret")
+
+# A ticket naming user `id`, good until `until` (seconds since 1970).
+pub def ticket_for(secret: Str, id: Int, until: Int) -> Str = crypto.sign_until(secret, "events:#{id}", until)
+
+# The user a ticket names, if it is the secret's and still good; why not,
+# if not.
+pub def ticket_user(secret: Str, ticket: Str) -> Int or Error:
+  match crypto.unsign(secret, ticket)?.split(":").to_list:
+    ["events", n] -> n.to_int
+    _ -> Error("not a ticket for the live feed")
+
+# A ticket for `u`, and when it stops being good.
+pub def ticket(db: Db, u: User) -> (Str, Int) or Error:
+  until = Time.now + TICKET_SECONDS
+  Ok((ticket_for(secret(db)?, u.id, until), until))
+
+# User `id` as the database has them now: a ticket's, removed since, has
+# no leave left.
+pub def user(db: Db, id: Int) -> User? or Error:
+  match db.query_opt("SELECT id, username, role FROM mdm_auth.app_user WHERE id = $1", [id.sql])?:
+    Some(r) -> Ok(Some(user_of(r)?))
+    None -> Ok(None)
+
+test "a ticket names its user until its time, and not after":
+  t = ticket_for("a secret", 7, Time.now + 60)
+  assert ticket_user("a secret", t)! == 7
+  assert ticket_user("another secret", t).error.map { |e| e.message } == Some("the signature does not match: the value was changed, or signed with another secret")
+  assert ticket_user("a secret", ticket_for("a secret", 7, 1727600000)).error.map { |e| e.message } == Some("the signed value was good until 2024-09-29 08:53:20 UTC, and is no longer")
+  assert ticket_user("a secret", crypto.sign_until("a secret", "user:7", Time.now + 60)).error.map { |e| e.message } == Some("not a ticket for the live feed")
+  assert ticket_user("a secret", "events:7").error != None
+
 test "roles":
   assert role("steward")! == Role.Steward
   assert role("root").error.map { |e| e.message } == Some("a role is admin, steward or viewer, not `root`")

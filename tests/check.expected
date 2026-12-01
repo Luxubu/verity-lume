@@ -159,7 +159,15 @@ GET /api/nothing
 GET /api/events?latest=3
   -> ["merge.undone", "masters.regilded", "masters.regilded"]
 GET /api/events, as a stream, signed in as no one
-  -> 401 {"error":"sign in first"}
+  -> 401 {"error":"sign in first, or give a ticket from POST /api/events/ticket as ?ticket="}
+POST /api/events/ticket, by the key
+  -> 201, signed until a minute from now: true
+GET /api/events?ticket=..., as a stream
+  -> 200 text/event-stream
+GET /api/events?ticket=<changed>, as a stream
+  -> 401 {"error":"the ticket is not good: the signature does not match: the value was changed, or signed with another secret"}
+GET /api/events?ticket=nonsense, as a stream
+  -> 401 {"error":"the ticket is not good: not a signed value"}
 GET /
   -> 200 text/html; charset=utf-8
 GET /masters/1

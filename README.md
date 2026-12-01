@@ -137,6 +137,15 @@ sends each as it happens, for as long as the client listens; a browser
 that reconnects carries on from where it was. The dashboard shows the
 latest changes, and each new one as it comes.
 
+An `EventSource` sends no header of its own, so a program signed in with
+an API key, or a page served from elsewhere, asks first for a **ticket**:
+`POST /api/events/ticket` gives one, good for a minute, to open the stream
+with as `GET /api/events?ticket=...`. It is the user's number signed with
+the service's own secret (`crypto.sign_until`), made by the first instance
+to want it and kept in `mdm_auth.signing_key`, so any instance reads any
+other's tickets; nothing is kept for a ticket itself. One that was changed,
+or whose minute has passed, is refused, saying which.
+
 Each instance listens for changes once (PostgreSQL's `LISTEN`), whichever
 instance made them, and its streams read what is new when it hears; at
 most sixteen are open at once, and they end when the service stops.
@@ -209,9 +218,9 @@ once, sent as `X-API-Key: vl_...`; or a session's token as
 
 ## Running it in earnest
 
-**The database's own tables** — users, sessions, keys — are made by the SQL
-files in `migrations/`, each applied once, in order, when the service
-starts (`Db.migrate`). A change is a new file: `002_….sql`. The records'
+**The database's own tables** — users, sessions, keys, the secret tickets
+are signed with — are made by the SQL files in `migrations/`, each applied
+once, in order, when the service starts (`Db.migrate`). A change is a new file: `002_….sql`. The records'
 schema, `mdm`, is made afresh by a load; a new database gets it empty
 when the service first starts, so files can be loaded into it.
 

@@ -30,12 +30,16 @@
 #   GET  /api/export/masters.csv      every master, as CSV, sent as it is made
 #   GET  /api/events?after=&limit=    what changed after a change, oldest first; ?latest=n the
 #                                     last n. Asked for as `text/event-stream`, each as it
-#                                     happens, from `after` or the `Last-Event-ID` it reconnects with
+#                                     happens, from `after` or the `Last-Event-ID` it reconnects with;
+#                                     as a stream, `?ticket=` in place of signing in
+#   POST /api/events/ticket           {"ticket", "until"}: a minute's leave to open the stream,
+#                                     for an `EventSource`, which sends no header of its own
 #   GET  /api/users, POST /api/users, DELETE /api/users/<id>      an admin's
 #   GET  /api/keys,  POST /api/keys,  DELETE /api/keys/<id>       an admin's
 #
 # Every route but health and login wants a user: a session's cookie or
-# `Authorization: Bearer`, or an `X-API-Key`. A viewer reads; deciding a
+# `Authorization: Bearer`, or an `X-API-Key`; the stream of events, a
+# ticket instead. A viewer reads; deciding a
 # review, adding a record and loading a file want a steward; users and
 # keys, an admin.
 
@@ -241,6 +245,10 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
     ("GET", ["survivorship"]) -> ok_json(survivorship(db))
     ("GET", ["dq-rules"]) -> ok_json(dq.rules(db).map { |rs| rs.to_json })
     ("GET", ["events"]) -> ok_json(changes(db, req))
+    ("POST", ["events", "ticket"]) ->
+      match auth.ticket(db, u):
+        Ok((t, until)) -> http.reply_json(201, json.obj([("ticket", t.to_json), ("until", until.to_json)]))
+        Error(e) -> problem(500, e.message)
     ("PUT" | "DELETE", ["dq-rules", _]) if not u.role.may_admin? -> denied(u, "only an admin keeps the data-quality rules")
     ("PUT", ["dq-rules", code]) ->
       match req.json.and_then { |d| DqRule.from_json(d) }:
@@ -435,10 +443,26 @@ def export(db: Db, req: http.Incoming) -> (Int, () or Error):
     Ok(None) -> (401, req.respond(problem(401, "sign in first")))
     Error(e) -> (500, req.respond(problem(500, e.message)))
 
+# Why a request may not open the stream of events, or `None` if it may:
+# signed in, or with a `?ticket=` that is good.
+def refusal(db: Db, req: http.Incoming) -> Str? or Error:
+  match auth.who(db, req)?:
+    Some(_) -> return Ok(None)
+    None -> ()
+  t = match http.value(req.params.or([]), "ticket"):
+    Some(t) -> t
+    None -> return Ok(Some("sign in first, or give a ticket from POST /api/events/ticket as ?ticket="))
+  id = match auth.ticket_user(auth.secret(db)?, t):
+    Ok(n) -> n
+    Error(e) -> return Ok(Some("the ticket is not good: #{e.message}"))
+  match auth.user(db, id)?:
+    Some(_) -> Ok(None)
+    None -> Ok(Some("the user the ticket names is no longer"))
+
 # What changed, each as it happens, for as long as the client listens.
 def events(db: Db, f: Feed, req: http.Incoming) -> (Int, () or Error):
-  match auth.who(db, req):
-    Ok(Some(_)) ->
+  match refusal(db, req):
+    Ok(None) ->
       if f.streams >= MOST_STREAMS:
         return (503, req.respond(problem(503, "#{MOST_STREAMS} clients are listening already: ask for /api/events as JSON instead")))
       # a browser that reconnects says where it was
@@ -447,7 +471,7 @@ def events(db: Db, f: Feed, req: http.Incoming) -> (Int, () or Error):
       sent = req.respond_events(feed.stream(db, f, after))
       f.streams -= 1
       (200, sent)
-    Ok(None) -> (401, req.respond(problem(401, "sign in first")))
+    Ok(Some(why)) -> (401, req.respond(problem(401, why)))
     Error(e) -> (500, req.respond(problem(500, e.message)))
 
 # What changed, as JSON: after a change, or the latest.

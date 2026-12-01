@@ -303,6 +303,17 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   latest = as_(session, "GET", "#{api_}/events?latest=3").send.ok.and_then { |r| r.json.ok }
   seen.push("GET /api/events?latest=3\n  -> #{latest.and_then { |j| j.get("events") }.map { |j| j.items.map { |e| e.get("kind").and_then { |k| k.str }.or("?") }.to_list }.or([])}")
   seen.push(line("GET /api/events, as a stream, signed in as no one", http.request("GET", "#{api_}/events").header("Accept", "text/event-stream").send))
+  # a ticket, for a client that cannot send a header: asked for with the
+  # key, then given in place of it
+  got = http.request("POST", "#{api_}/events/ticket").header("X-API-Key", key).send
+  ticket = got.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("ticket") }.and_then { |t| t.str }.or("")
+  until = first_of(got, "until")
+  seen.push("POST /api/events/ticket, by the key\n  -> #{got.map { |r| r.status }.or(0)}, signed until a minute from now: #{ticket.split(".").to_list.len == 3 and until > Time.now and until <= Time.now + 60}")
+  stream = http.request("GET", "#{api_}/events?ticket=#{ticket}").header("Accept", "text/event-stream").open
+  seen.push("GET /api/events?ticket=..., as a stream\n  -> #{stream.map { |o| "#{o.status} #{o.header("content-type").or("")}" }.or("no answer")}")
+  forged = ticket.slice(0, ticket.len - 2) + (if ticket.ends_with?("AA"): "BB" else: "AA")
+  seen.push(line("GET /api/events?ticket=<changed>, as a stream", http.request("GET", "#{api_}/events?ticket=#{forged}").header("Accept", "text/event-stream").send))
+  seen.push(line("GET /api/events?ticket=nonsense, as a stream", http.request("GET", "#{api_}/events?ticket=nonsense").header("Accept", "text/event-stream").send))
   for path in ["/", "/masters/1", "/reviews"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")
