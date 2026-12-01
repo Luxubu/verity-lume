@@ -1,0 +1,3 @@
+# GitHub knows no Lume: its files are shown as Ruby, the nearest in look
+# (`#` comments, "#{...}" in text, `{ |x| ... }` blocks, `?` on names)
+*.lume linguist-language=Ruby
