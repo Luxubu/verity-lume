@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Circle, FileUp, GitMerge, History, KeyRound, Layers, Scale, ShieldAlert, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
+import { ChevronRight, Circle, FileUp, GitMerge, History, KeyRound, Layers, Lock, Scale, ShieldAlert, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
 import { useSession } from '../auth'
 import { RoleChip } from '../pages/Admin'
 import { api } from '../api/client'
@@ -19,6 +19,7 @@ const LABELS: Record<string, string> = {
   'data-quality': 'Data quality',
   users: 'Users',
   keys: 'API keys',
+  'change-password': 'Change password',
 }
 
 function NavItem({ to, icon, label, end, badge }: { to: string; icon: React.ReactNode; label: string; end?: boolean; badge?: number }) {
@@ -136,6 +137,12 @@ export default function Layout() {
             <span className="text-slate-300 text-xs font-medium truncate flex-1">{session.user.username}</span>
             <RoleChip role={session.user.role} />
           </div>
+          <NavLink
+            to="/change-password"
+            className={({ isActive }) => `w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg transition-colors text-xs ${isActive ? 'text-white bg-white/10' : 'text-slate-500 hover:text-slate-300 hover:bg-white/5'}`}
+          >
+            <Lock className="w-3.5 h-3.5" /> Change password
+          </NavLink>
           <button
             onClick={session.signOut}
             className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-slate-500 hover:text-slate-300 hover:bg-white/5 transition-colors text-xs"

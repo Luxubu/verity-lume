@@ -67,7 +67,8 @@ function SignIn({ onDone }: { onDone: () => void }) {
           </Button>
         </form>
         <p className="mt-6 text-center text-xs text-slate-500">
-          No account? An admin makes one: <span className="font-mono">lume run -- user add &lt;name&gt; &lt;role&gt;</span>
+          No account, or a password forgotten? An admin adds you, or gives you a new one, on Users;
+          or from the command line: <span className="font-mono">lume run -- user password &lt;name&gt;</span>
         </p>
       </div>
     </div>

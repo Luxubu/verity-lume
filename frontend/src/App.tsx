@@ -12,6 +12,7 @@ import Load from './pages/Load'
 import { BatchPage, BatchesPage } from './pages/Batches'
 import Survivorship from './pages/Survivorship'
 import DataQuality from './pages/DataQuality'
+import ChangePassword from './pages/ChangePassword'
 import { Page } from './components/bits'
 
 export default function App() {
@@ -33,6 +34,7 @@ export default function App() {
         <Route path="data-quality" element={<DataQuality />} />
         <Route path="users" element={<UsersPage />} />
         <Route path="keys" element={<KeysPage />} />
+        <Route path="change-password" element={<ChangePassword />} />
         <Route path="*" element={<Page title="Not found" subtitle="There is no page at this address." children={null} />} />
       </Route>
     </Routes>

@@ -20,6 +20,8 @@
 #   POST /api/login                   {"username", "password"}: a session, in a cookie
 #   POST /api/logout                  ends it
 #   GET  /api/me                      who is asking
+#   POST /api/me/password             {"current_password", "new_password"}: one's own, changed;
+#                                     one's other sessions ended
 #   POST /api/uploads                 a CSV file, as a form's `file`: saved, with its columns,
 #                                     its first rows, and the mapping its header suggests
 #   POST /api/batches                 {"upload", "source", "mapping"}: the file read in a batch
@@ -34,7 +36,9 @@
 #                                     as a stream, `?ticket=` in place of signing in
 #   POST /api/events/ticket           {"ticket", "until"}: a minute's leave to open the stream,
 #                                     for an `EventSource`, which sends no header of its own
-#   GET  /api/users, POST /api/users, DELETE /api/users/<id>      an admin's
+#   GET  /api/users, POST /api/users, DELETE /api/users/<id>      an admin's;
+#   PUT  /api/users/<id> {"role"}, POST /api/users/<id>/password {"password"}   also,
+#                                     the password one that ends the user's sessions
 #   GET  /api/keys,  POST /api/keys,  DELETE /api/keys/<id>       an admin's
 #
 # Every route but health and login wants a user: a session's cookie or
@@ -81,6 +85,16 @@ struct NewUser:
 
 struct NewKey:
   name: Str
+
+struct RoleChange:
+  role: auth.Role
+
+struct NewPassword:
+  password: Str
+
+struct PasswordChange:
+  current_password: Str
+  new_password: Str
 
 enum Decision:
   Merge
@@ -215,12 +229,29 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
   if not u.role.may_admin?:
     return denied(u, "only an admin keeps the users and keys")
   match (req.method, parts):
-    ("GET", ["users"]) -> ok_json(auth.users(db).map { |us| us.to_json })
+    ("GET", ["users"]) -> ok_json(auth.members(db).map { |us| us.to_json })
     ("POST", ["users"]) ->
       made = req.json.and_then { |d| NewUser.from_json(d) }.and_then { |n| auth.add_user(db, n.username, n.password, n.role.name) }
       match made:
         Ok(nu) -> http.reply_json(201, nu.to_json)
         Error(e) -> problem(if e.message.contains?("already"): 409 else: 400, e.message)
+    ("PUT", ["users", id]) ->
+      match (id.to_int, req.json.and_then { |d| RoleChange.from_json(d) }):
+        (Error(_), _) -> problem(404, "no user #{id}")
+        (_, Error(e)) -> problem(400, e.message)
+        (Ok(n), _) if n == u.id -> problem(400, "an admin cannot change their own role")
+        (Ok(n), Ok(c)) ->
+          match auth.set_role(db, n, c.role.name):
+            Ok(changed) -> http.reply_json(200, changed.to_json)
+            Error(e) -> problem(if e.message.starts_with?("no user"): 404 else: 400, e.message)
+    ("POST", ["users", id, "password"]) ->
+      match (id.to_int, req.json.and_then { |d| NewPassword.from_json(d) }):
+        (Error(_), _) -> problem(404, "no user #{id}")
+        (_, Error(e)) -> problem(400, e.message)
+        (Ok(n), Ok(p)) ->
+          match auth.reset_password(db, n, p.password):
+            Ok(_) -> http.reply(204, "")
+            Error(e) -> problem(if e.message.starts_with?("no user"): 404 else: 400, e.message)
     ("DELETE", ["users", id]) ->
       match id.to_int:
         Ok(n) if n == u.id -> problem(400, "an admin cannot remove themselves")
@@ -241,7 +272,14 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
 def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
   match (req.method, parts):
     ("GET", ["me"]) -> http.reply_json(200, u.to_json)
-    (_, ["users"] | ["users", _] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
+    (_, ["users"] | ["users", _] | ["users", _, "password"] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
+    ("POST", ["me", "password"]) ->
+      match req.json.and_then { |d| PasswordChange.from_json(d) }:
+        Error(e) -> problem(400, e.message)
+        Ok(c) ->
+          match auth.change_password(db, u, c.current_password, c.new_password, req.cookie(auth.SESSION_COOKIE)):
+            Ok(_) -> http.reply(204, "")
+            Error(e) -> problem(400, e.message)
     ("GET", ["survivorship"]) -> ok_json(survivorship(db))
     ("GET", ["dq-rules"]) -> ok_json(dq.rules(db).map { |rs| rs.to_json })
     ("GET", ["events"]) -> ok_json(changes(db, req))

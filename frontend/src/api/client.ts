@@ -164,6 +164,12 @@ export interface User {
   role: 'admin' | 'steward' | 'viewer'
 }
 
+// A user as an admin's list shows them: added when, and last signed in when.
+export interface Member extends User {
+  created_ms: number
+  last_login_ms: number | null
+}
+
 export interface ApiKey {
   id: number
   name: string
@@ -274,6 +280,7 @@ async function send_file<T>(path: string, file: File): Promise<T> {
 
 const post = <T>(path: string, body: unknown) => call<T>(path, { method: 'POST', body: JSON.stringify(body) })
 const del = (path: string) => call<null>(path, { method: 'DELETE' })
+const put = <T>(path: string, body: unknown) => call<T>(path, { method: 'PUT', body: JSON.stringify(body) })
 
 // A change to the masters, as the API's feed has it: /api/events
 export const CHANGE_KINDS = ['record.added', 'masters.merged', 'merge.undone', 'review.kept_apart', 'batch.finished', 'records.loaded', 'masters.regilded'] as const
@@ -308,9 +315,12 @@ export const api = {
   me: () => call<User>('/me'),
   login: (username: string, password: string) => post<User>('/login', { username, password }),
   logout: () => call<null>('/logout', { method: 'POST' }),
-  users: () => call<User[]>('/users'),
+  users: () => call<Member[]>('/users'),
   addUser: (u: { username: string; password: string; role: string }) => post<User>('/users', u),
+  setRole: (id: number, role: string) => put<User>(`/users/${id}`, { role }),
+  resetPassword: (id: number, password: string) => post<null>(`/users/${id}/password`, { password }),
   removeUser: (id: number) => del(`/users/${id}`),
+  changePassword: (current_password: string, new_password: string) => post<null>('/me/password', { current_password, new_password }),
   keys: () => call<ApiKey[]>('/keys'),
   addKey: (name: string) => post<{ id: number; key: string }>('/keys', { name }),
   removeKey: (id: number) => del(`/keys/${id}`),

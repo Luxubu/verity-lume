@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, KeyRound, Trash2, UserPlus } from 'lucide-react'
-import { api } from '../api/client'
+import { NavLink } from 'react-router-dom'
+import { Copy, Eye, EyeOff, KeyRound, Pencil, Trash2, UserPlus, Wand2 } from 'lucide-react'
+import { api, type Member } from '../api/client'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { Button } from '../components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import { useToast } from '../components/ui/toast'
+import { Modal } from '../components/ui/modal'
 import { Failed, Loading, Page } from '../components/bits'
 import { useSession } from '../auth'
 import { cn } from '../lib/utils'
@@ -25,82 +27,240 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-export function UsersPage() {
+type Role = Member['role']
+
+const ROLES: [Role, string][] = [
+  ['admin', 'Everything: also keeps the users, the API keys and the rules'],
+  ['steward', 'Decides reviews, adds records and loads files'],
+  ['viewer', 'Reads the records, the queue and the decisions'],
+]
+
+// A password made up in the browser, from its own random source: sixteen
+// letters and digits, none that look alike (no 0/O, 1/l/I).
+export function madePassword(): string {
+  const letters = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return Array.from(bytes, (b) => letters[b % letters.length]).join('')
+}
+
+function dateOf(ms: number | null): string {
+  return ms ? new Date(ms).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : 'Never'
+}
+
+// A password typed or made up, shown or hidden; one made up is shown, to be
+// copied and handed on.
+export function PasswordField({ label, value, onChange, canMake, autoComplete = 'new-password' }: {
+  label: string
+  value: string
+  onChange: (v: string) => void
+  canMake?: boolean
+  autoComplete?: string
+}) {
+  const [shown, setShown] = useState(false)
+  const { toast } = useToast()
+  return (
+    <label className="block">
+      <span className="mb-1.5 block text-xs font-medium text-ink-secondary">{label}</span>
+      <div className="flex flex-wrap gap-2">
+        <div className="relative min-w-[11rem] flex-1">
+          <Input type={shown ? 'text' : 'password'} value={value} onChange={(e) => onChange(e.target.value)} autoComplete={autoComplete} className={cn('pr-9', shown && 'font-mono')} required />
+          <button type="button" className="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-ink-muted hover:text-ink" onClick={() => setShown(!shown)} aria-label={shown ? 'Hide the password' : 'Show the password'}>
+            {shown ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+        {canMake && (
+          <Button type="button" variant="outline" size="sm" className="whitespace-nowrap" onClick={() => { onChange(madePassword()); setShown(true) }}>
+            <Wand2 className="h-3.5 w-3.5" /> Make one
+          </Button>
+        )}
+        {canMake && shown && value && (
+          <Button type="button" variant="ghost" size="sm" onClick={() => { navigator.clipboard?.writeText(value); toast({ title: 'Copied' }) }} aria-label="Copy the password">
+            <Copy className="h-3.5 w-3.5" />
+          </Button>
+        )}
+      </div>
+    </label>
+  )
+}
+
+function RolePicker({ value, onChange, disabled }: { value: Role; onChange: (r: Role) => void; disabled?: boolean }) {
+  return (
+    <div className="space-y-1.5" role="radiogroup" aria-label="Role">
+      {ROLES.map(([code, what]) => (
+        <label key={code} className={cn('flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors', value === code ? 'border-brand-300 bg-brand-50/60' : 'border-border hover:bg-surface-muted', disabled && 'cursor-not-allowed opacity-60')}>
+          <input type="radio" name="role" className="mt-0.5 h-4 w-4 accent-brand-600" checked={value === code} onChange={() => onChange(code)} disabled={disabled} />
+          <span>
+            <span className="block"><RoleChip role={code} /></span>
+            <span className="mt-1 block text-xs text-ink-muted">{what}</span>
+          </span>
+        </label>
+      ))}
+    </div>
+  )
+}
+
+function AddUserModal({ onClose }: { onClose: () => void }) {
+  const client = useQueryClient()
+  const { toast } = useToast()
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [role, setRole] = useState<Role>('steward')
+  const add = useMutation({
+    mutationFn: () => api.addUser({ username, password, role }),
+    onSuccess: (u) => {
+      toast({ title: `Added ${u.username}`, description: `as ${u.role}: hand them their password` })
+      client.invalidateQueries({ queryKey: ['users'] })
+      onClose()
+    },
+  })
+  return (
+    <Modal
+      title="Add a user"
+      subtitle="Who may sign in, and what they may do"
+      onClose={onClose}
+      footer={<>
+        <Button variant="outline" onClick={onClose}>Cancel</Button>
+        <Button type="submit" form="add-user" disabled={add.isPending}><UserPlus className="h-4 w-4" /> {add.isPending ? 'Adding…' : 'Add user'}</Button>
+      </>}
+    >
+      <form id="add-user" className="space-y-4" onSubmit={(e) => { e.preventDefault(); add.mutate() }}>
+        <label className="block">
+          <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Username</span>
+          <Input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="e.g. jsmith" autoComplete="off" autoFocus required />
+          <span className="mt-1 block text-[11px] text-ink-muted">Two or more letters, digits, <code>.</code>, <code>_</code> or <code>-</code>; kept in small letters</span>
+        </label>
+        <PasswordField label="First password, ten characters or more" value={password} onChange={setPassword} canMake />
+        <div>
+          <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Role</span>
+          <RolePicker value={role} onChange={setRole} />
+        </div>
+        {add.error && <Failed error={add.error} />}
+      </form>
+    </Modal>
+  )
+}
+
+function EditUserModal({ user, onClose }: { user: Member; onClose: () => void }) {
   const { user: me } = useSession()
   const client = useQueryClient()
   const { toast } = useToast()
-  const { data, error, isLoading } = useQuery({ queryKey: ['users'], queryFn: api.users })
-  const [form, setForm] = useState({ username: '', password: '', role: 'steward' })
-  const add = useMutation({
-    mutationFn: () => api.addUser(form),
-    onSuccess: (u) => {
-      toast({ title: `Added ${u.username}`, description: `as ${u.role}` })
-      setForm({ username: '', password: '', role: 'steward' })
-      client.invalidateQueries({ queryKey: ['users'] })
-    },
+  const itsMe = user.id === me.id
+  const [role, setRole] = useState<Role>(user.role)
+  const [password, setPassword] = useState('')
+  const [setTo, setSetTo] = useState<string | null>(null)
+  const [removing, setRemoving] = useState(false)
+  const done = () => client.invalidateQueries({ queryKey: ['users'] })
+  const saveRole = useMutation({
+    mutationFn: () => api.setRole(user.id, role),
+    onSuccess: (u) => { toast({ title: `${u.username} is now ${u.role === 'admin' ? 'an' : 'a'} ${u.role}` }); done(); onClose() },
+  })
+  const reset = useMutation({
+    mutationFn: () => api.resetPassword(user.id, password),
+    onSuccess: () => { toast({ title: `A new password for ${user.username}`, description: 'Their sessions are ended: they sign in with it.' }); setSetTo(password); setPassword(''); done() },
   })
   const remove = useMutation({
-    mutationFn: (id: number) => api.removeUser(id),
-    onSuccess: () => client.invalidateQueries({ queryKey: ['users'] }),
-    onError: (e) => toast({ title: 'Not removed', description: errorText(e), variant: 'destructive' }),
+    mutationFn: () => api.removeUser(user.id),
+    onSuccess: () => { toast({ title: `Removed ${user.username}` }); done(); onClose() },
   })
   return (
-    <Page title="Users" subtitle="Who may sign in, and what each may do: a viewer reads, a steward also decides reviews and adds records, an admin also keeps the users and keys.">
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2 overflow-hidden">
-          {error ? <CardContent><Failed error={error} /></CardContent> : isLoading ? <Loading /> : (
+    <Modal
+      title={`Edit ${user.username}`}
+      subtitle={`Added ${dateOf(user.created_ms)} · last signed in ${user.last_login_ms ? dateOf(user.last_login_ms) : 'never'}`}
+      onClose={onClose}
+      footer={<>
+        {!itsMe && (removing ? (
+          <Button variant="destructive" className="mr-auto" onClick={() => remove.mutate()} disabled={remove.isPending}><Trash2 className="h-4 w-4" /> Remove {user.username} for good</Button>
+        ) : (
+          <Button variant="ghost" className="mr-auto text-danger-600 hover:text-danger-700" onClick={() => setRemoving(true)}><Trash2 className="h-4 w-4" /> Remove</Button>
+        ))}
+        <Button variant="outline" onClick={onClose}>Close</Button>
+        <Button onClick={() => saveRole.mutate()} disabled={itsMe || role === user.role || saveRole.isPending}>{saveRole.isPending ? 'Saving…' : 'Save role'}</Button>
+      </>}
+    >
+      <div>
+        <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Role</span>
+        <RolePicker value={role} onChange={setRole} disabled={itsMe} />
+        {itsMe && <p className="mt-2 text-xs text-ink-muted">This is you: an admin cannot change their own role, so another admin does.</p>}
+        {saveRole.error && <div className="mt-2"><Failed error={saveRole.error} /></div>}
+      </div>
+      <div className="border-t border-border pt-4">
+        <span className="mb-1.5 block text-xs font-medium text-ink-secondary">A new password</span>
+        {itsMe ? (
+          <p className="text-sm text-ink-secondary">Your own is changed on <NavLink to="/change-password" className="font-medium text-brand-700 hover:underline" onClick={onClose}>Change password</NavLink>, with the one you have now.</p>
+        ) : (
+          <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); reset.mutate() }}>
+            {setTo && (
+              <div className="space-y-2 rounded-lg bg-emerald-50 p-3 ring-1 ring-inset ring-emerald-200">
+                <p className="text-xs font-medium text-emerald-900">Set. Hand it to {user.username}: it is not shown again once this closes.</p>
+                <div className="flex items-center gap-2">
+                  <code className="min-w-0 flex-1 break-all rounded-md bg-white px-2 py-1.5 font-mono text-sm text-ink ring-1 ring-emerald-200">{setTo}</code>
+                  <Button type="button" variant="outline" size="sm" onClick={() => { navigator.clipboard?.writeText(setTo); toast({ title: 'Copied' }) }} aria-label="Copy the new password"><Copy className="h-3.5 w-3.5" /></Button>
+                </div>
+              </div>
+            )}
+            <PasswordField label="For a password forgotten: ten characters or more" value={password} onChange={setPassword} canMake />
+            {reset.error && <Failed error={reset.error} />}
+            <Button type="submit" variant="secondary" size="sm" disabled={!password || reset.isPending}><KeyRound className="h-3.5 w-3.5" /> {reset.isPending ? 'Setting…' : 'Set this password'}</Button>
+          </form>
+        )}
+        {remove.error && <div className="mt-2"><Failed error={remove.error} /></div>}
+      </div>
+    </Modal>
+  )
+}
+
+export function UsersPage() {
+  const { user: me } = useSession()
+  const { data, error, isLoading } = useQuery({ queryKey: ['users'], queryFn: api.users })
+  const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState<Member | null>(null)
+  return (
+    <Page
+      title="Users"
+      subtitle="Who may sign in, and what each may do: a viewer reads, a steward also decides reviews and adds records, an admin also keeps the users and keys."
+      actions={<Button onClick={() => setAdding(true)}><UserPlus className="h-4 w-4" /> Add user</Button>}
+    >
+      {error ? <Failed error={error} /> : isLoading ? <Loading /> : (
+        <>
+          <span className="inline-flex w-fit items-center rounded-full bg-brand-50 px-3 py-1 text-xs font-medium text-brand-700">
+            {data?.length ?? 0} user{data?.length === 1 ? '' : 's'}
+          </span>
+          <Card className="overflow-hidden">
             <Table>
               <TableHead>
-                <TableRow><TableHeader>Username</TableHeader><TableHeader>Role</TableHeader><TableHeader /></TableRow>
+                <TableRow>
+                  <TableHeader>User</TableHeader>
+                  <TableHeader>Role</TableHeader>
+                  <TableHeader className="hidden sm:table-cell">Added</TableHeader>
+                  <TableHeader className="hidden md:table-cell">Last signed in</TableHeader>
+                  <TableHeader />
+                </TableRow>
               </TableHead>
               <TableBody>
                 {data?.map((u) => (
                   <TableRow key={u.id}>
-                    <TableCell className="font-medium text-ink">{u.username}{u.id === me.id && <span className="ml-2 text-xs text-ink-muted">you</span>}</TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-brand-50 text-xs font-bold text-brand-700">{u.username[0]?.toUpperCase()}</div>
+                        <span className="font-medium text-ink">{u.username}</span>
+                        {u.id === me.id && <span className="text-xs text-ink-muted">you</span>}
+                      </div>
+                    </TableCell>
                     <TableCell><RoleChip role={u.role} /></TableCell>
+                    <TableCell className="hidden sm:table-cell text-ink-secondary">{dateOf(u.created_ms)}</TableCell>
+                    <TableCell className="hidden md:table-cell text-ink-secondary">{dateOf(u.last_login_ms)}</TableCell>
                     <TableCell className="text-right">
-                      {u.id !== me.id && (
-                        <Button variant="ghost" size="sm" onClick={() => remove.mutate(u.id)} aria-label={`Remove ${u.username}`}>
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      )}
+                      <Button variant="outline" size="sm" onClick={() => setEditing(u)} aria-label={`Edit ${u.username}`}><Pencil className="h-3.5 w-3.5" /> Edit</Button>
                     </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
-          )}
-        </Card>
-        <Card>
-          <CardHeader><CardTitle>Add a user</CardTitle></CardHeader>
-          <CardContent>
-            <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); add.mutate() }}>
-              <label className="block">
-                <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Username</span>
-                <Input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
-              </label>
-              <label className="block">
-                <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Password, ten characters or more</span>
-                <Input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" required />
-              </label>
-              <label className="block">
-                <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Role</span>
-                <select
-                  value={form.role}
-                  onChange={(e) => setForm({ ...form, role: e.target.value })}
-                  className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-brand-300"
-                >
-                  <option value="viewer">Viewer</option>
-                  <option value="steward">Steward</option>
-                  <option value="admin">Admin</option>
-                </select>
-              </label>
-              {add.error && <Failed error={add.error} />}
-              <Button type="submit" className="w-full" disabled={add.isPending}><UserPlus className="h-4 w-4" /> Add</Button>
-            </form>
-          </CardContent>
-        </Card>
-      </div>
+          </Card>
+        </>
+      )}
+      {adding && <AddUserModal onClose={() => setAdding(false)} />}
+      {editing && <EditUserModal user={editing} onClose={() => setEditing(null)} />}
     </Page>
   )
 }
