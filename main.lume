@@ -17,6 +17,8 @@
 #   lume run -- user add <name> <role>   a user: admin, steward or viewer;
 #                                        the password is VERITY_PASSWORD's,
 #                                        or one made up and shown once
+#   lume run -- user password <name>     a user's password made anew, as for
+#                                        `add`; their sessions are ended
 #   lume run -- user list                the users
 #
 # The database is LUME_PG_URL's; everything goes in its schema `mdm`. SSNs
@@ -329,11 +331,16 @@ def users(db: Db, args: [Str]) -> () or Error:
       password = given.or(crypto.token(12))
       u = auth.add_user(db, name, password, role_name)?
       puts "added #{u.username}, #{u.role.name}#{if given == None: ", password: #{password} (shown this once)" else: ""}"
+    ["password", name] ->
+      given = Env.get("VERITY_PASSWORD")
+      password = given.or(crypto.token(12))
+      u = auth.set_password(db, name, password)?
+      puts "a new password for #{u.username}#{if given == None: ": #{password} (shown this once)" else: ""}; their sessions are ended"
     ["list"] ->
       for u in auth.users(db)?:
         puts "#{u.username.pad_right(20)} #{u.role.name}"
     _ ->
-      warn "usage: verity-lume user add <name> <role>  |  user list"
+      warn "usage: verity-lume user add <name> <role>  |  user password <name>  |  user list"
       Env.exit(2)
   ()
 

@@ -66,6 +66,18 @@ pub def add_user(db: Db, username: Str, password: Str, role_name: Str) -> User o
     """, [name.sql, hashed.sql, r.name.sql])?
   user_of(row.or_error("there is a user `#{name}` already")?)
 
+# A user's password made anew: kept only as its hash, as at first, and
+# every session they had ended, so a browser left signed in is signed out.
+pub def set_password(db: Db, username: Str, password: Str) -> User or Error:
+  if password.len < 10:
+    return Error("a password has ten characters or more")
+  hashed = crypto.hash_password(password)?
+  row = db.query_opt("UPDATE mdm_auth.app_user SET password_hash = $2 WHERE username = $1 RETURNING id, username, role",
+    [username.trim.downcase.sql, hashed.sql])?
+  u = user_of(row.or_error("there is no user `#{username.trim.downcase}`")?)?
+  _ = db.execute("DELETE FROM mdm_auth.session WHERE user_id = $1", [u.id.sql])?
+  Ok(u)
+
 pub def users(db: Db) -> [User] or Error =
   db.query("SELECT id, username, role FROM mdm_auth.app_user ORDER BY username", [])?.try_map(user_of)
 

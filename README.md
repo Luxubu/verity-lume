@@ -44,7 +44,9 @@ lume run -- user add ada admin
 ```
 
 prints a password made for them, once (or set `VERITY_PASSWORD` to choose
-it). `lume run -- user list` lists them; more are added in the app.
+it). `lume run -- user list` lists them; more are added in the app. A
+password forgotten is made anew, shown once in the same way, with
+`lume run -- user password ada`, which also ends their sessions.
 
 **While working on the web app**, `npm run dev` in `frontend/` serves it
 with hot reload on <http://127.0.0.1:5173>, handing `/api` to the Lume
