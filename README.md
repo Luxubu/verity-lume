@@ -19,9 +19,9 @@ waits for a steward, who decides it in the browser.
 
 ## Running it
 
-It needs Lume 1.8 or later (the checkout beside this one: `../lume`, which
-`lume.toml` names; 1.9 for an editor's inlay hints, references and rename
-in its code), Node.js, and PostgreSQL. In Docker:
+It needs Lume 1.10 or later (the checkout beside this one: `../lume`, which
+`lume.toml` names; the live feed's tickets are signed with
+`crypto.sign_until`, new in 1.10), Node.js, and PostgreSQL. In Docker:
 
 ```sh
 docker run -d --name lume-postgres -e POSTGRES_USER=lume -e POSTGRES_PASSWORD=lume -e POSTGRES_DB=lume -p 127.0.0.1:5440:5432 postgres:16-alpine
