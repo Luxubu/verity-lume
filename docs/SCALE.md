@@ -26,22 +26,20 @@ records — everyone with one first name and birth date — is as large as in
 ## Loading a million records afresh
 
 `load` reads the file a row at a time (`csv.each`), normalizes each record,
-files it under its block keys, scores every pair that shares a key under
+files it under its block keys, judges every pair that shares a key by
 Verity's rules, joins what may be merged into master records, and keeps it
 all. Each step is logged with how long it took and the memory the program
 holds after it:
 
 | step | seconds | memory after |
 |---|---:|---:|
-| the file read and normalized | 6.6 | 0.41 GB |
-| 3,295,650 block keys kept | 5.2 | 0.41 GB |
-| 1,045,406 pairs found (SQL, read as they arrive) | 7.2 | 0.85 GB |
-| the pairs scored under the rules: 972,980 matched | 4.1 | 1.04 GB |
-| master records planned: 478,010 | 1.3 | 1.40 GB |
-| golden records made | 2.3 | 1.70 GB |
-| masters and records kept | 5.1 | 1.76 GB |
-| indexes and keys made | 7.7 | 1.76 GB |
-| **all of it** | **40** | **1.9 GB at most** |
+| the file read and normalized | 6.9 | 0.57 GB |
+| 3,295,650 block keys kept | 5.2 | 0.57 GB |
+| 1,045,406 pairs found (SQL) and judged by the rules as they arrive: 987,310 matched | 9.8 | 0.76 GB |
+| master records planned: 471,560 | 0.8 | 0.93 GB |
+| golden records made, masters and records kept | 9.4 | 0.95 GB |
+| indexes and keys made | 8.2 | 0.95 GB |
+| **all of it** | **40** | **0.97 GB at most** |
 
 The first run took **119 s and 3.2 GB**. What the scale test found, and
 changed:
@@ -59,13 +57,18 @@ changed:
   157). The 3.3 million block keys now take 4 MB on the way in.
 - **Each record is held once**, found by its place rather than copied into
   a map beside the list.
+- **A record is known by its place, not its id.** The load then took 1.9 to
+  2.0 GB, most of it ids copied as text into the pairs, the matches and the
+  plan. A pair is judged as it arrives and a match keeps two numbers; a
+  master's golden record is made as it is sent. Half the memory, the same
+  masters, reviews and history, and 40 s where it was 44 s.
 
 ## A file into a million records
 
 A batch — an upload, or `lume run -- batch <file> <source>` — checks each
 row, then keeps it as any one record is kept: scored against the records it
-shares a key with, merged, or a master of its own, each in a transaction of
-its own. Into the million records above, a file of 10,000 records of
+shares a key with, merged as a load merges, or a master of its own, each in a
+transaction of its own. Into the million records above, a file of 10,000 records of
 people already there, from a new source:
 
 ```sh
@@ -89,12 +92,12 @@ machine, are not the same work, so set side by side with care:
 | | Verity (Rust, SQL) | verity-lume (Lume) |
 |---|---|---|
 | a million records loaded afresh | 361.5 s: normalized in SQL (135.6 s), block keys (102.5 s), candidate pairs (92.0 s) — a CIL file of 2 million rows to a million records, and no clustering | 40 s: read, normalized, keyed, pairs found and scored, masters made and kept |
-| clustering in memory | 549,000 records a second (38,930 records) | the plan of 478,010 masters from 972,980 matches in 1.3 s |
+| clustering in memory | 549,000 records a second (38,930 records) | the plan of 471,560 masters from 987,310 matches in 0.8 s |
 | a delta, a row at a time | 24 records a second, which its own page calls stale, before its batched candidate fetch; its projection for a million a day is ~45 minutes, ~370 a second | 319 a second into a million records, each row its own transaction |
 
 Verity's own load does more than this one in SQL — it normalizes with
 regular expressions in PostgreSQL, keeps provenance and a merge history — and
 is built for 200 million rows on a large server. This one holds what it
-loads in memory, which a million records fit in (1.9 GB); a hundred
+loads in memory, which a million records fit in (1 GB); a hundred
 million would not, and would want the pairs found and scored a part at a
 time.

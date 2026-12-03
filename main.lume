@@ -11,6 +11,8 @@
 #                                        A new database gets its tables; SIGTERM
 #                                        or Ctrl-C stops it, once it has answered
 #   lume run -- check                    loads, serves its own client, then stops
+#   lume run -- race                     loads, sends requests at the same
+#                                        moment, says what came of them
 #   lume run -- fixture                  makes data/people.csv again
 #   lume run -- scale <csv> <n> <out>    a file of n copies of a file of Verity's,
 #                                        each a population of its own: a scale test
@@ -40,6 +42,7 @@ import scale
 import ingest
 import feed
 import feed.Feed
+import race
 
 APP = "frontend/dist"
 
@@ -119,8 +122,20 @@ def events_line(what: Str, r: http.Response or Error) -> Str:
   match r.and_then { |x| x.json }:
     Error(e) -> "#{what}\n  -> #{e.message}"
     Ok(j) ->
-      shown = j.items.map { |e| ["kind", "kept", "gone", "records", "rule", "by", "reverses", "reversed_by"].map { |k| "#{k} #{e.get(k).map { |v| json.show(v) }.or("?")}" }.join(", ") }.to_list
+      shown = j.items.map { |e| ["kind", "kept", "gone", "records", "rule", "by", "reverses", "reversed_by", "reason"].map { |k| "#{k} #{e.get(k).map { |v| json.show(v) }.or("?")}" }.join(", ") }.to_list
       "#{what}\n" + shown.map { |l| "  #{l}" }.join("\n")
+
+# a field of an object, as JSON
+def shown_part(o: Json, k: Str) -> Str = o.get(k).map { |v| json.show(v) }.or("?")
+
+# a master's tree, without its times: where each record is, and what went out
+def tree_line(what: Str, r: http.Response or Error) -> Str:
+  match r.and_then { |x| x.json }:
+    Error(e) -> "#{what}\n  -> #{e.message}"
+    Ok(j) ->
+      recs = j.get("records").map { |v| v.items }.or([]).map { |x| "  #{x.get("record").and_then { |p| p.get("id") }.and_then { |i| i.str }.or("?")} path #{shown_part(x, "path")} join #{shown_part(x, "join")}" }.to_list
+      out = j.get("out").map { |v| v.items }.or([]).map { |o| "  out: #{o.get("event").map { |e| shown_part(e, "records") }.or("?")} in master #{o.get("master").map { |m| "#{shown_part(m, "id")} #{shown_part(m, "name")}" }.or("?")}, to bring back: #{o.get("review").map { |v| not v.null? }.or(false)}" }.to_list
+      "#{what}\n" + (recs + out).join("\n")
 
 # how far a batch has got, without its times
 def counts(b: Json) -> Str =
@@ -205,7 +220,7 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   pair = reviews.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("reviews") }.and_then { |j| j.at(0) }.or(Json.Null)
   (ma, mb) = (pair.get("master_a").and_then { |j| j.int }.or(0), pair.get("master_b").and_then { |j| j.int }.or(0))
   (keep, gone) = (ma.min(mb), ma.max(mb))
-  merge = json.obj([("decision", "merge".to_json)])
+  merge = json.obj([("decision", "merge".to_json), ("reason", " the same person ".to_json)])
   seen.push(line("POST /api/reviews/<first> merge", post_as(session, "#{api_}/reviews/#{first}", merge)))
   seen.push(line("POST /api/reviews/<first> again", post_as(session, "#{api_}/reviews/#{first}", merge)))
   # the history without its times, which differ each run
@@ -278,7 +293,8 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   joined = conors.find { |x| x.get("join_event").map { |j| not j.null? }.or(false) }
   join_id = joined.and_then { |x| x.get("join_event") }.and_then { |j| j.int }.or(0)
   seen.push("GET /api/masters/<Conor>: #{conors.len} records, #{conors.count { |x| x.get("join_event").map { |j| not j.null? }.or(false) }} joined by a rule there")
-  seen.push(line("POST /api/merges/<a join of Conor's>/undo", as_(session, "POST", "#{api_}/merges/#{join_id}/undo").send))
+  seen.push(line("POST /api/merges/<a join of Conor's>/undo, a body that is not JSON", as_(session, "POST", "#{api_}/merges/#{join_id}/undo").with_body("why", "application/json").send))
+  seen.push(line("POST /api/merges/<a join of Conor's>/undo, and why", post_as(session, "#{api_}/merges/#{join_id}/undo", json.obj([("reason", "another person".to_json)]))))
   seen.push(line("GET /api/masters/<Conor>, after", as_(session, "GET", "#{api_}/masters/#{conor}").send))
   seen.push(events_line("GET /api/masters/<Conor>/history", as_(session, "GET", "#{api_}/masters/#{conor}/history").send))
   seen.push(line("POST /api/merges/999999/undo", as_(session, "POST", "#{api_}/merges/999999/undo").send))
@@ -316,6 +332,25 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   forged = ticket.slice(0, ticket.len - 2) + (if ticket.ends_with?("AA"): "BB" else: "AA")
   seen.push(line("GET /api/events?ticket=<changed>, as a stream", http.request("GET", "#{api_}/events?ticket=#{forged}").header("Accept", "text/event-stream").send))
   seen.push(line("GET /api/events?ticket=nonsense, as a stream", http.request("GET", "#{api_}/events?ticket=nonsense").header("Accept", "text/event-stream").send))
+  # a master's tree, and what it is made of taken out of it
+  seen.push(tree_line("GET /api/masters/<Conor>/tree", as_(session, "GET", "#{api_}/masters/#{conor}/tree").send))
+  seen.push(line("POST /api/masters/<Conor>/unmerge, the viewer", post_as(viewer_again, "#{api_}/masters/#{conor}/unmerge", json.obj([("record", "HOSP-h-1".to_json)]))))
+  seen.push(line("POST /api/masters/<Conor>/unmerge, nothing named", post_as(session, "#{api_}/masters/#{conor}/unmerge", json.obj([]))))
+  seen.push(line("POST /api/masters/<Conor>/unmerge, a record not his", post_as(session, "#{api_}/masters/#{conor}/unmerge", json.obj([("record", "CIL-0001".to_json)]))))
+  seen.push(line("POST /api/masters/<Conor>/unmerge, his first record, and why", post_as(session, "#{api_}/masters/#{conor}/unmerge", json.obj([("record", "CLAIMS-937c7ae3edac1311".to_json), ("reason", "his father".to_json)]))))
+  seen.push(events_line("GET /api/masters/<Conor>/history, with why", as_(session, "GET", "#{api_}/masters/#{conor}/history").send))
+  seen.push(line("POST /api/masters/<Conor>/unmerge, again", post_as(session, "#{api_}/masters/#{conor}/unmerge", json.obj([("record", "CLAIMS-937c7ae3edac1311".to_json)]))))
+  # two brought back by their reviews, so two groups; one of them taken out
+  tree_of = as_(session, "GET", "#{api_}/masters/#{conor}/tree").send.ok.and_then { |r| r.json.ok }.or(Json.Null)
+  for o in tree_of.get("out").map { |v| v.items }.or([]):
+    seen.push(line("POST /api/reviews/<a record's that went>, merge", post_as(session, "#{api_}/reviews/#{o.get("review").and_then { |v| v.int }.or(0)}", json.obj([("decision", "merge".to_json)]))))
+  seen.push(tree_line("GET /api/masters/<Conor>/tree, both brought back", as_(session, "GET", "#{api_}/masters/#{conor}/tree").send))
+  again = as_(session, "GET", "#{api_}/masters/#{conor}/tree").send.ok.and_then { |r| r.json.ok }.or(Json.Null)
+  grp = again.get("records").map { |v| v.items }.or([]).find { |x| x.get("path").map { |p| not p.items.empty? }.or(false) }.and_then { |x| x.get("path") }.and_then { |p| p.at(0) }.and_then { |v| v.int }.or(0)
+  seen.push(line("POST /api/masters/<Conor>/unmerge, a group", post_as(session, "#{api_}/masters/#{conor}/unmerge", json.obj([("event", grp.to_json)]))))
+  seen.push(line("POST /api/masters/<Conor>/unmerge, the group again", post_as(session, "#{api_}/masters/#{conor}/unmerge", json.obj([("event", grp.to_json)]))))
+  seen.push(tree_line("GET /api/masters/<Conor>/tree, after", as_(session, "GET", "#{api_}/masters/#{conor}/tree").send))
+  seen.push(line("GET /api/masters/999999/tree", as_(session, "GET", "#{api_}/masters/999999/tree").send))
   for path in ["/", "/masters/1", "/reviews"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")
@@ -419,6 +454,21 @@ async def main -> () or Error:
       for l in (await watching)?:
         puts l
       ()
+    ["race"] ->
+      # the records afresh, without their report: only what the race found
+      _ = store.load(db, store.read_csv("data/people.csv")?)?
+      for u in auth.users(db)?:
+        _ = auth.remove_user(db, u.id) if u.username.starts_with?("race-")
+      password = crypto.token(16)
+      auth.add_user(db, "race-steward", password, "steward")?
+      server = http.listen("127.0.0.1:0")?.whole_bodies(WHOLE)
+      asking = spawn: await race.run(db, "http://#{server.address}", server, password)
+      await serve(server, db, url)?
+      for u in auth.users(db)?:
+        _ = auth.remove_user(db, u.id) if u.username.starts_with?("race-")
+      for l in (await asking)?:
+        puts l
+      ()
     _ ->
-      warn "usage: verity-lume load <file.csv>  |  serve [address]  |  check  |  fixture  |  user add <name> <role>  |  user list"
+      warn "usage: verity-lume load <file.csv>  |  serve [address]  |  check  |  race  |  fixture  |  user add <name> <role>  |  user list"
       Env.exit(2)

@@ -3,6 +3,7 @@ import Layout from './components/Layout'
 import Dashboard from './pages/Dashboard'
 import Masters from './pages/Masters'
 import MasterDetail from './pages/MasterDetail'
+import MergeTree from './pages/MergeTree'
 import Reviews from './pages/Reviews'
 import History from './pages/History'
 import { AddPage, MatchPage } from './pages/RecordForm'
@@ -23,6 +24,7 @@ export default function App() {
         <Route index element={<Dashboard />} />
         <Route path="masters" element={<Masters />} />
         <Route path="masters/:id" element={<MasterDetail />} />
+        <Route path="masters/:id/tree" element={<MergeTree />} />
         <Route path="reviews" element={<Reviews />} />
         <Route path="history" element={<History />} />
         <Route path="match" element={<MatchPage />} />

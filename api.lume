@@ -6,7 +6,11 @@
 #   GET  /api/masters?q=&limit=&offset=   masters whose name holds q, the largest first
 #   GET  /api/masters/<id>            one master, and the records joined into it
 #   GET  /api/masters/<id>/history    what joined it, what it took in, and what was undone
-#   POST /api/merges/<id>/undo        a joining undone: a steward's merge, or a rule's join
+#   GET  /api/masters/<id>/tree       what it is made of: its records, the merges they came through,
+#                                     and what was taken out of it
+#   POST /api/masters/<id>/unmerge    {"record"} or {"event"}, {"reason"?}: one record, or a steward's merge,
+#                                     taken out
+#   POST /api/merges/<id>/undo        {"reason"?}: a joining undone: a steward's merge, or a rule's join
 #   GET  /api/survivorship            which source is trusted for which field, and the sources
 #   PUT  /api/survivorship            an admin's policy: every master's record made again
 #   GET  /api/dq-rules                what a batch checks each row for, and how much it matters
@@ -15,7 +19,7 @@
 #   POST /api/match                   a record as JSON: the records it may be
 #   POST /api/records                 a record as JSON, kept: merged, or a master of its own
 #   GET  /api/reviews?limit=&offset=  the pairs a steward is to decide, the likeliest first
-#   POST /api/reviews/<id>            {"decision": "merge"} or {"decision": "separate"}
+#   POST /api/reviews/<id>            {"decision": "merge"} or {"decision": "separate"}; a merge, {"reason"?}
 #   GET  /api/history?limit=          a steward's decisions, the latest first
 #   POST /api/login                   {"username", "password"}: a session, in a cookie
 #   POST /api/logout                  ends it
@@ -102,6 +106,17 @@ enum Decision:
 
 struct Decide:
   decision: Decision
+  reason: Str?
+
+# what to take out of a master: a record by its id, or a steward's merge
+# by its event
+struct UnmergeIn:
+  record: Str?
+  event: Int?
+  reason: Str?
+
+struct UndoIn:
+  reason: Str?
 
 # a batch to begin: the upload, the source its records come from, and
 # which of its columns is which
@@ -157,6 +172,14 @@ def master_json(m: Master) -> Json:
     ("address", r.address.to_json), ("city_state", r.city_state.to_json), ("zip", r.zip.to_json), ("records", m.records.to_json),
   ])
 
+def tree_json(t: store.Tree) -> Json =
+  json.obj([
+    ("master", master_json(t.master)),
+    ("records", t.records.map { |p, at| json.obj([("record", person_json(p)), ("path", at.path.to_json), ("join", at.join.to_json)]) }.to_list.to_json),
+    ("events", t.events.to_json),
+    ("out", t.out.map { |o| json.obj([("event", o.event.to_json), ("master", master_json(o.master)), ("review", o.review.to_json)]) }.to_list.to_json),
+  ])
+
 def round3(f: Float) -> Float = (f * 1000.0).round / 1000.0
 
 def review_json(r: store.Review) -> Json =
@@ -202,6 +225,24 @@ def ok_json(r: Json or Error) -> http.Reply:
   match r:
     Ok(j) -> http.reply_json(200, j)
     Error(e) -> problem(500, e.message)
+
+# why, in a steward's words: blank is nothing said
+def said(reason: Str?) -> Str? = reason.and_then { |r| if r.trim.empty?: None else: Some(r.trim) }
+
+def unmerge(db: Db, id: Str, req: http.Incoming, u: User) -> http.Reply:
+  match (id.to_int, req.json.and_then { |d| UnmergeIn.from_json(d) }):
+    (Error(_), _) -> problem(404, "no master #{id}")
+    (_, Error(e)) -> problem(400, e.message)
+    (Ok(n), Ok(what)) ->
+      part = match (what.record, what.event):
+        (Some(r), None) -> store.Part.One(r)
+        (None, Some(e)) -> store.Part.Group(e)
+        _ -> return problem(400, "say what to take out: a `record`, or a merge's `event`")
+      match store.unmerge(db, n, part, u.username, said(what.reason)):
+        Ok(done) -> http.reply_json(201, done.to_json)
+        Error(e) if e.message.starts_with?("no master") -> problem(404, e.message)
+        Error(e) if e.message.contains?("is not in master") or e.message.contains?("is all there is") -> problem(409, e.message)
+        Error(e) -> problem(500, e.message)
 
 def denied(u: User, what: Str) -> http.Reply = problem(403, "#{u.username} is a #{u.role.name}, and #{what}")
 
@@ -309,13 +350,24 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
           match store.regild_all(db, p):
             Ok(n) -> http.reply_json(200, json.obj([("policy", p.to_json), ("changed", n.to_json)]))
             Error(e) -> problem(500, e.message)
-    ("POST", ["records"] | ["reviews", _] | ["uploads"] | ["batches"] | ["quarantine", _, _] | ["merges", _, "undo"]) if not u.role.may_decide? -> denied(u, "only a steward or an admin changes the records")
+    ("POST", ["records"] | ["reviews", _] | ["uploads"] | ["batches"] | ["quarantine", _, _] | ["merges", _, "undo"] | ["masters", _, "unmerge"]) if not u.role.may_decide? -> denied(u, "only a steward or an admin changes the records")
     ("GET", ["masters", id, "history"]) ->
       match id.to_int:
         Ok(n) -> ok_json(store.history_of(db, n).map { |es| es.to_json })
         Error(_) -> problem(404, "no master #{id}")
+    ("GET", ["masters", id, "tree"]) ->
+      match id.to_int.ok.map { |n| store.tree(db, n) }:
+        Some(Ok(Some(t))) -> http.reply_json(200, tree_json(t))
+        Some(Error(e)) -> problem(500, e.message)
+        _ -> problem(404, "no master #{id}")
+    ("POST", ["masters", id, "unmerge"]) -> unmerge(db, id, req, u)
     ("POST", ["merges", id, "undo"]) ->
-      match id.to_int.ok.map { |n| store.undo(db, n, u.username) }:
+      # no body is a reason not given
+      why: Str? or Error = if req.body.empty? and not req.body_left: Ok(None) else: req.json.and_then { |d| UndoIn.from_json(d) }.map { |d| said(d.reason) }
+      reason = match why:
+        Ok(r) -> r
+        Error(e) -> return problem(400, e.message)
+      match id.to_int.ok.map { |n| store.undo(db, n, u.username, reason) }:
         Some(Ok(done)) -> http.reply_json(201, done.to_json)
         Some(Error(e)) if e.message.starts_with?("no merge event") -> problem(404, e.message)
         Some(Error(e)) if e.message.contains?("is itself an unmerge") -> problem(400, e.message)
@@ -357,7 +409,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Ok(r) if r.source_object_id.or("").trim == "" -> problem(400, "`source_object_id` is missing")
         Ok(r) ->
           p = incoming(r, r.source_object_id.or("").trim)
-          match store.add(db, p, u.username):
+          match store.add(db, p, u.username, false):
             Ok(a) -> http.reply_json(201, json.obj([("id", p.id.to_json), ("master", a.master.to_json), ("how", a.how.to_json)]))
             Error(e) if e.message.contains?("already") -> problem(409, e.message)
             Error(e) -> problem(500, e.message)
@@ -369,7 +421,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         (Error(_), _) -> problem(404, "no review #{id}")
         (_, Error(e)) -> problem(400, e.message)
         (Ok(n), Ok(d)) ->
-          match store.decide(db, n, d.decision == Decision.Merge, u.username):
+          match store.decide(db, n, d.decision == Decision.Merge, u.username, said(d.reason)):
             Ok(what) -> http.reply_json(200, json.obj([("result", what.to_json)]))
             Error(e) if e.message.starts_with?("no review") -> problem(404, e.message)
             Error(e) if e.message.contains?("decided already") -> problem(409, e.message)

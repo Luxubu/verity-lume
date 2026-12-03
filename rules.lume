@@ -118,6 +118,32 @@ pub def best(a: Person, b: Person) -> Pass?:
     Some(p) -> Some(p)
     None -> passes.max_by { |p| p.score }
 
+# Whether a rule joins two records as Verity's bulk clustering has it
+# (cluster.rs): every field there on both sides and close enough, and a fuzzy
+# one in the same phonetic bucket too. No score is asked for.
+def joins(a: Person, b: Person, rule: Rule) -> Bool:
+  for p in rule.parts:
+    match (a.field(p.field), b.field(p.field)):
+      (Some(av), Some(bv)) -> return false if not fuzzy.passes(av, bv, p.matcher)
+      _ -> return false
+  # the buckets last: only for the few pairs that are that close
+  for p in rule.parts:
+    if p.matcher != Matcher.Exact:
+      match (a.field(p.field).and_then { |v| fuzzy.bucket_key(v, p.matcher) }, b.field(p.field).and_then { |v| fuzzy.bucket_key(v, p.matcher) }):
+        (Some(ka), Some(kb)) -> return false if ka != kb
+        _ -> return false
+  true
+
+# The verdict on a pair of many records, as a load or a batch asks it: the
+# first rule that may merge and joins them, whatever it scores them and
+# whatever a steward's rule before it says; or else `best`'s, but only for a
+# steward, since what the clustering leaves apart Verity puts to review by
+# its score.
+pub def bulk(a: Person, b: Person) -> Pass?:
+  match RULES.find { |r| r.auto_merge and joins(a, b, r) }:
+    Some(r) -> Some(Pass(rule: r.code, score: score(a, b, r)?.score, matched: true, auto_merge: true))
+    None -> best(a, b).map { |p| Pass(rule: p.rule, score: p.score, matched: p.matched, auto_merge: false) }
+
 def john(zip: Str) -> Person = person.from_source("A", "John", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", zip)
 
 # a rule by the start of its code: `rule("SOW_05")`
@@ -195,6 +221,29 @@ test "a typo in the first name, with the SSN, merges by rule 3":
 test "in a short name, one typo is too many for rule 3":
   p = best(johnny("123-45-6789", "John"), johnny("123-45-6789", "Jon")).or_error("no score")!
   assert p.rule == "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR" and not p.auto_merge
+
+test "in bulk, a short name's typo merges by rule 3, as Verity clusters it":
+  p = bulk(johnny("123-45-6789", "John"), johnny("123-45-6789", "Jon")).or_error("no score")!
+  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN" and p.matched and p.auto_merge
+  assert p.score.decimals(3) == "0.915"
+
+# Near enough to score 0.95, but the names do not sound alike: Verity's
+# bulk clustering never compares them, and its review sees them by the score.
+test "in bulk, another phonetic bucket is a steward's":
+  (a, b) = (johnny("123-45-6789", "Michelle"), johnny("123-45-6789", "Nichelle"))
+  assert best(a, b).map { |p| p.auto_merge } == Some(true)
+  p = bulk(a, b).or_error("no score")!
+  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN" and p.matched and not p.auto_merge
+
+test "in bulk, a name too far, or another SSN, is no merge":
+  assert bulk(johnny("123-45-6789", "Alex"), johnny("123-45-6789", "Alexander")).map { |p| p.auto_merge } == Some(false)
+  assert bulk(johnny("123-45-6789", "John"), johnny("123-45-6780", "John")).map { |p| p.auto_merge } == Some(false)
+
+test "in bulk, a rule that merges is not held up by a steward's rule before it":
+  ids = person.ids_of("", "", "aetna", "acc1", "grp1", "m001")
+  (a, b) = (person.with_ids(john("02134"), ids), person.with_ids(john("02134"), ids))
+  assert best(a, b).map { |p| p.rule } == Some("SOW_05_FIRST_LAST_DOB_ADDR")
+  assert bulk(a, b).map { |p| (p.rule, p.auto_merge) } == Some(("SOW_08_FIRST_LAST_DOB_CAGM", true))
 
 test "another SSN is no merge, but the address still goes to a steward":
   p = best(johnny("123-45-6789", "John"), johnny("123-45-6780", "John")).or_error("no score")!

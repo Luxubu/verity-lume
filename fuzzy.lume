@@ -1,6 +1,7 @@
 # fuzzy.lume — how two values of a field are compared, as Verity's
-# crates/match-rules/src/fuzzy.rs has it: a phonetic bucket first, then an
-# edit distance.
+# crates/match-rules/src/fuzzy.rs has it: an edit distance, and a phonetic
+# bucket. A score (rules.score) is by the distance alone; a bulk merge
+# (rules.bulk) wants the two values in one bucket as well.
 #
 # | matcher        | bucket                          | distance              |
 # |----------------|---------------------------------|-----------------------|
@@ -28,8 +29,8 @@ pub def phonetic(s: Str) -> Str?:
   code = rphonetic.DoubleMetaphone.new(None).double_metaphone(s.trim).primary
   if code.empty?: None else: Some(code)
 
-# The bucket a fuzzy field is found by: two values in different buckets are
-# never compared.
+# The bucket a fuzzy field is in: two values in different buckets are never
+# merged in bulk.
 pub def bucket_key(value: Str, m: Matcher) -> Str?:
   t = value.trim
   if t.empty?:

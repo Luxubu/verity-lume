@@ -1,7 +1,7 @@
 # ingest.lume — a file of records, as a source sends one: uploaded, its
 # columns mapped to Verity's, then read a row at a time in a batch. Each
-# row is checked first; one that passes is kept, scored and merged as any
-# record is, and one that does not waits in quarantine for a steward to fix
+# row is checked first; one that passes is kept, and merged as Verity's
+# batches merge (rules.bulk); one that does not waits in quarantine for a steward to fix
 # or drop. An SSN is never kept as it came: a row in quarantine keeps only
 # its hash, as a record does.
 
@@ -346,7 +346,7 @@ def read(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
       held(db, batch, line, r, hash, why + noted)?
       t.quarantined += 1
     else:
-      added = store.add(db, person_of(r, hash), "batch #{batch}")
+      added = store.add(db, person_of(r, hash), "batch #{batch}", true)
       # kept, with what the rules noted
       if added.ok? and not noted.empty?:
         held(db, batch, line, r, hash, noted)?
@@ -395,7 +395,7 @@ pub def fix(db: Db, id: Int, r: Record, ssn: Str?, by: Str) -> store.Added or Er
   batch_row = db.query_one("SELECT source FROM mdm.batch WHERE id = $1", [row.int("batch_id")?.sql])?
   (why, _) = judge(dq.ready(dq.rules(db)?)?, r, given, batch_row.str("source")?)
   return Error(why.join("; ")) if not why.empty?
-  a = store.add(db, person_of(r, hash), by)?
+  a = store.add(db, person_of(r, hash), by, true)?
   col = if a.kind == "merged": "merged" elif a.kind == "new": "new_masters" else: "for_review"
   db.execute("UPDATE mdm.quarantine SET state = 'fixed', record = $2, ssn_hash = $3 WHERE id = $1", [id.sql, json.show(r.to_json).sql, hash.sql])?
   db.execute("UPDATE mdm.batch SET #{col} = #{col} + 1 WHERE id = $1", [row.int("batch_id")?.sql])?

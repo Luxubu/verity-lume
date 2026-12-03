@@ -194,6 +194,13 @@ seconds.
   letter wrong in seven. "Jon" for "John" is 0.75, and goes to a steward by
   the address, if the address can; with no ZIP, rule 16 cannot judge it, and
   the pair is left apart. Here 53 pairs met no rule, most of them so.
+  (**This is the score's alone.** Verity's bulk load and its batches ask no
+  score: a rule that merges joins two records when their fuzzy fields share
+  a phonetic bucket and are near enough, so "Jon" and "John" merge there. A
+  load and a batch do the same here now, `rules.bulk`: of these 2,000 records
+  it makes 952 masters, none holding two people, and 137 people are split
+  over more than one. A pair the score would merge but the bucket would not,
+  as "freeman" and "freema", goes to a steward.)
 
 ## Size
 

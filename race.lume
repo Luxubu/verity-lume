@@ -1,0 +1,179 @@
+# race.lume — requests sent at the same moment, as stewards side by side,
+# batches and instances send them, and what the masters are after.
+# `lume run -- race` loads the records afresh, serves, sends each pair or
+# group of requests from tasks of their own, at once, and says what came of
+# them; scripts/test.sh compares that with tests/race.expected.
+#
+# Each case is a race the service once lost (store.lume, "one at a time"):
+# two records of one person each finding no other, a master's count of its
+# records overwritten, a review decided twice, a change failing because
+# another moved what it held.
+
+import http
+import json
+import json.Json
+import postgres
+import postgres.Db
+import auth
+
+ALPHA = "abcdefghijklmnopqrstuvwxyz"
+
+# a made-up name of letters for the number `n`, so each case's people are
+# their own, and no one of the loaded records
+def word(n: Int) -> Str:
+  var k = n
+  var out = ""
+  while out.empty? or k > 0:
+    out = ALPHA.slice(k % 26, 1) + out
+    k = k / 26
+  out.capitalize
+
+# A record of person `n`: with an SSN, a rule merges another of them alone;
+# without one, a rule finds them alike, and a steward decides.
+def person(id: Str, n: Int, ssn: Bool) -> Json:
+  with_ssn: [(Str, Json)] = if ssn: [("ssn", "#{200 + n % 400}-#{10 + n % 80}-#{1000 + n}".to_json)] else: []
+  json.obj([
+    ("source_object_id", id.to_json),
+    ("first_name", "Zora".to_json),
+    ("last_name", "Quill#{word(n)}".to_json),
+    ("dob", "19#{50 + n % 40}-0#{1 + n % 9}-1#{n % 9}".to_json),
+    ("addr_line1", "#{n} Oak St".to_json),
+    ("city", "Boston".to_json),
+    ("state", "MA".to_json),
+    ("zip", "02134".to_json),
+  ] + with_ssn)
+
+# A request as a signed-in steward sends it, its body JSON; what came back.
+def post(session: Str, url: Str, doc: Json) -> Int =
+  http.request("POST", url).header("Cookie", "#{auth.SESSION_COOKIE}=#{session}").with_body(json.show(doc), "application/json").send.map { |r| r.status }.or(0)
+
+# Sends these at the same moment, each from a task of its own, and gives
+# their statuses, the lowest first.
+async def together(session: Str, sends: [(Str, Json)]) -> [Int]:
+  got = await sends.map { |s| spawn: post(session, s.0, s.1) }.to_list
+  got.sort
+
+# How the answers to each round went, and how often: "201 and 409: 20".
+def tally(rounds: [[Int]]) -> Str:
+  var n: {Str: Int} = {}
+  for r in rounds:
+    k = r.map { |s| s.to_s }.join(" and ")
+    n[k] = n[k].or(0) + 1
+  n.to_list.sort_by { |k, _| k }.map { |k, c| "#{k}: #{c}" }.join(", ")
+
+def count(db: Db, sql: Str, params: [postgres.Value]) -> Int or Error =
+  db.query_one(sql, params)?.int("n")
+
+# The open review between two records, if a rule put them to a steward.
+def review_of(db: Db, a: Str, b: Str) -> Int? or Error:
+  match db.query_opt("SELECT id FROM mdm.review WHERE state = 'open' AND $1 IN (a, b) AND $2 IN (a, b)", [a.sql, b.sql])?:
+    Some(r) -> Ok(Some(r.int("id")?))
+    None    -> Ok(None)
+
+# Every case, then the server closed, whatever came of them.
+pub async def run(db: Db, base: Str, server: http.Server, password: Str) -> [Str] or Error:
+  got = await cases(db, "#{base}/api", password)
+  server.close
+  got
+
+async def cases(db: Db, api: Str, password: Str) -> [Str] or Error:
+  signed = http.post_json("#{api}/login", json.obj([("username", "race-steward".to_json), ("password", password.to_json)]))?
+  session = signed.header("set-cookie").and_then { |c| c.split(";").first }.and_then { |kv| kv.split("=").to_list[1] }.or("")
+  records = "#{api}/records"
+  var seen: [Str] = []
+
+  # two records of one person: each must find the other
+  var rounds: [[Int]] = []
+  var one = 0
+  for n in 1..20:
+    rounds.push(await together(session, [(records, person("RA-#{n}", n, true)), (records, person("RB-#{n}", n, true))]))
+    one += 1 if count(db, "SELECT count(DISTINCT master_id)::int AS n FROM mdm.person WHERE id IN ($1, $2)", ["RA-#{n}".sql, "RB-#{n}".sql])? == 1
+  seen.push("two records of one person sent at once, 20 times\n  -> #{tally(rounds)}; in one master: #{one}")
+
+  # one record twice: kept once, the second told so
+  rounds = []
+  for n in 1..20:
+    twice = person("RS-#{n}", 100 + n, true)
+    rounds.push(await together(session, [(records, twice), (records, twice)]))
+  kept = count(db, "SELECT count(*)::int AS n FROM mdm.person WHERE id LIKE 'RS-%'", [])?
+  seen.push("one record sent twice at once, 20 times\n  -> #{tally(rounds)}; kept: #{kept}")
+
+  # six records into one master: its count is of all seven
+  rounds = []
+  var right = 0
+  for n in 1..10:
+    m = 200 + n
+    _ = post(session, records, person("RM-#{n}", m, true))
+    rounds.push(await together(session, (1..6).map { |k| (records, person("RM#{k}-#{n}", m, true)) }.to_list))
+    right += 1 if count(
+      db,
+      """
+      SELECT count(*)::int AS n FROM mdm.master m JOIN mdm.person p ON p.master_id = m.id
+      WHERE p.id = $1 AND m.records = 7 AND (SELECT count(*) FROM mdm.person q WHERE q.master_id = m.id) = 7
+      """,
+      ["RM-#{n}".sql],
+    )? == 1
+  seen.push("six records of one person into their master at once, 10 times\n  -> #{tally(rounds)}; masters counting their seven records: #{right}")
+
+  # one review decided by two stewards at once: once
+  for decisions in [["merge", "merge"], ["merge", "separate"]]:
+    rounds = []
+    for n in 1..10:
+      m = if decisions.at(1) == "merge": 300 + n else: 400 + n
+      (a, b) = ("RX-#{m}", "RY-#{m}")
+      _ = post(session, records, person(a, m, false))
+      _ = post(session, records, person(b, m, false))
+      rv = review_of(db, a, b)?.or_error("no review between #{a} and #{b}")?
+      rounds.push(await together(session, decisions.map { |d| ("#{api}/reviews/#{rv}", json.obj([("decision", d.to_json), ("reason", "the race test".to_json)])) }.to_list))
+    twice = count(db, "SELECT count(*)::int AS n FROM (SELECT review_id FROM mdm.merge_event WHERE kind = 'steward' GROUP BY 1 HAVING count(*) > 1) x", [])?
+    seen.push("one review decided #{decisions.join(" and ")} at once, 10 times\n  -> #{tally(rounds)}; merged twice: #{twice}")
+  apart = count(
+    db,
+    """
+    SELECT count(*)::int AS n FROM mdm.review r JOIN mdm.person a ON a.id = r.a JOIN mdm.person b ON b.id = r.b
+    WHERE r.state = 'kept apart' AND a.master_id = b.master_id
+    """,
+    [],
+  )?
+  seen.push("  reviews kept apart whose records are in one master: #{apart}")
+
+  # a record added to a master as that master is merged into another
+  rounds = []
+  var together_after = 0
+  for n in 1..10:
+    m = 500 + n
+    _ = post(session, records, person("RD-#{m}", m, false))
+    first = person("RT-#{m}", m, true)
+    _ = post(session, records, first)
+    rv = review_of(db, "RD-#{m}", "RT-#{m}")?.or_error("no review for RT-#{m}")?
+    rounds.push(await together(session, [
+      (records, person("RU-#{m}", m, true)),
+      ("#{api}/reviews/#{rv}", json.obj([("decision", "merge".to_json), ("reason", "the race test".to_json)])),
+    ]))
+    together_after += 1 if count(db, "SELECT count(DISTINCT master_id)::int AS n FROM mdm.person WHERE id IN ($1, $2, $3)", ["RD-#{m}".sql, "RT-#{m}".sql, "RU-#{m}".sql])? == 1
+  seen.push("a record added to a master as it is merged into another, 10 times\n  -> #{tally(rounds)}; all three in one master: #{together_after}")
+
+  # a rule's join undone, and its record unmerged, at once: one of them
+  rounds = []
+  for n in 1..10:
+    m = 600 + n
+    _ = post(session, records, person("RV-#{m}", m, true))
+    _ = post(session, records, person("RW-#{m}", m, true))
+    e = db.query_one("SELECT id, kept FROM mdm.merge_event WHERE kind = 'auto' AND $1 = ANY(records)", ["RW-#{m}".sql])?
+    why = json.obj([("reason", "the race test".to_json)])
+    rounds.push(await together(session, [
+      ("#{api}/merges/#{e.int("id")?}/undo", why),
+      ("#{api}/masters/#{e.int("kept")?}/unmerge", json.obj([("record", "RW-#{m}".to_json), ("reason", "the race test".to_json)])),
+    ]))
+  seen.push("a rule's join undone and its record unmerged at once, 10 times\n  -> #{tally(rounds)}")
+
+  wrong = count(db, "SELECT count(*)::int AS n FROM mdm.master m WHERE records <> (SELECT count(*) FROM mdm.person p WHERE p.master_id = m.id)", [])?
+  empty = count(db, "SELECT count(*)::int AS n FROM mdm.master m WHERE NOT EXISTS (SELECT 1 FROM mdm.person p WHERE p.master_id = m.id)", [])?
+  seen.push("after it all: masters whose count of records is wrong: #{wrong}; masters with none: #{empty}")
+  Ok(seen)
+
+test "a made-up name for each number":
+  assert word(0) == "A"
+  assert word(25) == "Z"
+  assert word(26) == "Ba"
+  assert word(1) != word(27)

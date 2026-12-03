@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, GitMerge, MapPin, Scissors, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
+import { CheckCircle2, GitMerge, MapPin, Network, Scissors, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
 import { api, type MergeEvent, type Person } from '../api/client'
+import { ConfirmReason } from '../components/ConfirmReason'
 import { Button } from '../components/ui/button'
 import { useToast } from '../components/ui/toast'
 import { useSession } from '../auth'
@@ -22,20 +24,43 @@ function IdLine({ ids }: { ids: Person['ids'] }) {
   return <div className="mt-0.5 break-all font-mono text-[11px] font-normal text-ink-muted">{parts.join(' · ')}</div>
 }
 
-// Undoes a joining, and says what became of it.
+// Asks, then undoes a joining, and says what became of it: `ask` opens the
+// confirmation, which `dialog` is.
 function useUndo(master: number) {
+  const [asking, setAsking] = useState<{ event: number; what: string } | null>(null)
   const client = useQueryClient()
   const { toast } = useToast()
-  return useMutation({
-    mutationFn: (event: number) => api.undo(event),
+  const undo = useMutation({
+    mutationFn: ({ event, reason }: { event: number; reason: string }) => api.undo(event, reason),
     onSuccess: (done) => {
+      setAsking(null)
       toast({ title: 'Undone', description: done.how })
       client.invalidateQueries({ queryKey: ['master', master] })
       client.invalidateQueries({ queryKey: ['master-history', master] })
+      client.invalidateQueries({ queryKey: ['master-tree'] })
       client.invalidateQueries({ queryKey: ['summary'] })
     },
-    onError: (e) => toast({ title: 'Not undone', description: e instanceof Error ? e.message : String(e), variant: 'destructive' }),
   })
+  return {
+    ask: (event: number, what: string) => {
+      undo.reset()
+      setAsking({ event, what })
+    },
+    dialog: asking && (
+      <ConfirmReason
+        title="Undo merge"
+        subtitle={`Merge #${asking.event}`}
+        what={asking.what}
+        example="e.g. The records belong to different people."
+        confirm="Confirm undo"
+        merge={false}
+        pending={undo.isPending}
+        error={undo.error}
+        onConfirm={(reason) => undo.mutate({ event: asking.event, reason })}
+        onClose={() => setAsking(null)}
+      />
+    ),
+  }
 }
 
 function MasterLinkTo({ id }: { id: number | null }) {
@@ -105,13 +130,14 @@ function History({ master }: { master: number }) {
               <span className={cn('flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full', KIND_TONE[e.kind])}>{KIND_ICON[e.kind]}</span>
               <span className="min-w-0 flex-1">
                 <Said e={e} here={master} />
+                {e.reason && <span className="block break-words italic text-ink">“{e.reason}”</span>}
                 <span className="block text-xs text-ink-muted">
                   #{e.id} · {new Date(e.at_ms).toLocaleString()}
                   {e.reversed_by !== null && <> · undone by #{e.reversed_by}</>}
                 </span>
               </span>
               {mayDecide && e.kind === 'steward' && e.kept === master && e.reversed_by === null && (
-                <Button variant="outline" size="sm" onClick={() => undo.mutate(e.id)} disabled={undo.isPending}>
+                <Button variant="outline" size="sm" onClick={() => undo.ask(e.id, `This takes ${e.records.length} record${e.records.length === 1 ? '' : 's'} out of master #${master}, back to master #${e.gone}, and opens its review again.`)}>
                   <Undo2 className="h-3.5 w-3.5" /> Undo the merge
                 </Button>
               )}
@@ -119,6 +145,7 @@ function History({ master }: { master: number }) {
           ))}
         </ul>
       )}
+      {undo.dialog}
     </Card>
   )
 }
@@ -149,7 +176,13 @@ export default function MasterDetail() {
   ]
 
   return (
-    <Page title={master.name || 'No name'} subtitle={`Master record #${master.id}, joined from ${master.records} record${master.records === 1 ? '' : 's'}.`}>
+    <Page title={master.name || 'No name'} subtitle={`Master record #${master.id}, joined from ${master.records} record${master.records === 1 ? '' : 's'}.`}
+      actions={
+        <Link to={`/masters/${master.id}/tree`} className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-subtle">
+          <Network className="h-4 w-4" /> Merge tree
+        </Link>
+      }
+    >
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-1">
           <CardHeader><CardTitle>The master record</CardTitle></CardHeader>
@@ -223,8 +256,7 @@ export default function MasterDetail() {
                         variant="ghost"
                         size="sm"
                         className="ml-1"
-                        onClick={() => undo.mutate(join_event)}
-                        disabled={undo.isPending}
+                        onClick={() => undo.ask(join_event, `This takes ${r.id} out of master #${master.id}, into a master of its own, with a review for a steward.`)}
                         aria-label={`Split ${r.id} out`}
                         title="Split it out: a master of its own, for a steward to review"
                       >
@@ -239,6 +271,7 @@ export default function MasterDetail() {
         </Card>
         <History master={master.id} />
       </div>
+      {undo.dialog}
     </Page>
   )
 }

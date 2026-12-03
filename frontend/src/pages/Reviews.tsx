@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronLeft, ChevronRight, Keyboard, Split } from 'lucide-react'
 import { api, type Person, type Review } from '../api/client'
+import { ConfirmReason, type Side as MergeSide } from '../components/ConfirmReason'
 import { Card } from '../components/ui/card'
 import { Button } from '../components/ui/button'
 import { useToast } from '../components/ui/toast'
@@ -92,9 +93,18 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
   )
 }
 
+// a side of the pair, as the confirmation shows it
+const sideOf = (p: Person, master: number): MergeSide => ({
+  master,
+  name: fullName(p.first_name, p.last_name),
+  lines: [`Born ${formatDob(p.dob)}`, [titleCase(p.address), place(p.city_state)].filter((v) => v && v !== '—').join(', ') || 'No address', p.id],
+})
+
 export default function Reviews() {
   const [pageNo, setPageNo] = useState(1)
   const [active, setActive] = useState(0)
+  // the review a merge is being confirmed for
+  const [asking, setAsking] = useState<Review | null>(null)
   const { mayDecide } = useSession()
   const client = useQueryClient()
   const { toast } = useToast()
@@ -104,29 +114,45 @@ export default function Reviews() {
     placeholderData: keepPreviousData,
   })
   const decide = useMutation({
-    mutationFn: ({ id, d }: { id: number; d: 'merge' | 'separate' }) => api.decide(id, d),
-    onSuccess: (res, { d }) => {
-      toast({ title: d === 'merge' ? 'Merged' : 'Kept apart', description: res.result })
+    mutationFn: (id: number) => api.keepApart(id),
+    onSuccess: (res) => {
+      toast({ title: 'Kept apart', description: res.result })
       client.invalidateQueries()
     },
     onError: (e) => toast({ title: 'Not decided', description: e instanceof Error ? e.message : String(e), variant: 'destructive' }),
   })
+  const merge = useMutation({
+    mutationFn: ({ id, reason }: { id: number; reason: string }) => api.merge(id, reason),
+    onSuccess: (res) => {
+      setAsking(null)
+      toast({ title: 'Merged', description: res.result })
+      client.invalidateQueries()
+    },
+  })
+  const ask = (r: Review) => {
+    merge.reset()
+    setAsking(r)
+  }
   const reviews = data?.reviews ?? []
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE))
 
-  // j and k move between reviews; m merges, s keeps apart
+  // j and k move between reviews; m asks to merge, s keeps apart
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || decide.isPending || !mayDecide) return
+      if (e.target instanceof HTMLInputElement || asking || decide.isPending || !mayDecide) return
       const r = reviews[active]
       if (e.key === 'j') setActive((i) => Math.min(i + 1, reviews.length - 1))
       else if (e.key === 'k') setActive((i) => Math.max(i - 1, 0))
-      else if (r && e.key === 'm') decide.mutate({ id: r.id, d: 'merge' })
-      else if (r && e.key === 's') decide.mutate({ id: r.id, d: 'separate' })
+      else if (r && e.key === 'm') {
+        // or the m is typed as the reason
+        e.preventDefault()
+        ask(r)
+      }
+      else if (r && e.key === 's') decide.mutate(r.id)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [reviews, active, decide, mayDecide])
+  }, [reviews, active, asking, decide, mayDecide])
   useEffect(() => setActive((i) => Math.min(i, Math.max(reviews.length - 1, 0))), [reviews.length])
 
   return (
@@ -150,7 +176,7 @@ export default function Reviews() {
           <div className="space-y-4">
             {reviews.map((r, i) => (
               <div key={r.id} onMouseEnter={() => setActive(i)}>
-                <ReviewCard r={r} active={i === active} busy={decide.isPending} onDecide={(d) => decide.mutate({ id: r.id, d })} />
+                <ReviewCard r={r} active={i === active} busy={decide.isPending} onDecide={(d) => (d === 'merge' ? ask(r) : decide.mutate(r.id))} />
               </div>
             ))}
           </div>
@@ -163,6 +189,25 @@ export default function Reviews() {
             </div>
           </div>
         </>
+      )}
+      {asking && (
+        <ConfirmReason
+          title="Confirm merge"
+          subtitle={`Review #${asking.id}`}
+          what={asking.master_a === asking.master_b
+            ? `Both records are in master #${asking.master_a} already.`
+            : `Every record of master #${Math.max(asking.master_a, asking.master_b)} will move into master #${Math.min(asking.master_a, asking.master_b)}. It can be undone from the master's history or its merge tree.`}
+          sides={asking.master_a < asking.master_b
+            ? { goes: sideOf(asking.b, asking.master_b), stays: sideOf(asking.a, asking.master_a) }
+            : { goes: sideOf(asking.a, asking.master_a), stays: sideOf(asking.b, asking.master_b) }}
+          example="Describe why these are the same person…"
+          confirm="Confirm merge"
+          merge
+          pending={merge.isPending}
+          error={merge.error}
+          onConfirm={(reason) => merge.mutate({ id: asking.id, reason })}
+          onClose={() => setAsking(null)}
+        />
       )}
     </Page>
   )

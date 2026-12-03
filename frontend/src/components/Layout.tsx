@@ -9,6 +9,7 @@ import { cn } from '../lib/utils'
 
 const LABELS: Record<string, string> = {
   masters: 'Master records',
+  tree: 'Merge tree',
   reviews: 'Review queue',
   history: 'Decisions',
   match: 'Match a record',

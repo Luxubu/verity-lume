@@ -96,6 +96,19 @@ export interface MergeEvent {
   at_ms: number
   reverses: number | null
   reversed_by: number | null
+  // why, where a steward said
+  reason: string | null
+}
+
+// A master's tree, flat: each record with the steward's merges it came
+// through, the one into its own first master first, and a rule's join.
+export interface MergeTree {
+  master: Master
+  records: { record: Person; path: number[]; join: number | null }[]
+  // the events the paths and joins name
+  events: MergeEvent[]
+  // what was unmerged and is elsewhere now, and the review that would bring it back
+  out: { event: MergeEvent; master: Master; review: number | null }[]
 }
 
 export interface Review {
@@ -242,8 +255,23 @@ export class ApiError extends Error {
   }
 }
 
+// No answer at all, which fetch says only as "Failed to fetch".
+export class ServiceDown extends Error {
+  constructor() {
+    super("The service isn't running, or can't be reached from here.")
+  }
+}
+
+async function reach(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch('/api' + path, init)
+  } catch (e) {
+    throw e instanceof TypeError ? new ServiceDown() : e
+  }
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch('/api' + path, {
+  const resp = await reach(path, {
     ...init,
     headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
   })
@@ -264,7 +292,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 async function send_file<T>(path: string, file: File): Promise<T> {
   const form = new FormData()
   form.append('file', file)
-  const resp = await fetch('/api' + path, { method: 'POST', body: form })
+  const resp = await reach(path, { method: 'POST', body: form })
   const text = await resp.text()
   if (!resp.ok) {
     let message = text
@@ -305,10 +333,13 @@ export const api = {
   survivorship: () => call<{ policy: Policy; sources: string[] }>('/survivorship'),
   setSurvivorship: (p: Policy) => call<{ policy: Policy; changed: number }>('/survivorship', { method: 'PUT', body: JSON.stringify(p) }),
   masterHistory: (id: number) => call<MergeEvent[]>(`/masters/${id}/history`),
-  undo: (event: number) => call<{ event: number; master: number; how: string }>(`/merges/${event}/undo`, { method: 'POST' }),
+  masterTree: (id: number) => call<MergeTree>(`/masters/${id}/tree`),
+  unmerge: (id: number, what: { record: string } | { event: number }, reason: string) => post<{ event: number; master: number; how: string }>(`/masters/${id}/unmerge`, { ...what, reason }),
+  undo: (event: number, reason: string) => post<{ event: number; master: number; how: string }>(`/merges/${event}/undo`, { reason }),
   person: (id: string) => call<Person>(`/people/${encodeURIComponent(id)}`),
   reviews: (limit: number, offset: number) => call<{ total: number; reviews: Review[] }>(`/reviews?limit=${limit}&offset=${offset}`),
-  decide: (id: number, decision: 'merge' | 'separate') => post<{ result: string }>(`/reviews/${id}`, { decision }),
+  merge: (review: number, reason: string) => post<{ result: string }>(`/reviews/${review}`, { decision: 'merge', reason }),
+  keepApart: (review: number) => post<{ result: string }>(`/reviews/${review}`, { decision: 'separate' }),
   history: (limit = 100) => call<Decided[]>(`/history?limit=${limit}`),
   match: (r: NewRecord) => post<MatchResult>('/match', r),
   add: (r: NewRecord) => post<Added>('/records', r),

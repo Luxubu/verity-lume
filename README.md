@@ -75,6 +75,13 @@ tried in their order:
 | 10 | a carrier and a member id, a birth date and both names | merge |
 | 15 | a carrier and an account, a ZIP, a birth date, and a first name close but not the same | a steward |
 
+Many records at once — a load, a batch, a row fixed in quarantine — are
+merged as Verity's bulk clustering merges them: a rule that may merge joins
+two when every exact field is the same and a fuzzy one sounds the same and
+is near enough, whatever the pair scores. A record sent alone to
+`POST /api/records` is merged by its score, as Verity's API does; so "Jon"
+and "John" with one SSN and birth date merge in a batch, and alone do not.
+
 A record is found by an `MBI`, a `HICN` and a `CARRIER_MEMBER` key, as
 Verity's server files one. Rule 15's pairs share none of those, nor a
 first name and birth date — that is what makes them close — so a carrier
@@ -121,6 +128,22 @@ A steward may undo either, as Verity's unmerge does:
 
 Only what is still where the joining put it can be taken back; an undoing
 is kept too, and is not itself undone.
+
+A master's *Merge tree* draws the same: the master, and an arrow into it
+from each record and each group of them that merged into it, by which rule
+and score, or which steward. Looking at a node lights its way to the
+master. A steward takes out any record, the first one too, or a group, with
+*Unmerge*: pointing at the button shows what would leave, and what left
+stays in the tree, dashed, with *Merge back* where a review would bring it.
+A group comes back under its old number if that is free; a record is a
+master of its own. In the API: `GET /api/masters/<id>/tree` and
+`POST /api/masters/<id>/unmerge`.
+
+The app asks before it merges or unmerges, wherever a steward does either:
+it says what will happen, shows a merge's two masters, the one that goes
+and the one that stays, and wants a reason, as Verity does. The reason is
+kept with the event, in the master's history. Through the API it is
+optional, as Verity's is.
 
 ## What changed, as it happens
 
@@ -190,7 +213,7 @@ answered; its page shows how far it has got. Each row is checked first:
   digits is kept as no ZIP, as Verity keeps it);
 - an id no record has already.
 
-A row that passes is kept, scored and merged as any record is: into a
+A row that passes is kept, and merged as Verity's batches merge: into a
 master, or a master of its own, put to a steward if a rule finds it like
 another. A row that fails waits in quarantine with the reasons, for a
 steward to fix — it is checked again — or drop. An SSN is never kept as it
@@ -237,6 +260,15 @@ beyond this machine, it wants `MDM_SSN_SALT`, a salt for SSNs of its own,
 and will not start without one; reached through HTTPS, its session cookie
 goes back only that way.
 
+**Many at once** — batches side by side, stewards at once, more than one
+instance — change masters one at a time where they meet, as Verity's
+staging worker does: a record being added holds its block keys and its id
+(`pg_advisory_xact_lock`), so two records of one person sent together are
+compared, not made two masters; and every change holds the masters it
+changes (`FOR UPDATE`), then the review or merge event, always in that
+order. A review decided twice at once is decided once, the second told it
+was (409); a record sent twice at once is kept once (409).
+
 **It logs** each request it answers — method, path, status, milliseconds —
 and each batch it reads, to standard error. `LUME_LOG=debug` adds the web
 app's own files, `LUME_LOG=warning` keeps only what is wrong, and
@@ -259,8 +291,12 @@ scripts/test.sh
 runs the Lume code's tests (Verity's own unit tests among them), builds the
 web app, and has the service answer its own client: every route of the API
 and the app's pages, as an admin and as a viewer, compared with
-`tests/check.expected`. It loads the
-records afresh into the schema `mdm`.
+`tests/check.expected`. Then `lume run -- race` sends requests at the same
+moment, from tasks of their own (`race.lume`): two records of one person,
+one record twice, six into one master, a review decided by two stewards, a
+record added as its master is merged away, a join undone and unmerged at
+once; what came of each is compared with `tests/race.expected`. Each loads
+the records afresh into the schema `mdm`.
 
 ## Where it came from
 

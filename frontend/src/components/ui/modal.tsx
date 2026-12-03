@@ -17,8 +17,14 @@ export function Modal({ title, subtitle, onClose, children, footer }: {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm" onClick={onClose} />
+    <div className="fixed inset-0 z-50 !m-0 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
+      <div
+        className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm"
+        // not a double click's second, whose first opened it: nor may it take
+        // the focus from the body
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => { if (e.detail < 2) onClose() }}
+      />
       <div className="relative z-10 flex max-h-full w-full max-w-md flex-col rounded-2xl bg-surface shadow-modal">
         <div className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border px-6 pb-4 pt-5">
           <div className="min-w-0">

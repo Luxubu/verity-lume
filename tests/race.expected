@@ -1,0 +1,16 @@
+two records of one person sent at once, 20 times
+  -> 201 and 201: 20; in one master: 20
+one record sent twice at once, 20 times
+  -> 201 and 409: 20; kept: 20
+six records of one person into their master at once, 10 times
+  -> 201 and 201 and 201 and 201 and 201 and 201: 10; masters counting their seven records: 10
+one review decided merge and merge at once, 10 times
+  -> 200 and 409: 10; merged twice: 0
+one review decided merge and separate at once, 10 times
+  -> 200 and 409: 10; merged twice: 0
+  reviews kept apart whose records are in one master: 0
+a record added to a master as it is merged into another, 10 times
+  -> 200 and 201: 10; all three in one master: 10
+a rule's join undone and its record unmerged at once, 10 times
+  -> 201 and 409: 10
+after it all: masters whose count of records is wrong: 0; masters with none: 0
