@@ -309,6 +309,10 @@ never `LUME_PG_URL`'s: `VERITY_TEST_PG_URL`'s, or else `verity_lume_test` in
 the Docker PostgreSQL above, made the first time. `check` and `race` refuse
 a database whose records a test did not load.
 
+GitHub runs the same on every push to `main` and every pull request
+(`.github/workflows/test.yml`); it needs the secret `LUME_REPO_TOKEN`, as
+[docs/DEPLOY.md](docs/DEPLOY.md#the-tests-on-github) says.
+
 ## Where it came from
 
 The matching is ported from Verity's `crates/match-rules`: normalizing, the

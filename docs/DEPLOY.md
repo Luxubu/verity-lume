@@ -55,7 +55,27 @@ Username for 'https://github.com'`. The first build takes some minutes —
 Rust's crates and the compiler are built — and later ones only what changed.
 
 A newer Lume is a new tag in `lume.toml` (and `LUME_TAG` in the
-Dockerfile), then `lume update` to move `lume.lock` on.
+Dockerfile and in `.github/workflows/test.yml`), then `lume update` to move
+`lume.lock` on.
+
+## The tests on GitHub
+
+`.github/workflows/test.yml` runs `scripts/test.sh` on every push to `main`
+and every pull request, against a PostgreSQL of its own. It too clones
+Lume, so the repository needs a secret that can read Luxubu/lume:
+
+1. On GitHub, Settings → Developer settings → Fine-grained tokens → Generate
+   new token. Resource owner: Luxubu; repository access: only
+   Luxubu/lume; permissions: Contents, read-only. Give it an expiry, and
+   note it, for it must be renewed then.
+2. In Luxubu/verity-lume, Settings → Secrets and variables → Actions → New
+   repository secret, named `LUME_REPO_TOKEN`, the token its value.
+
+Without it the run stops at its first step and says so. A pull request
+from a fork is given no secrets, and stops there too.
+
+The first run builds Lume's compiler and Rust's crates, some ten minutes;
+later ones keep them, and take a few.
 
 ## On this machine: Docker Compose
 

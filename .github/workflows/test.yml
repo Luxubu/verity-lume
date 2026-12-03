@@ -1,0 +1,129 @@
+# scripts/test.sh, for every push to main and every pull request: the Lume
+# code's tests, the web app built, the service asked by its own client, and
+# requests sent at the same moment, each compared with what was recorded.
+#
+# Lume's repository is private. The secret LUME_REPO_TOKEN is a GitHub token
+# that can read it (fine-grained: Contents, read-only, on Luxubu/lume); git
+# uses it to clone the compiler and fetch Lume's packages, and only in the
+# steps that do that.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      LUME_TAG: v1.10.0
+      # the PostgreSQL the README runs, as the expected files were recorded
+      # on: its text sorts as en_US.utf8's does
+      VERITY_TEST_PG_URL: postgresql://lume:lume@127.0.0.1:5440/verity_lume_test
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lume
+          POSTGRES_PASSWORD: lume
+          POSTGRES_DB: verity_lume_test
+        ports:
+          - 127.0.0.1:5440:5432
+        options: >-
+          --health-cmd "pg_isready -U lume -d verity_lume_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: A token for Lume's repository
+        env:
+          LUME_REPO_TOKEN: ${{ secrets.LUME_REPO_TOKEN }}
+        run: |
+          if [ -z "$LUME_REPO_TOKEN" ]; then
+            echo "::error::Set the repository secret LUME_REPO_TOKEN: a GitHub token that can read Luxubu/lume (Contents, read-only). docs/DEPLOY.md says how."
+            exit 1
+          fi
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      # the compiler, built once for each release of Lume
+      - name: Lume's compiler, cached
+        id: compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/lume
+          key: ${{ runner.os }}-lume-compiler-${{ env.LUME_TAG }}
+
+      - name: Lume's compiler, built
+        if: steps.compiler.outputs.cache-hit != 'true'
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.LUME_REPO_TOKEN }}@github.com/Luxubu/lume.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/Luxubu/lume
+        run: |
+          git clone --depth 1 --branch "$LUME_TAG" https://github.com/Luxubu/lume "$RUNNER_TEMP/lume"
+          "$RUNNER_TEMP/lume/install.sh" "$HOME/.local/bin"
+
+      - name: Lume on the PATH
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/lume" --version
+
+      # Lume's packages, the crates they and this program build with, and
+      # this program's builds: kept between runs, moved on when lume.lock does
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.lume/git
+            ~/.cache/lume
+            .lume
+          key: ${{ runner.os }}-build-${{ env.LUME_TAG }}-${{ hashFiles('lume.lock', 'lume.toml') }}-${{ hashFiles('*.lume') }}
+          restore-keys: |
+            ${{ runner.os }}-build-${{ env.LUME_TAG }}-${{ hashFiles('lume.lock', 'lume.toml') }}-
+            ${{ runner.os }}-build-${{ env.LUME_TAG }}-
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # the lockfile was made on a Mac, and names only the Mac's builds of
+      # rollup and esbuild (npm/cli#4828): this machine's are added, at the
+      # same versions, as the Dockerfile adds them
+      - name: The web app's packages
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          arch=$(node -p "process.arch")
+          npm install --no-save --no-audit --no-fund \
+            "@rollup/rollup-linux-$arch-gnu@$(node -p "require('rollup/package.json').version")" \
+            "@esbuild/linux-$arch@$(node -p "require('esbuild/package.json').version")"
+
+      - name: scripts/test.sh
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.LUME_REPO_TOKEN }}@github.com/Luxubu/lume.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/Luxubu/lume
+        run: scripts/test.sh
+
+      - name: What failed, in full
+        if: failure()
+        run: |
+          for f in /tmp/verity-lume-*.log; do
+            [ -f "$f" ] && { echo "== $f"; tail -40 "$f"; }
+          done
