@@ -119,6 +119,37 @@ trusted sources:
   goes to the first record by id, and a missing value is still no vote; a
   test holds it to `most`. Past 64 records, a master is counted as before.
 
+### Read on four threads, with jemalloc: 40 s to 30 s
+
+Three loads of each, taken in turn, on the slower machine; the masters,
+reviews, block keys and history are the same to the row, and so is the
+report:
+
+| step | before | now |
+|---|---:|---:|
+| the file read and normalized | 8.9 s | 3.1 s |
+| block keys kept | 9.1 s | 7.7 s |
+| pairs found and judged | 3.9 s | 2.7 s |
+| golden records made, masters and records kept | 11.8 s | 10.0 s |
+| indexes and keys made | 5.0 s | 5.7 s |
+| **all of it** | **40.1 s** | **30.2 s** |
+| memory at most | 1.01 GB | 1.01 GB |
+
+- **An SSN's digits and an address's letters are kept as characters.**
+  Each was made a string of its own and the strings joined, and the hash
+  was written out a byte at a time with `format!`: the SSN's hash took 2.2 s
+  of the million, the address 1.6 s. Now 0.55 s and 0.78 s; tests hold the
+  hash to SHA-256 worked out elsewhere, and the address to what it was.
+- **The rows are made records a part at a time**, 50,000 rows each, every
+  part on a thread of its own while the next is read (`store.read_csv`).
+  The parts are joined in the file's order, moved rather than copied.
+- **The program's memory comes from jemalloc** (`main.allocator`). On four
+  threads the file at first took 5.8 s, hardly less than on one: the rows'
+  text is made on the reading thread and let go on another, and glibc's
+  allocator takes a lock for each. With jemalloc the reading thread runs
+  as fast as alone, 2.4 s of parsing, and the records are made beneath it;
+  every step that makes and lets go of much text gained as well.
+
 ## A file into a million records
 
 A batch — an upload, or `lume run -- batch <file> <source>` — checks each
@@ -240,7 +271,7 @@ machine, are not the same work, so set side by side with care:
 
 | | Verity (Rust, SQL) | verity-lume (Lume) |
 |---|---|---|
-| a million records loaded afresh | 361.5 s: normalized in SQL (135.6 s), block keys (102.5 s), candidate pairs (92.0 s) — a CIL file of 2 million rows to a million records, and no clustering | 40 s: read, normalized, keyed, pairs found and scored, masters made and kept |
+| a million records loaded afresh | 361.5 s: normalized in SQL (135.6 s), block keys (102.5 s), candidate pairs (92.0 s) — a CIL file of 2 million rows to a million records, and no clustering | 30 s: read, normalized, keyed, pairs found and scored, masters made and kept |
 | clustering in memory | 549,000 records a second (38,930 records) | the plan of 471,560 masters from 987,310 matches in 0.8 s |
 | a delta, a row at a time | 24 records a second, which its own page calls stale, before its batched candidate fetch; its projection for a million a day is ~45 minutes, ~370 a second | 319 a second into a million records, each row its own transaction |
 

@@ -48,8 +48,19 @@ import ingest
 import feed
 import feed.Feed
 import race
+import rust.tikv_jemallocator
 
 APP = "frontend/dist"
+
+# The program's memory comes from jemalloc. A record's text is made on one
+# thread and let go on another, and glibc's allocator takes a lock for each:
+# reading a million records on four threads took it twice as long as on one.
+def allocator -> Str = rust:
+  {
+    #[global_allocator]
+    static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+    String::from("jemalloc")
+  }
 
 # the longest body read whole; an upload, or a longer body, is saved as it
 # arrives
@@ -422,7 +433,7 @@ def database_name(url: Str) -> Str:
 
 async def load(db: Db, path: Str) -> () or Error:
   t = Time.now_ms
-  people = store.read_csv(path)?
+  people = (await store.read_csv(path))?
   log.info("file read and normalized", [("ms", Time.now_ms - t), ("rss_kb", store.rss_kb()), ("records", people.len)])
   report((await store.load(db, people))?)
   log.info("loaded", [("ms", Time.now_ms - t)])
@@ -494,7 +505,7 @@ async def main -> () or Error:
     ["race"] ->
       # the records afresh, without their report: only what the race found
       may_load(db, url, "race", false)?
-      _ = (await store.load(db, store.read_csv("data/people.csv")?))?
+      _ = (await store.load(db, (await store.read_csv("data/people.csv"))?))?
       store.mark_for_tests(db)?
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("race-")

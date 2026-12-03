@@ -20,3 +20,4 @@ log = { git = "https://github.com/Luxubu/lume", tag = "v1.10.0" }
 rphonetic = "=3.0.6"
 sha2 = "0.10"
 regex = "1"
+tikv-jemallocator = "0.6"

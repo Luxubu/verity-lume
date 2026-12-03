@@ -185,11 +185,13 @@ def keyed(p: Person, place: Int, var tagged: [(Int, Int)]) -> [[postgres.Value]]
   ks.map { |k| [k.sql, p.id.sql] }.to_list
 
 # The records of a CSV file with Verity's columns, normalized, the file read
-# a row at a time.
-pub def read_csv(path: Str) -> [Person] or Error:
+# a row at a time. The rows are made records a part at a time, each part on
+# a thread of its own while the next is read; the parts are kept in order.
+pub async def read_csv(path: Str) -> [Person] or Error:
   var header: [Str] = []
   var at: [Int] = []
-  var out: [Person] = []
+  var part: [[Str]] = []
+  var parts: [Task[[Person]]] = []
   for got in csv.each(path):
     (line, r) = got?
     if header.empty?:
@@ -201,9 +203,35 @@ pub def read_csv(path: Str) -> [Person] or Error:
         at.push(first_column(header, names))
       next
     return Error("#{path}: line #{line} has #{r.len} fields, and the header has #{header.len}") if r.len != header.len
-    p = person.with_ssn(r.at(at.at(0)), r.at(at.at(1)), r.at(at.at(2)), r.at(at.at(3)), r.at(at.at(4)), r.at(at.at(5)), r.at(at.at(6)), r.at(at.at(7)), r.at(at.at(8)))
-    out.push(person.with_ids(p, person.ids_of(cell(r, at, 9), cell(r, at, 10), cell(r, at, 11), cell(r, at, 12), cell(r, at, 13), cell(r, at, 14))))
-  out
+    part.push(r)
+    if part.len == PART:
+      rows = taken(part)
+      parts.push(spawn: people_of(rows, at))
+  rows = taken(part)
+  parts.push(spawn: people_of(rows, at))
+  var done = await parts
+  joined(done)
+
+# rows a part of the file holds at a time
+PART = 50000
+
+# The rows gathered so far, handed over without a copy; none are left.
+def taken(var rows: [[Str]]) -> [[Str]]:
+  all: [[Str]] = rust:
+    std::mem::take(rows)
+  all
+
+# The parts' records as one list, in order, moved rather than copied.
+def joined(var parts: [[Person]]) -> [Person]:
+  all: [Person] = rust:
+    std::mem::take(parts).into_iter().flatten().collect::<Vec<_>>()
+  all
+
+def people_of(rows: [[Str]], at: [Int]) -> [Person] = rows.map { |r| person_of_row(r, at) }.to_list
+
+def person_of_row(r: [Str], at: [Int]) -> Person:
+  p = person.with_ssn(r.at(at.at(0)), r.at(at.at(1)), r.at(at.at(2)), r.at(at.at(3)), r.at(at.at(4)), r.at(at.at(5)), r.at(at.at(6)), r.at(at.at(7)), r.at(at.at(8)))
+  person.with_ids(p, person.ids_of(cell(r, at, 9), cell(r, at, 10), cell(r, at, 11), cell(r, at, 12), cell(r, at, 13), cell(r, at, 14)))
 
 # where the first of `names` is in a header; -1 for none of them
 def first_column(header: [Str], names: [Str]) -> Int:
