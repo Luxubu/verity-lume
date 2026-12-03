@@ -111,6 +111,14 @@ export interface MergeTree {
   out: { event: MergeEvent; master: Master; review: number | null }[]
 }
 
+// One field's part in how likely a review's pair is one person: its weight in
+// bits, above nought for one person and below for two.
+export interface Evidence {
+  field: string
+  level: 'same' | 'close' | 'different'
+  weight: number
+}
+
 export interface Review {
   id: number
   rule: string
@@ -119,7 +127,13 @@ export interface Review {
   b: Person
   master_a: number
   master_b: number
+  // the chance the two are one person; null for a review from before the
+  // records were loaded with a model
+  likelihood: number | null
+  evidence: Evidence[]
 }
+
+export type ReviewOrder = 'likeliest' | 'unlikeliest'
 
 export interface Decided {
   id: number
@@ -337,7 +351,8 @@ export const api = {
   unmerge: (id: number, what: { record: string } | { event: number }, reason: string) => post<{ event: number; master: number; how: string }>(`/masters/${id}/unmerge`, { ...what, reason }),
   undo: (event: number, reason: string) => post<{ event: number; master: number; how: string }>(`/merges/${event}/undo`, { reason }),
   person: (id: string) => call<Person>(`/people/${encodeURIComponent(id)}`),
-  reviews: (limit: number, offset: number) => call<{ total: number; reviews: Review[] }>(`/reviews?limit=${limit}&offset=${offset}`),
+  reviews: (limit: number, offset: number, order: ReviewOrder = 'likeliest') =>
+    call<{ total: number; reviews: Review[] }>(`/reviews?limit=${limit}&offset=${offset}&order=${order}`),
   merge: (review: number, reason: string) => post<{ result: string }>(`/reviews/${review}`, { decision: 'merge', reason }),
   keepApart: (review: number) => post<{ result: string }>(`/reviews/${review}`, { decision: 'separate' }),
   history: (limit = 100) => call<Decided[]>(`/history?limit=${limit}`),

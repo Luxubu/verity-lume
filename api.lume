@@ -18,7 +18,8 @@
 #   GET  /api/people/<id>             one record, as it was kept
 #   POST /api/match                   a record as JSON: the records it may be
 #   POST /api/records                 a record as JSON, kept: merged, or a master of its own
-#   GET  /api/reviews?limit=&offset=  the pairs a steward is to decide, the likeliest first
+#   GET  /api/reviews?limit=&offset=&order=  the pairs a steward is to decide, the likeliest to be one
+#                                     person first; `order=unlikeliest` the least likely first
 #   POST /api/reviews/<id>            {"decision": "merge"} or {"decision": "separate"}; a merge, {"reason"?}
 #   GET  /api/history?limit=          a steward's decisions, the latest first
 #   POST /api/login                   {"username", "password"}: a session, in a cookie
@@ -186,6 +187,10 @@ def review_json(r: store.Review) -> Json =
   json.obj([
     ("id", r.id.to_json), ("rule", r.rule.to_json), ("score", round3(r.score).to_json),
     ("a", person_json(r.a)), ("b", person_json(r.b)), ("master_a", r.ma.to_json), ("master_b", r.mb.to_json),
+    ("likelihood", r.weighed.map { |w| round3(w.likelihood) }.to_json),
+    # each field's part in it, in bits: above nought for one person, below for two
+    ("evidence", r.weighed.map { |w| w.evidence.map { |e|
+      json.obj([("field", e.field.to_json), ("level", e.level.to_json), ("weight", ((e.weight * 10.0).round / 10.0).to_json)]) }.to_list }.or([]).to_json),
   ])
 
 def pass_json(id: Str, master: Int, p: Pass) -> Json =
@@ -414,7 +419,8 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
             Error(e) if e.message.contains?("already") -> problem(409, e.message)
             Error(e) -> problem(500, e.message)
     ("GET", ["reviews"]) ->
-      page = store.reviews(db, number(req, "limit", 20, 100).max(1), number(req, "offset", 0, 1000000))
+      order = if http.value(req.params.or([]), "order") == Some("unlikeliest"): store.Order.Unlikeliest else: store.Order.Likeliest
+      page = store.reviews(db, number(req, "limit", 20, 100).max(1), number(req, "offset", 0, 1000000), order)
       ok_json(page.map { |rs, total| json.obj([("total", total.to_json), ("reviews", rs.map(review_json).to_list.to_json)]) })
     ("POST", ["reviews", id]) ->
       match (id.to_int, req.json.and_then { |d| Decide.from_json(d) }):

@@ -116,9 +116,12 @@ Everything else did what `postgres.md` says, the first time:
   birth date still meets rule 16" shows it. Every other rule's minimum is
   0.95, above what is left without the birth date.
 - **Most ZIPs in `test_10k.csv` are not ZIPs.** Two thirds of them (69%)
-  have three or four digits: leading zeros lost somewhere. They normalize to no ZIP, and every
-  rule that wants one cannot judge them. Here, 1,342 of 1,929 pairs matched
-  by rule 6 only because it is the one address rule without a ZIP.
+  have three or four digits: leading zeros lost somewhere. They normalized to no ZIP, and every
+  rule that wants one could not judge them: 1,342 of 1,929 pairs matched
+  by rule 6 only because it is the one address rule without a ZIP. A ZIP of
+  four digits now gets its zero back (one of three could have lost one zero
+  or two, and stays no ZIP), and the address rules judge a third of the
+  records more.
 - **Block keys.** `block_keys.rs` makes eleven kinds of key. The server
   files records under three (`ingest.rs`) and says why: the others found
   only pairs the rules turn down. This port follows the server. With the

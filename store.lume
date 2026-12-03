@@ -11,10 +11,13 @@ import person.Person
 import rules
 import cluster
 import cluster.Scored
+import pairs
 import log
 import survive
 import survive.Policy
 import feed
+import triage
+import triage.Model
 
 SCHEMA = """
   DROP SCHEMA IF EXISTS mdm CASCADE;
@@ -58,7 +61,18 @@ SCHEMA = """
     rule       text NOT NULL,
     score      double precision NOT NULL,
     state      text NOT NULL DEFAULT 'open',
-    decided_at timestamptz
+    decided_at timestamptz,
+    -- the chance the two are one person (triage.lume), the likeliest first
+    likelihood double precision
+  );
+  -- what a load learned of how one person's records compare (triage.lume):
+  -- for each field and level, `m` and `u`; field -1 is the share of the
+  -- pairs found that are one person, in `m`
+  CREATE TABLE mdm.triage_model (
+    field int NOT NULL,
+    level int NOT NULL,
+    m     double precision NOT NULL,
+    u     double precision NOT NULL
   );
   -- each time records came together, and each time it was undone: a rule
   -- joining a record to a master (`auto`), a steward joining two masters
@@ -113,21 +127,62 @@ SCHEMA = """
 
 # What the records' tables are kept by, made once they are loaded: an index
 # made at once is many times quicker than one kept up a row at a time, and
-# so is a key checked once over a whole table.
-KEYS = """
+# so is a key checked once over a whole table. A load makes them in three
+# lanes at once, each on a connection of its own, and then the block table's
+# key, which waits for both the person table's and the block table's index:
+# a key and an index on one table lock each other out.
+PERSON_KEYS = """
   ALTER TABLE mdm.person ADD PRIMARY KEY (id);
   ALTER TABLE mdm.person ADD FOREIGN KEY (master_id) REFERENCES mdm.master (id);
   CREATE INDEX person_master ON mdm.person (master_id);
-  CREATE INDEX block_key ON mdm.block (key);
-  CREATE INDEX merge_event_kept ON mdm.merge_event (kept);
-  CREATE INDEX merge_event_gone ON mdm.merge_event (gone);
-  ALTER TABLE mdm.block ADD FOREIGN KEY (person_id) REFERENCES mdm.person (id);
   ALTER TABLE mdm.review ADD FOREIGN KEY (a) REFERENCES mdm.person (id);
   ALTER TABLE mdm.review ADD FOREIGN KEY (b) REFERENCES mdm.person (id);
   ANALYZE mdm.person;
-  ANALYZE mdm.block;
+  """
+
+BLOCK_INDEX = """
+  CREATE INDEX block_key ON mdm.block (key);
+  """
+
+EVENT_KEYS = """
+  CREATE INDEX merge_event_kept ON mdm.merge_event (kept);
+  CREATE INDEX merge_event_gone ON mdm.merge_event (gone);
   ANALYZE mdm.master;
   """
+
+BLOCK_KEY = """
+  ALTER TABLE mdm.block ADD FOREIGN KEY (person_id) REFERENCES mdm.person (id);
+  ANALYZE mdm.block;
+  """
+
+# all of them, one after another, for tables made empty
+KEYS = PERSON_KEYS + BLOCK_INDEX + EVENT_KEYS + BLOCK_KEY
+
+# Makes the keys and indexes of tables just loaded, the lanes at once.
+async def keep_keys(db: Db) -> () or Error:
+  lanes = [PERSON_KEYS, BLOCK_INDEX, EVENT_KEYS].map { |sql| spawn: db.batch(sql) }.to_list
+  for done in await lanes:
+    done?
+  db.batch(BLOCK_KEY)
+
+# Files every record under its keys, each key worked out once: sent to the
+# block table as a chain walked as it is sent, and kept as a number with the
+# record's place in the order of the ids for pairs.tagged. How many keys
+# there are, and those numbers. Sending parts from other threads while the
+# next was worked out was tried: the golden records then took 4 s longer,
+# more than the overlap saved.
+def file_keys(db: Db, people: [Person], rank: [Int]) -> (Int, [(Int, Int)]) or Error:
+  var tagged: [(Int, Int)] = []
+  sent = db.copy("mdm.block (key, person_id)", people.enumerate.flat_map { |i, p| keyed(p, rank.at(i), tagged) })?
+  Ok((sent, tagged))
+
+# A record's keys as rows of the block table, each kept in `tagged` as well,
+# as a number with the record's place.
+def keyed(p: Person, place: Int, var tagged: [(Int, Int)]) -> [[postgres.Value]]:
+  ks = p.block_keys
+  for k in ks:
+    tagged.push((pairs.key_hash(k), place))
+  ks.map { |k| [k.sql, p.id.sql] }.to_list
 
 # The records of a CSV file with Verity's columns, normalized, the file read
 # a row at a time.
@@ -197,16 +252,21 @@ pub struct Loaded:
 # Starts afresh with these records: files them under their keys, judges every
 # pair that shares one as Verity's bulk load does (rules.bulk), joins what may
 # be merged into master records, and keeps the pairs a steward is to decide.
-pub def load(db: Db, people: [Person]) -> Loaded or Error:
+pub async def load(db: Db, people: [Person]) -> Loaded or Error:
   var t = Time.now_ms
   db.batch(SCHEMA)?
-  # the block keys first, on a table with no index yet: the pairs come from them
-  # made as they are sent: a million records have millions of keys
-  keys = db.copy("mdm.block (key, person_id)", people.flat_map { |p| p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list })?
-  t = took("block keys kept", t, [("keys", keys)])
-  judged = judge(db, people)?
-  t = took("pairs found and judged", t, [("pairs", judged.pairs), ("matched", judged.scored.len)])
   order = people.enumerate.map { |i, _| i }.to_list.sort_by { |i| people.at(i).id }
+  var rank: [Int] = order.map { |_| 0 }.to_list
+  for k, i in order.enumerate:
+    rank[i] = k
+  # the block keys first, on a table with no index yet: the pairs come from them
+  (keys, tagged) = file_keys(db, people, rank)?
+  t = took("block keys kept", t, [("keys", keys)])
+  judged = judge(people, order, tagged)
+  t = took("pairs found and judged", t, [("pairs", judged.pairs), ("matched", judged.scored.len)])
+  # what one person's records have in common, learned from the pairs found
+  model = triage.train(judged.patterns, judged.merged, judged.apart, triage.chance(people, CHANCE_PAIRS))
+  t = took("pairs weighed", t, [("one_person", model.prior), ("patterns", judged.patterns.len)])
   plan = cluster.plan(order, judged.scored)
   t = took("masters planned", t, [("masters", plan.masters.len)])
   policy = survive.policy(db)?
@@ -223,7 +283,9 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
     # each record with its master already: no row is written twice
     tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS})",
       people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by.at(i).sql] + id_fields(p) })?
-    tx.copy("mdm.review (a, b, rule, score)", plan.reviews.map { |s| [people.at(s.a).id.sql, people.at(s.b).id.sql, s.pass.rule.sql, s.pass.score.sql] })?
+    tx.copy("mdm.review (a, b, rule, score, likelihood)", plan.reviews.map { |s|
+      [people.at(s.a).id.sql, people.at(s.b).id.sql, s.pass.rule.sql, s.pass.score.sql, triage.weigh(model, people.at(s.a), people.at(s.b)).likelihood.sql] })?
+    tx.copy("mdm.triage_model (field, level, m, u)", model_rows(model))?
     # each record a rule joined to its master, as an event that may be undone
     tx.copy("mdm.merge_event (kind, kept, records, rule, made_by)",
       people.enumerate.filter { |i, _| plan.joined_by.at(i) != None }.map { |i, p| ["auto".sql, master_of_record.at(i).sql, [p.id].sql, plan.joined_by.at(i).sql, "the load".sql] })?
@@ -231,9 +293,48 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
     feed.note(tx, "records.loaded", [("records", people.len), ("masters", plan.masters.len), ("reviews", plan.reviews.len)])
   kept?
   t = took("golden records made, masters and records kept", t, [])
-  db.batch(KEYS)?
+  (await keep_keys(db))?
   took("indexes and keys made", t, [])
   Ok(Loaded(records: people.len, keys: keys, pairs: judged.pairs, masters: plan.masters.len, reviews: plan.reviews.len, verdicts: judged.verdicts))
+
+# How many pairs picked at random `u` is counted over: enough that a level
+# one pair in a thousand is in is counted a hundred times or more.
+CHANCE_PAIRS = 200000
+
+# The model as rows of mdm.triage_model: the share first, as field -1.
+def model_rows(model: Model) -> [[postgres.Value]]:
+  var rows: [[postgres.Value]] = [[(-1).sql, 0.sql, model.prior.sql, (1.0 - model.prior).sql]]
+  for i, m in model.m.enumerate:
+    rows.push([(i / triage.LEVELS).sql, (i % triage.LEVELS).sql, m.sql, model.u.at(i).sql])
+  rows
+
+# The model the last load learned; `None` for records loaded before there
+# was one, or with no pairs to learn from.
+pub def model(db: Db) -> Model? or Error:
+  rows = db.query("SELECT field, level, m, u FROM mdm.triage_model ORDER BY field, level", [])?
+  return Ok(None) if rows.len < 2
+  var prior = 0.5
+  var m: [Float] = []
+  var u: [Float] = []
+  for r in rows:
+    if r.int("field")? < 0:
+      prior = r.float("m")?
+    else:
+      m.push(r.float("m")?)
+      u.push(r.float("u")?)
+  return Ok(None) if m.len != triage.WEIGHED.len * triage.LEVELS
+  Ok(Some(Model(prior: prior, m: m, u: u, pairs: 0)))
+
+# A pair's likelihood, by the model the last load learned, for a review
+# made after it; `None` where there is none.
+def likelihood(db: Db, a: Person, b: Person) -> Float? or Error =
+  Ok(model(db)?.map { |m| triage.weigh(m, a, b).likelihood })
+
+# The same, of two records by their ids.
+def likelihood_of(db: Db, a: Str, b: Str) -> Float? or Error:
+  pa = find(db, a)?.or_error("no record #{a}")?
+  pb = find(db, b)?.or_error("no record #{b}")?
+  likelihood(db, pa, pb)
 
 # Logs a step of a load as it ends, with how long it took; gives the time.
 def took(step: Str, since: Int, fields: [(Str, json.ToJson)]) -> Int:
@@ -291,35 +392,55 @@ struct Judged:
   pairs: Int
   scored: [Scored]
   verdicts: {Str: Int}
+  # how the pairs compare, field by field (triage.pattern), and how many so;
+  # and of those, how many a rule merged, and how many no rule met
+  patterns: {Int: Int}
+  merged: {Int: Int}
+  apart: {Int: Int}
 
-# Judges every pair of records that share a block key, each pair once, as it
-# arrives — a million pairs are a million rows, so none is kept — and gives
-# those that matched, each record by its place in `people`.
-def judge(db: Db, people: [Person]) -> Judged or Error:
-  var at: {Str: Int} = {}
-  for i, p in people.enumerate:
-    at[p.id] = i
-  var pairs = 0
+# Judges every pair of records that share a block key, each pair once
+# (pairs.tagged, from the keys file_keys worked out), and gives those that matched, each record by its place in
+# `people`. `order` is every record's place, in the order of their ids; the
+# pairs are judged in that order, the first record of a pair before the
+# second, as the plan wants them.
+def judge(people: [Person], order: [Int], tagged: [(Int, Int)]) -> Judged:
+  # how each record sounds, once, and not for every pair it is in
+  var t = Time.now_ms
+  sounds = people.map { |p| rules.sound(p) }.to_list
+  t = took("names sounded", t, [])
+  found = pairs.tagged(tagged)
+  took("pairs found", t, [("pairs", found.len)])
   var scored: [Scored] = []
   var verdicts: {Str: Int} = {}
-  for got in db.each("""
-    SELECT DISTINCT a.person_id AS a, b.person_id AS b
-    FROM mdm.block a JOIN mdm.block b ON a.key = b.key AND a.person_id < b.person_id
-    ORDER BY 1, 2
-    """, []):
-    r = got?
-    (a, b) = (r.str("a")?, r.str("b")?)
-    ia = at[a].or_error("no #{a}")?
-    ib = at[b].or_error("no #{b}")?
-    pairs += 1
-    verdict = match rules.bulk(people.at(ia), people.at(ib)):
+  var patterns: {Int: Int} = {}
+  var merged: {Int: Int} = {}
+  var apart: {Int: Int} = {}
+  # a pair's first record is the same for many pairs in a row: taken once
+  var ia = -1
+  var pa = person.from_source("", "", "", "", "", "", "", "")
+  var sa = rules.sound(pa)
+  for packed in found:
+    if order.at(pairs.first(packed)) != ia:
+      ia = order.at(pairs.first(packed))
+      pa = people.at(ia)
+      sa = sounds.at(ia)
+    ib = order.at(pairs.second(packed))
+    c = rules.compare_sounded(pa, sa, people.at(ib), sounds.at(ib))
+    pattern = triage.pattern(c, pa, people.at(ib))
+    patterns[pattern] = patterns[pattern].or(0) + 1
+    verdict = match rules.bulk_compared(c):
       Some(p) if p.matched ->
         scored.push(Scored(a: ia, b: ib, pass: p))
+        merged[pattern] = merged[pattern].or(0) + 1 if p.auto_merge
         "#{p.rule}#{if p.auto_merge: " (merge)" else: " (review)"}"
-      Some(_) -> "no rule met"
-      None -> "no rule could judge"
+      Some(_) ->
+        apart[pattern] = apart[pattern].or(0) + 1
+        "no rule met"
+      None ->
+        apart[pattern] = apart[pattern].or(0) + 1
+        "no rule could judge"
     verdicts[verdict] = verdicts[verdict].or(0) + 1
-  Ok(Judged(pairs: pairs, scored: scored, verdicts: verdicts))
+  Judged(pairs: found.len, scored: scored, verdicts: verdicts, patterns: patterns, merged: merged, apart: apart)
 
 # The records filed under any of these keys, with their masters.
 pub def candidates(db: Db, keys: [Str]) -> [(Person, Int)] or Error:
@@ -394,7 +515,8 @@ pub def add_in(tx: Db, p: Person, by: Str, in_batch: Bool) -> Added or Error:
     None ->
       match scored.filter { |s| s.1 != master }.max_by { |s| s.2.score }:
         Some(s) ->
-          tx.execute("INSERT INTO mdm.review (a, b, rule, score) VALUES ($1, $2, $3, $4)", [s.0.id.sql, p.id.sql, s.2.rule.sql, s.2.score.sql])?
+          tx.execute("INSERT INTO mdm.review (a, b, rule, score, likelihood) VALUES ($1, $2, $3, $4, $5)",
+            [s.0.id.sql, p.id.sql, s.2.rule.sql, s.2.score.sql, likelihood(tx, s.0, p)?.sql])?
           Added(master: master, how: "a master of its own, for a steward to compare with #{s.0.id} by #{s.2.rule}", kind: "review")
         None -> Added(master: master, how: "a master of its own", kind: "new")
   feed.note(tx, "record.added", [("record", p.id), ("master", master), ("kind", added.kind), ("rule", merge.map { |s| s.2.rule }), ("by", by)])?
@@ -576,8 +698,9 @@ pub def undo(db: Db, id: Int, by: Str, reason: Str?) -> Undone or Error:
       None ->
         if left > 0:
           other = tx.query_one("SELECT min(id) AS id FROM mdm.person WHERE master_id = $1", [e.kept.sql])?.str("id")?
-          tx.execute("INSERT INTO mdm.review (a, b, rule, score) VALUES ($1, $2, $3, $4)",
-            [other.sql, e.records.first.or("").sql, e.rule.or("undone").sql, e.score.or(1.0).sql])?
+          gone = e.records.first.or("")
+          tx.execute("INSERT INTO mdm.review (a, b, rule, score, likelihood) VALUES ($1, $2, $3, $4, $5)",
+            [other.sql, gone.sql, e.rule.or("undone").sql, e.score.or(1.0).sql, likelihood_of(tx, other, gone)?.sql])?
         else:
           0
     n = event(tx, "unmerge", e.kept, Some(target), e.records, e.rule, e.score, e.review, by, Some(id), reason)?
@@ -744,14 +867,14 @@ pub def unmerge(db: Db, master: Int, part: Part, by: Str, reason: Str?) -> Undon
         (rule, score) = match undoes:
           Some(e) -> (e.rule.or("undone"), e.score.or(1.0))
           None -> likeness(tx, a, b)?
-        tx.execute("INSERT INTO mdm.review (a, b, rule, score) VALUES ($1, $2, $3, $4)", [a.sql, b.sql, rule.sql, score.sql])?
+        tx.execute("INSERT INTO mdm.review (a, b, rule, score, likelihood) VALUES ($1, $2, $3, $4, $5)", [a.sql, b.sql, rule.sql, score.sql, likelihood_of(tx, a, b)?.sql])?
       # a review that would have brought an earlier one back may have been of
       # a record gone now: then one of a record still here
       for o in before:
         if o.master.id != target and open_review(tx, master, o.master.id)? == None:
           (a, b) = (left.first.or(""), o.event.records.first.or(""))
           (rule, score) = likeness(tx, a, b)?
-          tx.execute("INSERT INTO mdm.review (a, b, rule, score) VALUES ($1, $2, $3, $4)", [a.sql, b.sql, rule.sql, score.sql])?
+          tx.execute("INSERT INTO mdm.review (a, b, rule, score, likelihood) VALUES ($1, $2, $3, $4, $5)", [a.sql, b.sql, rule.sql, score.sql, likelihood_of(tx, a, b)?.sql])?
     rule = undoes.and_then { |e| e.rule }
     n = event(tx, "unmerge", master, Some(target), moving, rule, undoes.and_then { |e| e.score }, undoes.and_then { |e| e.review }, by, undoes.map { |e| e.id }, reason)?
     match undoes:
@@ -921,22 +1044,37 @@ pub struct Review:
   b: Person
   ma: Int
   mb: Int
+  # how likely the two are one person, and why (triage.lume); `None` for a
+  # review from before there was a model
+  weighed: triage.Weighed?
+
+# The order the queue is read in: the likeliest to be one person first, or
+# the least likely, for a steward clearing those that are two.
+pub enum Order:
+  Likeliest
+  Unlikeliest
 
 # The open reviews, between records that are still two masters apart, a
 # page of them, the likeliest first; and how many there are in all.
-pub def reviews(db: Db, limit: Int, offset: Int) -> ([Review], Int) or Error:
+pub def reviews(db: Db, limit: Int, offset: Int, order: Order) -> ([Review], Int) or Error:
+  # by likelihood; a review with none, by its rule's score, after
+  by = match order:
+    Likeliest -> "r.likelihood DESC NULLS LAST, r.score DESC, r.id"
+    Unlikeliest -> "r.likelihood ASC NULLS LAST, r.score ASC, r.id"
   rows = db.query("""
     SELECT r.id, r.rule, r.score, r.a, r.b, pa.master_id AS ma, pb.master_id AS mb, count(*) OVER ()::int AS total
     FROM mdm.review r
     JOIN mdm.person pa ON pa.id = r.a JOIN mdm.person pb ON pb.id = r.b
     WHERE r.state = 'open' AND pa.master_id <> pb.master_id
-    ORDER BY r.score DESC, r.id LIMIT $1 OFFSET $2
+    ORDER BY #{by} LIMIT $1 OFFSET $2
     """, [limit.sql, offset.sql])?
   total = rows.first.map { |r| r.int("total").or(0) }.or(0)
+  learned = model(db)?
   found = rows.try_map do |r|
     a = find(db, r.str("a")?)?.or_error("no record #{r.str("a")?}")?
     b = find(db, r.str("b")?)?.or_error("no record #{r.str("b")?}")?
-    Review(id: r.int("id")?, rule: r.str("rule")?, score: r.float("score")?, a: a, b: b, ma: r.int("ma")?, mb: r.int("mb")?)
+    weighed = learned.map { |m| triage.weigh(m, a, b) }
+    Review(id: r.int("id")?, rule: r.str("rule")?, score: r.float("score")?, a: a, b: b, ma: r.int("ma")?, mb: r.int("mb")?, weighed: weighed)
   Ok((found?, total))
 
 # A steward's decisions, the latest first.

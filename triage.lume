@@ -1,0 +1,388 @@
+# triage.lume — how likely a pair a steward is shown is one person, by the
+# Fellegi–Sunter model, so the queue can put the likeliest first and the
+# least likely last, and say why.
+#
+# Each field of a pair is the same, close (a letter or two apart; a birth
+# date one digit off, or with its month and day swapped), different, or
+# missing on a side. For each field and each of those, two numbers:
+#
+# - `m`: how often a pair that is one person is so;
+# - `u`: how often a pair that is two people is so.
+#
+# A field's weight is log2(m / u): a birth date the same is strong evidence,
+# a city the same is weak, a first name different is strong evidence against.
+# A pair's weight is its fields' weights added, missing fields left out, and
+# its likelihood the chance it is one person, from that and how many of the
+# pairs found are.
+#
+# Nothing is told by hand; a load learns them from its own pairs. Those a
+# rule merged with no steward, which an SSN or a plan's ids anchor, are one
+# person; those no rule met are two, who share a key and little else. `u`
+# is counted over those, as two people a load finds share what its keys are
+# made of: a last name and a birth date the same is common between them, and
+# rare between two people picked at random. `m` is counted, for each field,
+# over the pairs that are one person by the other fields: how often one
+# person's birth dates differ, over pairs with one SSN and name, so no twin
+# is counted as one person whose birth date differs. How many of the pairs
+# between, which the rules leave to a steward, are one person is worked out
+# by expectation–maximization: guessed, then guessed again from what the
+# model makes of them, until it settles. The rules decide what merges, as
+# before; this only orders what a steward is shown.
+
+import fuzzy
+import person
+import person.Field
+import person.Person
+import rules
+import rules.Comparison
+
+# The fields weighed, in this order. Not a carrier's ids: those name a plan
+# and an account, which many people share, or a member id, which each source
+# gives anew.
+pub WEIGHED = [
+  Field.SsnHash,
+  Field.FirstName,
+  Field.LastName,
+  Field.BirthDate,
+  Field.AddressLine,
+  Field.CityState,
+  Field.Zip,
+  Field.Mbi,
+  Field.Hicn,
+]
+
+# A field's levels: missing on a side (not weighed), the same, close, different.
+pub MISSING = 0
+pub SAME = 1
+pub CLOSE = 2
+pub DIFFERENT = 3
+pub LEVELS = 4
+
+pub def level_name(l: Int) -> Str = ["missing", "same", "close", "different"].at(l)
+
+pub def field_name(f: Field) -> Str:
+  match f:
+    SsnHash     -> "SSN"
+    FirstName   -> "first name"
+    LastName    -> "last name"
+    BirthDate   -> "birth date"
+    AddressLine -> "address"
+    CityState   -> "city"
+    Zip         -> "ZIP"
+    Mbi         -> "MBI"
+    Hicn        -> "HICN"
+    _           -> f.name
+
+# Whether two birth dates, as `YYYY-MM-DD`, are one slip apart: one digit
+# wrong, or the month and the day swapped.
+pub def dates_close(x: Str, y: Str) -> Bool:
+  return false if x.len != 10 or y.len != 10
+  swapped = x.slice(0, 5) == y.slice(0, 5) and x.slice(5, 2) == y.slice(8, 2) and x.slice(8, 2) == y.slice(5, 2)
+  swapped or fuzzy.levenshtein_within(x, y, 1) <= 1
+
+def level_of(c: Comparison, a: Person, b: Person, f: Field) -> Int:
+  s = c.of(f)
+  return MISSING if not s.there
+  return SAME if s.distance == 0
+  close = match f:
+    FirstName | AddressLine -> s.distance <= 2
+    LastName                -> fuzzy.levenshtein_within(a.last_name.or(""), b.last_name.or(""), 2) <= 2
+    BirthDate               -> dates_close(a.dob.or(""), b.dob.or(""))
+    _                       -> false
+  if close: CLOSE else: DIFFERENT
+
+# A pair's levels, a field to two bits, in the order of WEIGHED: one number,
+# so the pairs of a load are counted by how they compare. Where the street
+# address is the same, or close, the city and the ZIP say nothing more and
+# are not weighed: one home counted three times would outweigh two first
+# names, as with twins.
+pub def pattern(c: Comparison, a: Person, b: Person) -> Int:
+  var p = 0
+  var shift = 1
+  home = level_of(c, a, b, Field.AddressLine)
+  for f in WEIGHED:
+    l = match f:
+      CityState | Zip if home == SAME or home == CLOSE -> MISSING
+      AddressLine -> home
+      _           -> level_of(c, a, b, f)
+    p += l * shift
+    shift *= LEVELS
+  p
+
+pub def level_at(p: Int, field: Int) -> Int = p / LEVELS.pow(field) % LEVELS
+
+# How a record sounds is asked by no weight: two records are compared here
+# without it.
+QUIET = rules.Sound(first_name: None, address: None)
+
+pub def compare(a: Person, b: Person) -> Comparison = rules.compare_sounded(a, QUIET, b, QUIET)
+
+# The model: for field `f` at level `l`, `m.at(f * LEVELS + l)` and the same
+# of `u`; `prior` is the share of the pairs found that are one person.
+pub struct Model:
+  prior: Float
+  m: [Float]
+  u: [Float]
+  pairs: Int
+
+# How often two people picked at random compare so, counted over `wanted`
+# pairs of `people` (each two different records; fewer where there are fewer
+# pairs). A level never seen is given one, so no weight is without end.
+# `u` leans on it where the pairs no rule met are few.
+pub def chance(people: [Person], wanted: Int) -> [Float]:
+  var counts: [Int] = (0...WEIGHED.len * LEVELS).map { |_| 0 }.to_list
+  n = people.len
+  if n >= 2:
+    all = n * (n - 1) / 2
+    k = wanted.min(all)
+    # MINSTD: the same pairs each time, and no product past 2^62
+    var x = 20261203
+    var done = 0
+    while done < k:
+      x = x * 48271 % 2147483647
+      i = x % n
+      x = x * 48271 % 2147483647
+      j = x % n
+      if i != j:
+        p = pattern(compare(people.at(i), people.at(j)), people.at(i), people.at(j))
+        for f in 0...WEIGHED.len:
+          l = level_at(p, f)
+          counts[f * LEVELS + l] += 1 if l != MISSING
+        done += 1
+  shares(counts)
+
+# Each field's counts as shares of the pairs it was there for, one added to
+# each level so none is nothing.
+def shares(counts: [Int]) -> [Float]:
+  var out: [Float] = []
+  for f in 0...WEIGHED.len:
+    there = counts.at(f * LEVELS + SAME) + counts.at(f * LEVELS + CLOSE) + counts.at(f * LEVELS + DIFFERENT)
+    for l in 0...LEVELS:
+      out.push(if l == MISSING: 1.0 else: (counts.at(f * LEVELS + l) + 1).to_float / (there + 3).to_float)
+  out
+
+# How likely a pattern is under each side: `m` for one person, `u` for two.
+def product(levels: [Float], p: Int) -> Float:
+  var x = 1.0
+  for f in 0...WEIGHED.len:
+    l = level_at(p, f)
+    x *= levels.at(f * LEVELS + l) if l != MISSING
+  x
+
+# How many pairs picked at random the pairs no rule met are worth, in `u`:
+# enough to steady a field few of them have.
+LEAN = 20.0
+
+# The pairs `m` is counted over, for each field: those the same in these
+# other fields (or missing in them, but the same in two or more), which are
+# one person by what they share without it. How often one person's birth
+# dates differ is counted over pairs with one SSN, first name and last name;
+# twins, a junior and a senior, and namesakes are not among them, as they
+# would be among any pairs judged by the field itself.
+ANCHORS = [[1, 2, 3, 4], [0, 2, 3], [0, 1, 3], [0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 3], [0, 1, 2, 3], [0, 1, 3], [0, 1, 3]]
+
+def anchored(p: Int, f: Int) -> Bool:
+  var same = 0
+  for g in ANCHORS.at(f):
+    l = level_at(p, g)
+    return false if l == CLOSE or l == DIFFERENT
+    same += 1 if l == SAME
+  same >= 2
+
+# A level fewer pairs than this were seen at, on either side, says nothing:
+# its weight is nought.
+FEW = 5.0
+
+# Learns the model from the pairs a load found, counted by pattern: `found`,
+# all of them; `merged`, those a rule merged with no steward, one person;
+# `apart`, those no rule met, two. `chance` is how pairs picked at random
+# compare.
+pub def train(found: {Int: Int}, merged: {Int: Int}, apart: {Int: Int}, chance: [Float]) -> Model:
+  # `u`, from the pairs that are two people, leaning on `chance`
+  var two: [Float] = chance.map { |_| 0.0 }.to_list
+  for p, n in apart:
+    for f in 0...WEIGHED.len:
+      l = level_at(p, f)
+      two[f * LEVELS + l] += n.to_float if l != MISSING
+  # `m`, each field over the pairs its anchor holds to be one person
+  var one: [Float] = chance.map { |_| 0.0 }.to_list
+  for p, n in found:
+    for f in 0...WEIGHED.len:
+      l = level_at(p, f)
+      one[f * LEVELS + l] += n.to_float if l != MISSING and anchored(p, f)
+  var m: [Float] = []
+  var u: [Float] = []
+  for f in 0...WEIGHED.len:
+    at = f * LEVELS
+    ones = one.at(at + SAME) + one.at(at + CLOSE) + one.at(at + DIFFERENT)
+    twos = two.at(at + SAME) + two.at(at + CLOSE) + two.at(at + DIFFERENT)
+    for l in 0...LEVELS:
+      if l == MISSING:
+        m.push(1.0)
+        u.push(1.0)
+      else:
+        # two people: the pairs no rule met, and as many picked at random as LEAN says
+        seen_two = two.at(at + l) + LEAN * chance.at(at + l)
+        ul = seen_two / (twos + LEAN)
+        u.push(ul)
+        # a level seen too seldom on both sides weighs nought, as does every
+        # level of a field no anchor holds enough pairs for; one seen often
+        # between two people and never in one person weighs much against
+        m.push(if one.at(at + l) + seen_two < FEW or ones < FEW * 4.0: ul else: (one.at(at + l) + 0.5) / (ones + 1.5))
+  # the share of the pairs found that are one person: those merged are,
+  # those no rule met are not, and the rest as the model says, until it settles
+  var pairs = 0
+  for _, n in found:
+    pairs += n
+  var prior = 0.5
+  var round = 0
+  while round < 20 and pairs > 0:
+    var ones = 0.0
+    for p, n in found:
+      sure = merged[p].or(0)
+      left = n - sure - apart[p].or(0)
+      (lm, lu) = (prior * product(m, p), (1.0 - prior) * product(u, p))
+      open = if lm + lu > 0.0: lm / (lm + lu) else: 0.0
+      ones += sure.to_float + left.to_float * open
+    prior = (ones / pairs.to_float).clamp(0.001, 0.999)
+    round += 1
+  Model(prior: prior, m: m, u: u, pairs: pairs)
+
+def log2(x: Float) -> Float:
+  y: Float = rust:
+    x.log2()
+  y
+
+# One field's part in a pair's weight.
+pub struct Evidence:
+  field: Str
+  level: Str
+  weight: Float
+
+# A pair, weighed: its likelihood of being one person, its weight in bits,
+# and each field's part, the strongest first.
+pub struct Weighed:
+  likelihood: Float
+  weight: Float
+  evidence: [Evidence]
+
+pub def weight_of(model: Model, f: Int, l: Int) -> Float =
+  log2(model.m.at(f * LEVELS + l) / model.u.at(f * LEVELS + l))
+
+pub def weigh_pattern(model: Model, p: Int) -> Weighed:
+  var total = 0.0
+  var parts: [Evidence] = []
+  for f, field in WEIGHED.enumerate:
+    l = level_at(p, f)
+    if l != MISSING:
+      w = weight_of(model, f, l)
+      total += w
+      parts.push(Evidence(field: field_name(field), level: level_name(l), weight: w))
+  # the prior as odds, in bits, added to the evidence
+  odds = total + log2(model.prior / (1.0 - model.prior))
+  likelihood = 1.0 / (1.0 + 2.0.pow(-odds.clamp(-60.0, 60.0)))
+  Weighed(likelihood: likelihood, weight: total, evidence: parts.sort_by { |e| -e.weight.abs })
+
+pub def weigh(model: Model, a: Person, b: Person) -> Weighed =
+  weigh_pattern(model, pattern(compare(a, b), a, b))
+
+def someone(id: Str, ssn: Str, first: Str, last: Str, dob: Str, addr: Str, zip: Str) -> Person =
+  person.with_ssn(id, ssn, first, last, dob, addr, "Boston", "MA", zip)
+
+test "a birth date one slip off is close":
+  assert dates_close("1980-01-15", "1980-01-16")
+  assert dates_close("1980-01-12", "1980-12-01")
+  assert not dates_close("1980-01-15", "2007-01-15")
+  assert not dates_close("1980-01-15", "")
+
+test "a pattern keeps each field's level":
+  a = someone("A", "123-45-6789", "John", "Smith", "1980-01-15", "12 Elm St", "02134")
+  b = someone("B", "", "Jon", "Smith", "1980-01-16", "99 Oak Rd", "02134")
+  p = pattern(compare(a, b), a, b)
+  # one home: its city and ZIP are not weighed again
+  home = pattern(compare(a, a), a, a)
+  assert level_at(home, 4) == SAME and level_at(home, 5) == MISSING and level_at(home, 6) == MISSING
+  assert level_at(p, 0) == MISSING
+  assert level_at(p, 1) == CLOSE
+  assert level_at(p, 2) == SAME
+  assert level_at(p, 3) == CLOSE
+  assert level_at(p, 4) == DIFFERENT
+  assert level_at(p, 6) == SAME
+
+# Pairs made up by a model with known numbers: the same first name in 95 of
+# a hundred pairs that are one person and 1 in a hundred that are two, and
+# so on; training on them gives the numbers back.
+test "training learns how often one person's fields agree":
+  var found: {Int: Int} = {}
+  # one person: SSN, birth date and last name the same; the first name the
+  # same nineteen times in twenty, close the twentieth
+  found[pack([SAME, SAME, SAME, SAME, MISSING, MISSING, MISSING, MISSING, MISSING])] = 1900
+  found[pack([SAME, CLOSE, SAME, SAME, MISSING, MISSING, MISSING, MISSING, MISSING])] = 100
+  # two people who share a key: a last name and a birth date, nothing more
+  found[pack([DIFFERENT, DIFFERENT, SAME, SAME, MISSING, MISSING, MISSING, MISSING, MISSING])] = 1000
+  var merged: {Int: Int} = {}
+  merged[pack([SAME, SAME, SAME, SAME, MISSING, MISSING, MISSING, MISSING, MISSING])] = 1900
+  var apart: {Int: Int} = {}
+  apart[pack([DIFFERENT, DIFFERENT, SAME, SAME, MISSING, MISSING, MISSING, MISSING, MISSING])] = 1000
+  model = train(found, merged, apart, flat([0.0, 0.01, 0.01, 0.98]))
+  assert (model.prior - 2000.0 / 3000.0).abs < 0.01
+  # among two people who share a key, a last name the same is no news
+  assert weight_of(model, 2, SAME).abs < 1.0
+  assert (model.m.at(1 * LEVELS + SAME) - 0.95).abs < 0.01
+  assert model.m.at(0 * LEVELS + DIFFERENT) < 0.01
+  one = weigh_pattern(model, pack([SAME, SAME, SAME, SAME, MISSING, MISSING, MISSING, MISSING, MISSING]))
+  two = weigh_pattern(model, pack([DIFFERENT, DIFFERENT, SAME, SAME, MISSING, MISSING, MISSING, MISSING, MISSING]))
+  assert one.likelihood > 0.99 and two.likelihood < 0.01
+  assert one.evidence.first.map { |e| e.level } == Some("same")
+
+def pack(levels: [Int]) -> Int:
+  var p = 0
+  var shift = 1
+  for l in levels:
+    p += l * shift
+    shift *= LEVELS
+  p
+
+def flat(levels: [Float]) -> [Float]:
+  var out: [Float] = []
+  for _ in WEIGHED:
+    out = out + levels
+  out
+
+def by_id(people: [Person], id: Str) -> Person = people.find { |p| p.id == id }.or(people.at(0))
+
+# Forty people, each sent three times: as they are, with no SSN and a first
+# name missing its last letter, and once more as they are; and, for some, a
+# twin at the same address, or a junior with their name.
+test "a twin and a junior weigh less than a typo":
+  firsts = ["Johnathan", "Maryann", "Roberta", "Patricia", "Michael", "Elizabeth", "Williams", "Jennifer"]
+  lasts = ["Smith", "Okafor", "Lindqvist", "Moreau", "Tanaka"]
+  var people: [Person] = []
+  for i in 0...40:
+    (first, last) = (firsts.at(i % 8), lasts.at(i % 5))
+    (ssn, dob, addr, zip) = ("#{100 + i}-45-#{1000 + i}", "19#{50 + i}-0#{1 + i % 9}-1#{i % 10}", "#{i + 1} Elm St", "0#{2100 + i}")
+    people.push(someone("P#{i}", ssn, first, last, dob, addr, zip))
+    people.push(someone("Q#{i}", "", first.slice(0, first.len - 1), last, dob, addr, zip))
+    people.push(someone("R#{i}", ssn, first, last, dob, addr, zip))
+    if i % 4 == 0:
+      people.push(someone("T#{i}", "#{200 + i}-45-#{1000 + i}", firsts.at((i + 3) % 8), last, dob, addr, zip))
+    if i % 4 == 1:
+      people.push(someone("J#{i}", "#{300 + i}-45-#{1000 + i}", first, last, "20#{10 + i % 9}-0#{1 + i % 9}-1#{i % 10}", addr, zip))
+  var found: {Int: Int} = {}
+  var merged: {Int: Int} = {}
+  var apart: {Int: Int} = {}
+  for i, a in people.enumerate:
+    for j, b in people.enumerate:
+      if i < j and a.block_keys.any? { |k| b.block_keys.contains?(k) }:
+        p = pattern(compare(a, b), a, b)
+        found[p] = found[p].or(0) + 1
+        v = rules.bulk(a, b)
+        merged[p] = merged[p].or(0) + 1 if v.map { |x| x.auto_merge }.or(false)
+        apart[p] = apart[p].or(0) + 1 if not v.map { |x| x.matched }.or(false)
+  model = train(found, merged, apart, chance(people, 2000))
+  typo = weigh(model, by_id(people, "P0"), by_id(people, "Q0"))
+  twin = weigh(model, by_id(people, "P0"), by_id(people, "T0"))
+  junior = weigh(model, by_id(people, "P1"), by_id(people, "J1"))
+  assert typo.weight > twin.weight + 5.0
+  assert typo.weight > junior.weight + 5.0
+  assert typo.likelihood > twin.likelihood and typo.likelihood > junior.likelihood

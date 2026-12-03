@@ -63,6 +63,62 @@ changed:
   master's golden record is made as it is sent. Half the memory, the same
   masters, reviews and history, and 40 s where it was 44 s.
 
+### Trimmed: 56 s to 46 s
+
+Measured later, on a slower machine, where the same load took 54 to 57
+seconds: three loads of the old program and three of the new, taken in
+turn, the same verdicts, masters, reviews, block keys and history, to the
+row.
+
+| step | before | now |
+|---|---:|---:|
+| the file read and normalized | 13.2 s | 9.5 s |
+| block keys kept | 8.9 s | 9.7 s |
+| pairs found and judged | 6.4 s | 4.3 s |
+| indexes and keys made | 9.6 s | 5.6 s |
+| **all of it** | **55.6 s** | **45.9 s** |
+| memory at most | 0.95 GB | 1.01 GB |
+
+- **A state's two letters are looked up.** Each record's state was
+  checked against a list of the codes, made afresh for every record from
+  the map of names: a quarter of reading the file. The codes are now a set,
+  made once.
+- **Indexes and keys are made three at once**, each lane on a connection
+  of its own: the person table's key and what refers to it, the block
+  table's index, and the history's. The block table's key waits for both
+  the person table's key and the block table's index, as a key and an index
+  on one table lock each other out.
+- **A record's block keys are worked out once.** The pairs were found from
+  the keys worked out again; now each key is kept as a number as it is sent
+  to the block table, 3.6 million numbers, the 0.06 GB more memory. The
+  order of the ids is worked out with them, so the block keys' step holds
+  what the pairs' step lost. Sending the keys a part at a time from other
+  threads, the next part worked out meanwhile, was tried: the golden
+  records then took 4 s longer, more than the overlap saved.
+
+### Golden records, 1.6 s less
+
+Three loads of each, taken in turn, on the slower machine; the masters
+are the same to the row, under the default policy and under one of
+trusted sources:
+
+| step | before | now |
+|---|---:|---:|
+| golden records made, masters and records kept | 13.8 s | 12.2 s |
+| **all of it** | **42.8 s** | **41.5 s** |
+| memory at most | 1.01 GB | 1.01 GB |
+
+- **A master of one record is that record**, whatever the policy: 186,482
+  of the 471,560 are. It is no longer sorted, nor each field voted on.
+- **A master's records are sorted only if they are out of order.** A load
+  gives them in the order of their ids already; they were copied and sorted
+  for every master.
+- **The votes are counted where the values are** (`survive.most_of`): each
+  record of a master against each other, the few there are, for each field,
+  where every value was copied out into a list to be counted. A tie still
+  goes to the first record by id, and a missing value is still no vote; a
+  test holds it to `most`. Past 64 records, a master is counted as before.
+
 ## A file into a million records
 
 A batch — an upload, or `lume run -- batch <file> <source>` — checks each
@@ -82,7 +138,100 @@ it; it keeps them now, one table of them a connection.
 
 The rows of Verity's own data have ZIPs of three or four digits — the
 leading zeros a spreadsheet drops. The batch first held each in quarantine;
-Verity keeps such a ZIP as no ZIP, and so does this now.
+Verity keeps such a ZIP as no ZIP, and so did this, until a ZIP of four
+digits was given its zero back (below).
+
+## Finding pairs, and judging them
+
+What the pairs took, of the 40 to 48 seconds a load of the million takes
+(the same load varies by a few seconds from run to run, in reading the file
+and in PostgreSQL's steps):
+
+| | before | now |
+|---|---:|---:|
+| the pairs found | 7.3 s: PostgreSQL joined the block table to itself, and sent a million rows | 1.5 s, in memory (`pairs.lume`) |
+| how each record's first name sounds | worked out for each pair, again | 0.4 s, once a record |
+| **pairs found and judged** | **9.9 s** | **5.5 s** |
+
+- **The pairs are found in memory.** Each block key becomes a 64-bit hash
+  beside the record's place; sorted, a key's records lie side by side, and
+  every two in a run are a pair, sorted again to keep each pair once. Two
+  keys with one hash add a pair for the rules to judge, never a merge.
+  The block table is still kept, for a record added later to find its
+  candidates by.
+- **A pair is compared once.** A comparison (`rules.Comparison`) holds, for
+  each field, whether both records have it, and if so, whether the two are
+  the same and, for a fuzzy field, their edit distance — worked out only
+  as far as the loosest matcher looks, 4. Every rule reads it, and gives
+  the score it gave before: a test holds each rule to the old scoring.
+- **Lume copies a record taken out of a list** (`people.at(i)`, a field of
+  it as well), and a field passed through `Person.field`. The comparison
+  reads the fields where they are; the first record of a pair, the same for
+  many pairs in a row, is taken out once. Lume's compiler could lend these
+  instead: with the pairs found, judging them is most of what is left.
+
+## What the matching finds
+
+Verity's generator gives each person one email and phone in every source,
+so the records of one person are known: the million records are 400,840
+people. Scored by every pair of records that are one person:
+
+| | before | now |
+|---|---:|---:|
+| merged by a rule, and wrongly | 0 | 0 |
+| pairs of one person merged (recall) | 84.2% | 84.2% |
+| reviews put to a steward, and of one person | 66,080, all | 70,720, all |
+| people a steward is never shown | 4,640 | **0** |
+| recall with every review approved | 98.97% | **100%** |
+
+The rules that merge alone are the SOW's, as they were; what changed is
+what reaches a steward:
+
+- **A ZIP of four digits gets its leading zero back**, and the address rules
+  can judge the third of the records they could not.
+- **A near miss is a steward's** (`rules.near_miss`): a pair no rule met,
+  that a rule which may merge alone — an SSN, a Medicare number or a
+  carrier's ids anchoring it — scored within 0.05 of its minimum, with
+  every exact field the same. "Jamaal" and "Jamaa", one SSN, birth date,
+  last name and address, but a ZIP of three digits: rule 3 scores them
+  0.943 of its 0.95. It goes to review as `SOW_03_..._NEAR`, and never
+  merges by itself.
+
+## Which review first
+
+Every review in Verity's generated files is one person: two people there
+differ in nearly everything, so no rule sends a steward a pair of them.
+Real files have twins at one address, a junior and a senior, and people
+with one name and birth date. `lume run -- lookalikes <in> <out>`
+(`lookalike.lume`) adds one of each kind for every tenth person, each with
+an email and phone of their own, so the truth counts them apart. To the
+million records it adds 40,084, and the queue becomes 91,588 reviews:
+70,720 of one person, 20,868 of two, all of the two under rule 16.
+
+Each review now carries how likely its two records are one person
+(`triage.lume`, the Fellegi–Sunter model). A load learns it from its own
+pairs: how often one person's records agree in each field, counted over
+pairs that are one person by the other fields (birth dates over pairs with
+one SSN and name), and how often two people's do, over the pairs no rule
+met. The queue puts the likeliest first, or the least likely, and shows
+each field's part, in bits. The rules decide what merges, as before.
+
+| ordered by | AUC | of the first 70,720, one person | first pair of two |
+|---|---:|---:|---:|
+| rule score | 0.9996 | 70,370 | 59,981st |
+| likelihood | 0.997 | 70,532 | 46,301st |
+| *within rule 16 (5,000 one, 20,868 two):* | | | |
+| rule score | 0.998 | 4,933 of 5,000 | |
+| likelihood | **1.000** | **5,000 of 5,000** | |
+
+Within rule 16, where the two-people pairs are, the likelihood puts every
+pair of one person before every pair of two; the score lets 67 juniors and
+twins ahead of them. Across the queue the two are even: the score keeps a
+rule's pairs together, and rule 16 scores lowest, while the likelihood
+lets a pair of one person whose SSNs differ by two digits swapped fall
+behind some look-alikes. SSNs are kept as hashes, so a swap cannot be told
+from another SSN. The model costs the load 2.5 to 3 seconds of 55: each
+pair's levels counted as it is judged, and 200,000 pairs picked at random.
 
 ## Beside Verity
 

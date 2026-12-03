@@ -22,14 +22,15 @@ export function formatDob(dob: string | null): string {
   return `${months[Number(m) - 1] ?? m} ${Number(d)}, ${y}`
 }
 
-// "SOW_06_FIRST_DOB_FUZZY_ADDR_CITY" → { number: 6, words: "First, DOB, fuzzy address, city" }
+// "SOW_06_FIRST_DOB_FUZZY_ADDR_CITY" → { number: 6, words: "First, DOB, fuzzy address, city" };
+// a near miss for a steward, "SOW_03_FUZZY_FIRST_DOB_SSN_NEAR", ends "near miss"
 export function ruleParts(code: string): { number: number | null; words: string } {
   const m = /^SOW_(\d+)_(.*)$/.exec(code)
   if (!m) return { number: null, words: code }
   const words = m[2]
     .replace('REVIEW_', '')
     .split('_')
-    .map((w) => ({ FIRST: 'first', LAST: 'last', DOB: 'DOB', SSN: 'SSN', ADDR: 'address', CITY: 'city', ZIP: 'ZIP', FUZZY: 'fuzzy', LOOSE: 'loose', CONSERVATIVE: 'close', MBI: 'MBI', HICN: 'HICN', CAGM: 'carrier ids', CARRIER: 'carrier', MEMBER: 'member', ACCT: 'account' } as Record<string, string>)[w] ?? w.toLowerCase())
+    .map((w) => ({ FIRST: 'first', LAST: 'last', DOB: 'DOB', SSN: 'SSN', ADDR: 'address', CITY: 'city', ZIP: 'ZIP', FUZZY: 'fuzzy', LOOSE: 'loose', CONSERVATIVE: 'close', MBI: 'MBI', HICN: 'HICN', CAGM: 'carrier ids', CARRIER: 'carrier', MEMBER: 'member', ACCT: 'account', NEAR: 'near miss' } as Record<string, string>)[w] ?? w.toLowerCase())
     .join(' ')
   return { number: Number(m[1]), words: words[0].toUpperCase() + words.slice(1) }
 }

@@ -1,13 +1,13 @@
-loaded 2000 records, under 6549 block keys
+loaded 2000 records, under 7256 block keys
 1929 pairs share a key, of 1999000 pairs in all:
    1583  SOW_01_FIRST_LAST_DOB_SSN (merge)
      60  SOW_03_FUZZY_FIRST_DOB_SSN (merge)
      13  SOW_03_FUZZY_FIRST_DOB_SSN (review)
-     75  SOW_05_FIRST_LAST_DOB_ADDR (review)
-    165  SOW_06_FIRST_DOB_FUZZY_ADDR_CITY (review)
-     11  SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR (review)
-     22  no rule met
-2000 records are 952 master records; 127 pairs wait for a steward
+      9  SOW_03_FUZZY_FIRST_DOB_SSN_NEAR (review)
+    164  SOW_05_FIRST_LAST_DOB_ADDR (review)
+     76  SOW_06_FIRST_DOB_FUZZY_ADDR_CITY (review)
+     24  SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR (review)
+2000 records are 952 master records; 137 pairs wait for a steward
 GET /api/health
   -> 200 ok
 GET /api/summary, signed in as no one
@@ -37,9 +37,9 @@ GET /api/me, by a key no one made
 GET /api/me, by Bearer
   -> 200 check-admin, admin
 GET /api/summary
-  -> 200 {"records":2000,"masters":952,"open_reviews":127,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_01_FIRST_LAST_DOB_SSN","count":1013},{"name":"first of its master","count":952},{"name"
+  -> 200 {"records":2000,"masters":952,"open_reviews":137,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_01_FIRST_LAST_DOB_SSN","count":1013},{"name":"first of its master","count":952},{"name"
 GET /api/masters?q=ryan&limit=3
-  -> 200 {"total":6,"masters":[{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},{"id":272,"name":"Ryann Medhurst","dob":"1996-12-21","address":"035 jett mall","city_state":"BUCKRIDGE STAD|AZ","zip":null,"records":3},{"id":97
+  -> 200 {"total":6,"masters":[{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},{"id":272,"name":"Ryann Medhurst","dob":"1996-12-21","address":"035 jett mall","city_state":"BUCKRIDGE STAD|AZ","zip":"00540","records":3},{"id"
 GET /api/masters/<Conor>
   -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"
 POST /api/match, Conor as another source writes him
@@ -55,13 +55,13 @@ POST /api/records, Margaret with her MBI
 POST /api/records, the same MBI with a misspelled first name
   -> 201 {"id":"CIL-0002","master":953,"how":"merged by SOW_04_FUZZY_FIRST_DOB_MBI with CIL-0001"}
 GET /api/reviews?limit=1
-  -> 200 {"total":127,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","ids":{"mbi":null
+  -> 200 {"total":137,"reviews":[{"id":11,"rule":"SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR","score":0.967,"a":{"id":"CLAIMS-0a60c9a509c3b23f","source":"CLAIMS","has_ssn":true,"first_name":"parker","last_name":"aufderhar","dob":"1952-02-13","address":"13993 nikolaus dam","city_state":"BASHIRIAN VIEW|MT","zip":"9092
 POST /api/reviews/<first> merge
-  -> 200 {"result":"merged master 647 into 3"}
+  -> 200 {"result":"merged master 674 into 34"}
 POST /api/reviews/<first> again
-  -> 409 {"error":"review 1 was decided already: merged"}
+  -> 409 {"error":"review 11 was decided already: merged"}
 GET /api/history
-  -> ["merged CLAIMS-00ae0d0ca57e551d + CRM-92446fccb9d3fd5c, at a time: true"]
+  -> ["merged CLAIMS-0a60c9a509c3b23f + EHR-005a337bdb4a52a9, at a time: true"]
 POST /api/uploads, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin changes the records"}
 POST /api/uploads, no file
@@ -97,18 +97,17 @@ GET /api/export/masters.csv
 GET /api/export/masters.csv, signed in as no one
   -> 401 {"error":"sign in first"}
 GET /api/masters/<kept>/history
-  kind "steward", kept 3, gone 647, records ["CRM-92446fccb9d3fd5c"], rule "SOW_05_FIRST_LAST_DOB_ADDR", by "check-admin", reverses null, reversed_by null, reason "the same person"
-  kind "auto", kept 3, gone null, records ["EHR-6672c8760be342b2"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
+  kind "steward", kept 34, gone 674, records ["EHR-005a337bdb4a52a9"], rule "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR", by "check-admin", reverses null, reversed_by null, reason "the same person"
 POST /api/merges/<the steward's>/undo, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin changes the records"}
 POST /api/merges/<the steward's>/undo
-  -> 201 {"event":1053,"master":647,"how":"master 647 back as it was, its review open again"}
+  -> 201 {"event":1053,"master":674,"how":"master 674 back as it was, its review open again"}
 POST /api/merges/<the steward's>/undo, again
   -> 409 {"error":"merge event 1051 was undone already, by 1053"}
 GET /api/masters/<the one it took in>, back
-  -> 200 {"master":{"id":647,"name":"Lauryn Boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","records":1},"records":[{"record":{"id":"CRM-92446fccb9d3fd5c","source":"CRM","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":
+  -> 200 {"master":{"id":674,"name":"Parke Aufderhar","dob":"1952-02-13","address":"13993 nikolaus dam","city_state":"BASHIRIAN VIEW|MT","zip":"90927","records":1},"records":[{"record":{"id":"EHR-005a337bdb4a52a9","source":"EHR","has_ssn":true,"first_name":"parke","last_name":"aufderhar","dob":"1952-02-13","
 GET /api/reviews?limit=1, open again
-  -> 200 {"total":128,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","ids":{"mbi":null
+  -> 200 {"total":138,"reviews":[{"id":11,"rule":"SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR","score":0.967,"a":{"id":"CLAIMS-0a60c9a509c3b23f","source":"CLAIMS","has_ssn":true,"first_name":"parker","last_name":"aufderhar","dob":"1952-02-13","address":"13993 nikolaus dam","city_state":"BASHIRIAN VIEW|MT","zip":"9092
 GET /api/masters/<Conor>: 6 records, 5 joined by a rule there
 POST /api/merges/<a join of Conor's>/undo, a body that is not JSON
   -> 400 {"error":"the body is not JSON: unexpected character `w` at position 0"}
@@ -231,18 +230,18 @@ GET /api/events, as a stream, while the client works
   record.added {"by":"check-admin","kind":"merged","rule":"SOW_01_FIRST_LAST_DOB_SSN","master":372,"record":"PORTAL-new-0001"}
   record.added {"by":"check-admin","kind":"new","rule":null,"master":953,"record":"CIL-0001"}
   record.added {"by":"check-admin","kind":"merged","rule":"SOW_04_FUZZY_FIRST_DOB_MBI","master":953,"record":"CIL-0002"}
-  masters.merged {"by":"check-admin","gone":647,"kept":3,"event":1051,"review":1,"records":["CRM-92446fccb9d3fd5c"]}
+  masters.merged {"by":"check-admin","gone":674,"kept":34,"event":1051,"review":11,"records":["EHR-005a337bdb4a52a9"]}
   record.added {"by":"batch 1","kind":"merged","rule":"SOW_01_FIRST_LAST_DOB_SSN","master":372,"record":"HOSP-h-1"}
   record.added {"by":"batch 1","kind":"new","rule":null,"master":954,"record":"HOSP-h-2"}
   record.added {"by":"batch 1","kind":"review","rule":null,"master":955,"record":"HOSP-h-7"}
   batch.finished {"rows":7,"batch":1,"noted":1,"state":"done","merged":1,"source":"HOSP","for_review":1,"new_masters":1,"quarantined":4}
   record.added {"by":"check-admin","kind":"new","rule":null,"master":956,"record":"HOSP-h-3"}
-  merge.undone {"by":"check-admin","from":3,"event":1051,"master":647,"records":["CRM-92446fccb9d3fd5c"],"undone_by":1053}
+  merge.undone {"by":"check-admin","from":34,"event":1051,"master":674,"records":["EHR-005a337bdb4a52a9"],"undone_by":1053}
   merge.undone {"by":"check-admin","from":372,"event":27,"master":957,"records":["CRM-a443724eda438763"],"undone_by":1054}
   masters.regilded {"changed":5}
   masters.regilded {"changed":5}
   merge.undone {"by":"check-admin","from":372,"event":null,"master":958,"records":["CLAIMS-937c7ae3edac1311"],"undone_by":1055}
-  masters.merged {"by":"check-admin","gone":958,"kept":372,"event":1056,"review":130,"records":["CLAIMS-937c7ae3edac1311"]}
-  masters.merged {"by":"check-admin","gone":957,"kept":372,"event":1057,"review":131,"records":["CRM-a443724eda438763"]}
+  masters.merged {"by":"check-admin","gone":958,"kept":372,"event":1056,"review":140,"records":["CLAIMS-937c7ae3edac1311"]}
+  masters.merged {"by":"check-admin","gone":957,"kept":372,"event":1057,"review":141,"records":["CRM-a443724eda438763"]}
   merge.undone {"by":"check-admin","from":372,"event":1056,"master":958,"records":["CLAIMS-937c7ae3edac1311"],"undone_by":1058}
   each after the one before: true
