@@ -207,8 +207,11 @@ otherwise on the *Survivorship* page, as Verity's source trust does:
 A name is taken whole, first and last from one record, and so is an
 address — street, city and ZIP — so a master never has one source's street
 in another's city. Saving makes every master's record again, and says how
-many changed; a master's page says how each of its fields was chosen. The
-policy is kept in `mdm_config`, which a load leaves alone.
+many changed; a master's page says how each of its fields was chosen.
+Records joining masters as it saves are worked out by the new policy too:
+it waits for the changes that read the old one, and leaves a master that
+changed as it read to what changed it. The policy is kept in `mdm_config`,
+which a load leaves alone.
 
 ## Loading a file
 
@@ -234,7 +237,16 @@ A row that passes is kept, and merged as Verity's batches merge: into a
 master, or a master of its own, put to a steward if a rule finds it like
 another. A row that fails waits in quarantine with the reasons, for a
 steward to fix — it is checked again — or drop. An SSN is never kept as it
-came: a row in quarantine keeps only its hash, as a record does.
+came: a row in quarantine keeps only its hash, as a record does. Two
+stewards fixing or dropping one row at once: one of them does, and the other
+is told it was done.
+
+Each row is kept with the batch's count and the line it got to, in one
+transaction. If the service stops as it reads a batch — it is restarted, or
+its machine goes — the batch is read on from the line after the last kept,
+by this instance or another, once no row has been kept for two minutes: a
+minute or two after the service is back. No row is kept twice, or left out.
+One whose file is not on the machine that looks fails, saying so.
 
 *Export CSV* on the masters page sends every master as CSV, made as it is
 sent.
@@ -315,7 +327,9 @@ and the app's pages, as an admin and as a viewer, compared with
 moment, from tasks of their own (`race.lume`): two records of one person,
 one record twice, six into one master, a review decided by two stewards, a
 record added as its master is merged away, a join undone and unmerged at
-once; what came of each is compared with `tests/race.expected`.
+once, a policy saved as records join masters, a row of quarantine fixed and
+dropped, a batch whose reader stopped taken by two; what came of each is
+compared with `tests/race.expected`.
 
 Each loads the records afresh, so the tests use a database of their own,
 never `LUME_PG_URL`'s: `VERITY_TEST_PG_URL`'s, or else `verity_lume_test` in

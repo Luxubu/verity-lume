@@ -7,7 +7,9 @@
 # Each case is a race the service once lost (store.lume, "one at a time"):
 # two records of one person each finding no other, a master's count of its
 # records overwritten, a review decided twice, a change failing because
-# another moved what it held.
+# another moved what it held, a master's record worked out by a policy
+# that was no longer so, a row of quarantine fixed and dropped, a batch
+# read by two or by none.
 
 import http
 import json
@@ -15,6 +17,9 @@ import json.Json
 import postgres
 import postgres.Db
 import auth
+import ingest
+import store
+import survive
 
 ALPHA = "abcdefghijklmnopqrstuvwxyz"
 
@@ -30,28 +35,80 @@ def word(n: Int) -> Str:
 
 # A record of person `n`: with an SSN, a rule merges another of them alone;
 # without one, a rule finds them alike, and a steward decides.
-def person(id: Str, n: Int, ssn: Bool) -> Json:
+def person(id: Str, n: Int, ssn: Bool) -> Json = living(id, n, ssn, "Oak St")
+
+# the same, living on `street`
+def living(id: Str, n: Int, ssn: Bool, street: Str) -> Json:
   with_ssn: [(Str, Json)] = if ssn: [("ssn", "#{200 + n % 400}-#{10 + n % 80}-#{1000 + n}".to_json)] else: []
   json.obj([
     ("source_object_id", id.to_json),
     ("first_name", "Zora".to_json),
     ("last_name", "Quill#{word(n)}".to_json),
     ("dob", "19#{50 + n % 40}-0#{1 + n % 9}-1#{n % 9}".to_json),
-    ("addr_line1", "#{n} Oak St".to_json),
+    ("addr_line1", "#{n} #{street}".to_json),
     ("city", "Boston".to_json),
     ("state", "MA".to_json),
     ("zip", "02134".to_json),
   ] + with_ssn)
 
-# A request as a signed-in steward sends it, its body JSON; what came back.
-def post(session: Str, url: Str, doc: Json) -> Int =
-  http.request("POST", url).header("Cookie", "#{auth.SESSION_COOKIE}=#{session}").with_body(json.show(doc), "application/json").send.map { |r| r.status }.or(0)
+# A request as the signed-in user sends it, its body JSON; what came back.
+def send(session: Str, method: Str, url: Str, doc: Json) -> Int =
+  http.request(method, url).header("Cookie", "#{auth.SESSION_COOKIE}=#{session}").with_body(json.show(doc), "application/json").send.map { |r| r.status }.or(0)
+
+def post(session: Str, url: Str, doc: Json) -> Int = send(session, "POST", url, doc)
 
 # Sends these at the same moment, each from a task of its own, and gives
 # their statuses, the lowest first.
-async def together(session: Str, sends: [(Str, Json)]) -> [Int]:
-  got = await sends.map { |s| spawn: post(session, s.0, s.1) }.to_list
+async def together(session: Str, sends: [(Str, Json)]) -> [Int] =
+  await at_once(session, sends.map { |s| ("POST", s.0, s.1) }.to_list)
+
+async def at_once(session: Str, sends: [(Str, Str, Json)]) -> [Int]:
+  got = await sends.map { |s| spawn: send(session, s.0, s.1, s.2) }.to_list
   got.sort
+
+# Whether one of two was done, and the other told it was done already.
+def one_of(statuses: [Int]) -> Bool =
+  statuses.count { |s| s == 200 or s == 204 } == 1 and statuses.count { |s| s == 409 } == 1
+
+# A survivorship policy trusting RGC most for addresses, then `trusted`;
+# with none, the plain one.
+def policy_doc(trusted: Str?) -> Json:
+  ranks = match trusted:
+    Some(t) -> json.obj([("RGC", 1.to_json), (t, 2.to_json)])
+    None    -> json.obj([])
+  json.obj([
+    ("ranks", ranks),
+    ("name", "most_common".to_json),
+    ("dob", "most_common".to_json),
+    ("address", (if trusted == None: "most_common" else: "most_trusted").to_json),
+    ("overrides", Json.Arr([])),
+  ])
+
+# A row of a file, as a source sends one, for quarantine.
+def row_of(id: Str, n: Int) -> ingest.Record = ingest.Record(
+  source_object_id: id,
+  first_name: "Zora",
+  last_name: "Quill#{word(n)}",
+  dob: "1960-0#{1 + n % 9}-1#{n % 9}",
+  addr_line1: "#{n} Elm St",
+  city: "Boston",
+  state: "MA",
+  zip: "02134",
+  mbi: None,
+  hicn: None,
+  carrier: None,
+  account: None,
+  group: None,
+  member_id: None,
+)
+
+# A row of quarantine fixed: what a steward sends.
+def fixing(id: Str, n: Int) -> Json =
+  json.obj([("record", row_of(id, n).to_json), ("ssn", Json.Null)])
+
+# A file of a batch, rows `1..n`.
+def batch_file(n: Int) -> Str =
+  "id,first_name,last_name,dob,address,city,state,zip\n" + (1..n).map { |k| "#{k},Zora,Quill#{word(900 + k)},1970-0#{1 + k % 9}-1#{k % 9},#{k} Pine St,Boston,MA,02134\n" }.join("")
 
 # How the answers to each round went, and how often: "201 and 409: 20".
 def tally(rounds: [[Int]]) -> Str:
@@ -166,6 +223,71 @@ async def cases(db: Db, api: Str, password: Str) -> [Str] or Error:
       ("#{api}/masters/#{e.int("kept")?}/unmerge", json.obj([("record", "RW-#{m}".to_json), ("reason", "the race test".to_json)])),
     ]))
   seen.push("a rule's join undone and its record unmerged at once, 10 times\n  -> #{tally(rounds)}")
+
+  # a policy saved as ten records join masters of two others, 20 times:
+  # each master's record is then what the policy says of the records it has.
+  # The policy trusts the source joining most, and one of the two others
+  # next: worked out from the two alone, a master keeps the wrong address.
+  var joined = 0
+  var stale = 0
+  for n in 1..20:
+    m = 700 + 10 * n
+    for k in 1..10:
+      _ = post(session, records, living("RGA-#{m + k}", m + k, true, "Oak St"))
+      _ = post(session, records, living("RGB-#{m + k}", m + k, true, "Birch Rd"))
+    saving = spawn: [send(session, "PUT", "#{api}/survivorship", policy_doc(Some(if n % 2 == 1: "RGB" else: "RGA")))]
+    joining = (0..1).map { |half| spawn: (1..5).map { |k| post(session, records, living("RGC-#{m + 5 * half + k}", m + 5 * half + k, true, "Cedar Ln")) }.to_list }.to_list
+    _ = await ([saving] + joining)
+    policy = survive.policy(db)?
+    for r in db.query("SELECT DISTINCT master_id FROM mdm.person WHERE id = ANY($1)", [(1..10).map { |k| "RGC-#{m + k}" }.to_list.sql])?:
+      match store.master(db, r.int("master_id")?)?:
+        Some((ms, members)) ->
+          joined += 1 if members.len == 3
+          g = survive.golden("", members.map { |p, _, _| p }.to_list, policy)
+          stale += 1 if [g.first_name, g.last_name, g.dob, g.address, g.city_state, g.zip] != [ms.record.first_name, ms.record.last_name, ms.record.dob, ms.record.address, ms.record.city_state, ms.record.zip]
+        None -> ()
+  _ = send(session, "PUT", "#{api}/survivorship", policy_doc(None))
+  seen.push("a policy saved as ten records join masters of two, 20 times\n  -> masters of all three: #{joined}; masters whose record the policy would not make: #{stale}")
+
+  # a row of quarantine fixed and dropped at once, and fixed twice at once
+  # under two ids: one of them, and the other told so
+  b = db.query_one("INSERT INTO mdm.batch (file_name, source, made_by, state) VALUES ('race.csv', 'RQ', 'the race test', 'done') RETURNING id", [])?.int("id")?
+  var fixed_or_dropped = 0
+  var fixed_once = 0
+  for n in 1..10:
+    hq = "INSERT INTO mdm.quarantine (batch_id, line, record, reasons) VALUES ($1, $2, $3, 'held for the race test') RETURNING id"
+    q1 = db.query_one(hq, [b.sql, (2 * n).sql, json.show(row_of("RQD-#{n}", 800 + n).to_json).sql])?.int("id")?
+    q2 = db.query_one(hq, [b.sql, (2 * n + 1).sql, json.show(row_of("RQF-#{n}", 850 + n).to_json).sql])?.int("id")?
+    fixed_or_dropped += 1 if one_of(await together(session, [("#{api}/quarantine/#{q1}/fix", fixing("RQD-#{n}", 800 + n)), ("#{api}/quarantine/#{q1}/drop", json.obj([]))]))
+    fixed_once += 1 if one_of(await together(session, [("#{api}/quarantine/#{q2}/fix", fixing("RQF-#{n}-a", 850 + n)), ("#{api}/quarantine/#{q2}/fix", fixing("RQF-#{n}-b", 850 + n))]))
+  dropped_kept = count(db, "SELECT count(*)::int AS n FROM mdm.quarantine q JOIN mdm.person p ON p.id = q.record::json->>'source_object_id' WHERE q.batch_id = $1 AND q.state = 'dropped'", [b.sql])?
+  fixed_twice = count(db, "SELECT count(*)::int AS n FROM mdm.person WHERE id LIKE 'RQF-%'", [])?
+  seen.push("a row of quarantine fixed and dropped at once, 10 times\n  -> one of them, the other told so: #{fixed_or_dropped}; rows dropped whose record was kept: #{dropped_kept}")
+  seen.push("a row of quarantine fixed under two ids at once, 10 times\n  -> one of them, the other told so: #{fixed_once}; records kept: #{fixed_twice}")
+
+  # a batch whose reader stopped after ten rows of thirty: taken by one of
+  # two looking at once, the old reader keeping no row after, and read on
+  up = ingest.new_upload
+  Dir.make(ingest.upload_dir(up))?
+  file = Path.join(ingest.upload_dir(up), "1-race.csv")
+  File.write(file, batch_file(10))?
+  seen_file = ingest.look(up, "race.csv")?
+  (rb, first) = ingest.begin(db, up, "RRB", seen_file.mapping, "the race test")?
+  ingest.run(db, rb, first)?
+  db.execute("UPDATE mdm.batch SET state = 'reading', reader = $2, beat = now() - interval '3 minutes' WHERE id = $1", [rb.sql, first.sql])?
+  File.write(file, batch_file(30))?
+  looked = await [spawn: ingest.stalled(db), spawn: ingest.stalled(db)]
+  var took: [Str] = []
+  for l in looked:
+    for id, reader in l?:
+      took.push(reader) if id == rb
+  ingest.run(db, rb, first)?
+  after_old = count(db, "SELECT rows AS n FROM mdm.batch WHERE id = $1", [rb.sql])?
+  for reader in took:
+    ingest.run(db, rb, reader)?
+  read_on = ingest.batch(db, rb)?.or_error("batch #{rb} is gone")?
+  kept_rb = count(db, "SELECT count(*)::int AS n FROM mdm.person WHERE id LIKE 'RRB-%'", [])?
+  seen.push("a batch whose reader stopped after 10 rows of 30\n  -> taken by one of two at once: #{took.len}; rows after its old reader went on: #{after_old - 10}; read on: #{read_on.state}, #{read_on.rows} rows, #{read_on.quarantined} kept out, #{kept_rb} records")
 
   wrong = count(db, "SELECT count(*)::int AS n FROM mdm.master m WHERE records <> (SELECT count(*) FROM mdm.person p WHERE p.master_id = m.id)", [])?
   empty = count(db, "SELECT count(*)::int AS n FROM mdm.master m WHERE NOT EXISTS (SELECT 1 FROM mdm.person p WHERE p.master_id = m.id)", [])?

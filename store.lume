@@ -106,7 +106,12 @@ SCHEMA = """
     for_review  int NOT NULL DEFAULT 0,
     quarantined int NOT NULL DEFAULT 0,
     noted       int NOT NULL DEFAULT 0,
-    error       text
+    error       text,
+    path        text,
+    mapping     text,
+    line        int NOT NULL DEFAULT 0,
+    reader      text,
+    beat        timestamptz NOT NULL DEFAULT now()
   );
   CREATE TABLE mdm.quarantine (
     id       serial PRIMARY KEY,
@@ -413,6 +418,9 @@ pub def find(db: Db, id: Str) -> Person? or Error:
 # Works out a master's record again from the records it has.
 def regild(tx: Db, master: Int) -> Int or Error:
   members = tx.query("SELECT #{COLUMNS} FROM mdm.person p WHERE p.master_id = $1", [master.sql])?.try_map(from_row)?
+  # the policy read, and held till this is kept: a new one's `regild_all`
+  # waits for every change that read the old one
+  tx.execute("SELECT pg_advisory_xact_lock_shared(#{POLICY_LOCK})", [])?
   g = survive.golden("", members, survive.policy(tx)?)
   tx.execute("""
     UPDATE mdm.master SET first_name = $2, last_name = $3, dob = $4, address = $5, city_state = $6, zip = $7, records = $8
@@ -432,43 +440,47 @@ pub struct Added:
 # `by` says who or what sent it — a user, a batch — for its history. A row of
 # a batch is judged as Verity's batches are (`rules.bulk`), a record sent
 # alone by its score (`rules.best`), as Verity's API does.
-pub def add(db: Db, p: Person, by: Str, in_batch: Bool) -> Added or Error:
-  db.transaction do |tx|
-    # Records that share a key, or an id, are added one at a time, as
-    # Verity's staging worker adds them: two of one person sent together
-    # would each find no other, and be two masters with no review.
-    lock_keys(tx, p.block_keys + ["ID:#{p.id}"])?
-    if tx.query_opt("SELECT 1 FROM mdm.person WHERE id = $1", [p.id.sql])? != None:
-      return Error("there is a record `#{p.id}` already")
-    found = candidates(tx, p.block_keys)?
-    var scored: [(Person, Int, rules.Pass)] = []
-    for c, m in found:
-      match if in_batch: rules.bulk(p, c) else: rules.best(p, c):
-        Some(v) if v.matched -> scored.push((c, m, v))
-        _ -> ()
-    merge = scored.filter { |s| s.2.auto_merge }.max_by { |s| s.2.score }
-    master = match merge:
-      # the master it joins, held until this is kept: where its record is now
-      Some(s) -> lock_masters(tx, [s.0.id], Some([s.1]))?.at(0)
-      None -> tx.query_one("INSERT INTO mdm.master (records) VALUES (0) RETURNING id", [])?.int("id")?
-    tx.execute("INSERT INTO mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
-      [p.id.sql, p.ssn_hash.sql] + fields(p) + [master.sql, merge.map { |s| s.2.rule }.sql] + id_fields(p))?
-    # its few keys in one statement: a `copy` is for many rows
-    tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [p.block_keys.sql, p.id.sql])?
-    regild(tx, master)?
-    added = match merge:
-      Some(s) ->
-        event(tx, "auto", master, None, [p.id], Some(s.2.rule), Some(s.2.score), None, by, None, None)?
-        Added(master: master, how: "merged by #{s.2.rule} with #{s.0.id}", kind: "merged")
-      None ->
-        match scored.filter { |s| s.1 != master }.max_by { |s| s.2.score }:
-          Some(s) ->
-            tx.execute("INSERT INTO mdm.review (a, b, rule, score, likelihood) VALUES ($1, $2, $3, $4, $5)",
-              [s.0.id.sql, p.id.sql, s.2.rule.sql, s.2.score.sql, likelihood(tx, s.0, p)?.sql])?
-            Added(master: master, how: "a master of its own, for a steward to compare with #{s.0.id} by #{s.2.rule}", kind: "review")
-          None -> Added(master: master, how: "a master of its own", kind: "new")
-    feed.note(tx, "record.added", [("record", p.id), ("master", master), ("kind", added.kind), ("rule", merge.map { |s| s.2.rule }), ("by", by)])?
-    Ok(added)
+pub def add(db: Db, p: Person, by: Str, in_batch: Bool) -> Added or Error =
+  db.transaction { |tx| add_in(tx, p, by, in_batch) }
+
+# The same, in a transaction the caller keeps: a batch's row with its
+# count, a row of quarantine fixed with its state.
+pub def add_in(tx: Db, p: Person, by: Str, in_batch: Bool) -> Added or Error:
+  # Records that share a key, or an id, are added one at a time, as
+  # Verity's staging worker adds them: two of one person sent together
+  # would each find no other, and be two masters with no review.
+  lock_keys(tx, p.block_keys + ["ID:#{p.id}"])?
+  if tx.query_opt("SELECT 1 FROM mdm.person WHERE id = $1", [p.id.sql])? != None:
+    return Error("there is a record `#{p.id}` already")
+  found = candidates(tx, p.block_keys)?
+  var scored: [(Person, Int, rules.Pass)] = []
+  for c, m in found:
+    match if in_batch: rules.bulk(p, c) else: rules.best(p, c):
+      Some(v) if v.matched -> scored.push((c, m, v))
+      _ -> ()
+  merge = scored.filter { |s| s.2.auto_merge }.max_by { |s| s.2.score }
+  master = match merge:
+    # the master it joins, held until this is kept: where its record is now
+    Some(s) -> lock_masters(tx, [s.0.id], Some([s.1]))?.at(0)
+    None -> tx.query_one("INSERT INTO mdm.master (records) VALUES (0) RETURNING id", [])?.int("id")?
+  tx.execute("INSERT INTO mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+    [p.id.sql, p.ssn_hash.sql] + fields(p) + [master.sql, merge.map { |s| s.2.rule }.sql] + id_fields(p))?
+  # its few keys in one statement: a `copy` is for many rows
+  tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [p.block_keys.sql, p.id.sql])?
+  regild(tx, master)?
+  added = match merge:
+    Some(s) ->
+      event(tx, "auto", master, None, [p.id], Some(s.2.rule), Some(s.2.score), None, by, None, None)?
+      Added(master: master, how: "merged by #{s.2.rule} with #{s.0.id}", kind: "merged")
+    None ->
+      match scored.filter { |s| s.1 != master }.max_by { |s| s.2.score }:
+        Some(s) ->
+          tx.execute("INSERT INTO mdm.review (a, b, rule, score, likelihood) VALUES ($1, $2, $3, $4, $5)",
+            [s.0.id.sql, p.id.sql, s.2.rule.sql, s.2.score.sql, likelihood(tx, s.0, p)?.sql])?
+          Added(master: master, how: "a master of its own, for a steward to compare with #{s.0.id} by #{s.2.rule}", kind: "review")
+        None -> Added(master: master, how: "a master of its own", kind: "new")
+  feed.note(tx, "record.added", [("record", p.id), ("master", master), ("kind", added.kind), ("rule", merge.map { |s| s.2.rule }), ("by", by)])?
+  Ok(added)
 
 # A steward's decision on a review: `merge` joins the two masters, the
 # smaller keeping its number; `separate` keeps them apart. `by` is the
@@ -502,9 +514,16 @@ pub def decide(db: Db, review: Int, merge: Bool, by: Str, reason: Str?) -> Str o
 # ---- one at a time ----------------------------------------------------------
 #
 # Every change to masters holds what it changes until it is kept, in one
-# order, so two never wait on each other: a record's keys (adding it), the
-# masters (by their numbers), then a review or a merge event, and last the
-# feed's numbering.
+# order, so two never wait on each other: a row of quarantine (fixing it),
+# a batch (a row of it kept), a record's keys (adding it), the masters (by
+# their numbers), the survivorship policy (read, shared), then a review or
+# a merge event, and last the feed's numbering.
+
+# the policy, held shared by each change that reads it, and alone by a new
+# one's `regild_all`, a moment, so the changes that read the old are done
+POLICY_LOCK = 1670166
+# one `regild_all` keeping what it worked out at a time
+REGILD_LOCK = 1670167
 
 # Holds these keys until the transaction ends: another transaction holding
 # one of them waits. By their hashes, in order, as Verity's staging worker
@@ -856,14 +875,25 @@ test "a group taken out keeps its own groups, a record alone keeps none":
 pub def sources(db: Db) -> [Str] or Error =
   db.query("SELECT DISTINCT split_part(id, '-', 1) AS s FROM mdm.person ORDER BY 1", [])?.try_map { |r| r.str("s") }
 
-# Every master's record made again by `policy`, its records read as they
-# arrive, a master at a time: after the policy changes. Gives how many
-# changed.
+# Every master's record made again by `policy`, just saved, its records
+# read as they arrive, a master at a time. Gives how many changed.
+#
+# It reads without holding the masters, so records join and leave them as
+# it reads; and a change to a master works its record out again with the
+# policy it reads. So: it first waits for every change that read the old
+# policy to be kept (POLICY_LOCK), and reads what they did; then it keeps a
+# master's new record only where the master has the records it read — one
+# that moved since was worked out again, by the new policy, by what moved
+# it. And where a newer policy was saved as it read, it keeps nothing: the
+# newer one's `regild_all` does.
 pub def regild_all(db: Db, policy: Policy) -> Int or Error:
-  var rows: [[postgres.Value]] = []
+  db.transaction { |tx| tx.execute("SELECT pg_advisory_xact_lock(#{POLICY_LOCK})", []) }?
+  # each master whose record changes, and the records it was worked out from
+  var changed: [[postgres.Value]] = []
+  var from: [[postgres.Value]] = []
   var members: [Person] = []
+  var had: [Str?] = []
   var at = 0
-  # a master's record, kept if it changed
   for got in db.each("""
     SELECT #{COLUMNS}, p.master_id, m.first_name AS m_first, m.last_name AS m_last, m.dob AS m_dob, m.address AS m_address,
            m.city_state AS m_city_state, m.zip AS m_zip
@@ -872,34 +902,49 @@ pub def regild_all(db: Db, policy: Policy) -> Int or Error:
     r = got?
     master = r.int("master_id")?
     if master != at and not members.empty?:
-      rows.push(again(at, members, policy))
+      again(at, members, had, policy, changed, from)
       members = []
+    if members.empty?:
+      had = [r.opt_str("m_first")?, r.opt_str("m_last")?, r.opt_str("m_dob")?, r.opt_str("m_address")?, r.opt_str("m_city_state")?, r.opt_str("m_zip")?]
     at = master
     members.push(from_row(r)?)
-    if members.len == 1:
-      rows.push([0.sql] + [r.opt_str("m_first")?, r.opt_str("m_last")?, r.opt_str("m_dob")?, r.opt_str("m_address")?, r.opt_str("m_city_state")?, r.opt_str("m_zip")?].map { |v| v.sql }.to_list)
-  if not members.empty?:
-    rows.push(again(at, members, policy))
-  # pairs of rows: what each master had, then what it has now
-  var changed: [[postgres.Value]] = []
-  var i = 0
-  while i + 1 < rows.len:
-    if rows.at(i).skip(1).to_list != rows.at(i + 1).skip(1).to_list:
-      changed.push(rows.at(i + 1))
-    i += 2
+  again(at, members, had, policy, changed, from) if not members.empty?
   kept = db.transaction do |tx|
-    tx.batch("CREATE TEMP TABLE golden (id int, first_name text, last_name text, dob text, address text, city_state text, zip text) ON COMMIT DROP")?
-    tx.copy("golden (id, first_name, last_name, dob, address, city_state, zip)", changed)?
-    tx.execute("""
+    tx.execute("SELECT pg_advisory_xact_lock(#{REGILD_LOCK})", [])?
+    newer = tx.query_one("SELECT coalesce((SELECT policy <> $1::jsonb FROM mdm_config.survivorship WHERE id = 1), false) AS newer", [postgres.data(policy.to_json)])?
+    return Ok(0) if newer.bool("newer")?
+    tx.batch("""
+      CREATE TEMP TABLE golden (id int, first_name text, last_name text, dob text, address text, city_state text, zip text, records int) ON COMMIT DROP;
+      CREATE TEMP TABLE golden_from (master int, person text) ON COMMIT DROP;
+      """)?
+    tx.copy("golden (id, first_name, last_name, dob, address, city_state, zip, records)", changed)?
+    tx.copy("golden_from (master, person)", from)?
+    tx.batch("CREATE INDEX ON golden_from (master); ANALYZE golden; ANALYZE golden_from")?
+    # held, in order, so what is read next is what they have
+    _ = tx.query("SELECT m.id FROM mdm.master m JOIN golden g ON g.id = m.id ORDER BY m.id FOR UPDATE OF m", [])?
+    # as many records as were read, and every one read still there
+    n = tx.execute("""
       UPDATE mdm.master m SET first_name = g.first_name, last_name = g.last_name, dob = g.dob, address = g.address, city_state = g.city_state, zip = g.zip
-      FROM golden g WHERE m.id = g.id
+      FROM golden g
+      WHERE m.id = g.id
+        AND (SELECT count(*) FROM mdm.person p WHERE p.master_id = m.id) = g.records
+        AND NOT EXISTS (
+          SELECT 1 FROM golden_from f LEFT JOIN mdm.person p ON p.id = f.person AND p.master_id = f.master
+          WHERE f.master = m.id AND p.id IS NULL)
       """, [])?
-    feed.note(tx, "masters.regilded", [("changed", changed.len)])
-  kept?
-  changed.len
+    feed.note(tx, "masters.regilded", [("changed", n)])?
+    Ok(n)
+  kept
 
-def again(master: Int, members: [Person], policy: Policy) -> [postgres.Value] =
-  [master.sql] + fields(survive.golden("", members, policy))
+# A master's record worked out again by `policy`, and kept with the records
+# it was worked out from, if it is not what it `had`.
+def again(master: Int, members: [Person], had: [Str?], policy: Policy, var changed: [[postgres.Value]], var from: [[postgres.Value]]) -> ():
+  g = survive.golden("", members, policy)
+  now: [Str?] = [g.first_name, g.last_name, g.dob, g.address, g.city_state, g.zip]
+  return if now == had
+  changed.push([master.sql] + fields(g) + [members.len.sql])
+  for p in members:
+    from.push([master.sql, p.id.sql])
 
 # --- what the service shows ---------------------------------------------------
 

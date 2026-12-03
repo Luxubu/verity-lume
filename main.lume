@@ -70,14 +70,16 @@ MOST_AT_ONCE = 64
 # the program is told to stop, say — then finishes those it is answering.
 # A request that could not be answered is logged, and the rest go on.
 # Beside it, one listener hears of each change (feed.lume), for the event
-# streams, and the old changes are swept away an hour apart; both stop with
-# the server, and an event stream ends with it.
+# streams; the old changes are swept away an hour apart; and batches whose
+# reader stopped are read on (ingest.lume). All stop with the server, and an
+# event stream ends with it.
 async def serve(server: http.Server, db: Db, url: Str) -> () or Error:
   shared var newest = feed.newest(db)?
   shared var streams = 0
   f = Feed(server: server, newest: newest, streams: streams)
   relaying = spawn: feed.relay(db, url, f)
   sweeping = spawn: await feed.sweeping(db, server)
+  reading_on = spawn: await ingest.reading_on(db, server)
   var answering: [Task[() or Error]] = []
   for req in server.incoming:
     answering.push(spawn: api.handle(db, APP, f, req))
@@ -92,6 +94,7 @@ async def serve(server: http.Server, db: Db, url: Str) -> () or Error:
       _ -> ()
   await relaying
   await sweeping
+  await reading_on
   ()
 
 # --- the check's client ------------------------------------------------------
@@ -391,9 +394,9 @@ def batch(db: Db, path: Str, source: Str) -> () or Error:
   Dir.make(ingest.upload_dir(up))?
   File.write(Path.join(ingest.upload_dir(up), "1-#{Path.base(path)}"), File.read(path)?)?
   seen = ingest.look(up, Path.base(path))?
-  (id, file) = ingest.begin(db, up, source, seen.mapping, "the command line")?
+  (id, reader) = ingest.begin(db, up, source, seen.mapping, "the command line")?
   t = Time.now_ms
-  ingest.run(db, id, file, ingest.source_name(source)?, seen.mapping)?
+  ingest.run(db, id, reader)?
   b = ingest.batch(db, id)?.or_error("batch #{id} is gone")?
   ms = (Time.now_ms - t).max(1)
   puts "batch #{id}, #{b.state}: #{b.rows} rows in #{ms / 1000}.#{(ms % 1000) / 100} s, #{b.rows * 1000 / ms} a second: #{b.merged} merged, #{b.new_masters} new masters, #{b.for_review} for review, #{b.quarantined} kept out"
@@ -496,7 +499,8 @@ async def main -> () or Error:
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("race-")
       password = crypto.token(16)
-      auth.add_user(db, "race-steward", password, "steward")?
+      # an admin, who sets the survivorship policy too
+      auth.add_user(db, "race-steward", password, "admin")?
       server = http.listen("127.0.0.1:0")?.whole_bodies(WHOLE)
       asking = spawn: await race.run(db, "http://#{server.address}", server, password)
       await serve(server, db, url)?
