@@ -4,7 +4,9 @@
 # into master records, the doubtful pairs put to a steward, and a web app
 # in front, built into frontend/dist.
 #
-#   lume run -- load data/people.csv     loads records afresh, then reports
+#   lume run -- load data/people.csv     loads records afresh, then reports;
+#                                        a database that holds records
+#                                        already wants --replace
 #   lume run -- batch <file.csv> <source>   a file read in a batch, into the
 #                                        records there are, as an upload is
 #   lume run -- serve [address]          the API and the web app; 127.0.0.1:8080.
@@ -12,7 +14,9 @@
 #                                        or Ctrl-C stops it, once it has answered
 #   lume run -- check                    loads, serves its own client, then stops
 #   lume run -- race                     loads, sends requests at the same
-#                                        moment, says what came of them
+#                                        moment, says what came of them;
+#                                        each only on a database of its own:
+#                                        one empty, or one a test loaded
 #   lume run -- fixture                  makes data/people.csv again
 #   lume run -- scale <csv> <n> <out>    a file of n copies of a file of Verity's,
 #                                        each a population of its own: a scale test
@@ -394,6 +398,24 @@ def batch(db: Db, path: Str, source: Str) -> () or Error:
   puts "batch #{id}, #{b.state}: #{b.rows} rows in #{ms / 1000}.#{(ms % 1000) / 100} s, #{b.rows * 1000 / ms} a second: #{b.merged} merged, #{b.new_masters} new masters, #{b.for_review} for review, #{b.quarantined} kept out"
   ()
 
+# Whether a command that loads the records afresh may drop what is there:
+# where there are no records, or a test loaded them, it may; else only a
+# `load` told to, with --replace. `check` and `race` never drop anyone's.
+def may_load(db: Db, url: Str, what: Str, replace: Bool) -> () or Error:
+  k = store.kept(db)?
+  return Ok(()) if k.records == 0 or k.for_tests or replace
+  did = if k.worked > 0: ", and #{k.worked} merges, unmerges and decisions of stewards" else: ""
+  how = if what == "load":
+    "load into an empty database, or say `load <file> --replace` to drop them"
+  else:
+    "run it on a database of its own (scripts/test.sh uses VERITY_TEST_PG_URL)"
+  Error("the database `#{database_name(url)}` holds #{k.records} records#{did}; `#{what}` loads afresh, which drops them all: #{how}")
+
+# a database URL's name, and nothing of its password
+def database_name(url: Str) -> Str:
+  parts = url.split("?").first.or(url).split("/").to_list
+  parts[parts.len - 1].or("?")
+
 def load(db: Db, path: Str) -> () or Error:
   t = Time.now_ms
   people = store.read_csv(path)?
@@ -420,7 +442,12 @@ async def main -> () or Error:
   auth.prepare(db)?
   match args:
     ["user", ..rest] -> users(db, rest)
-    ["load", path] -> load(db, path)
+    ["load", path] ->
+      may_load(db, url, "load", false)?
+      load(db, path)
+    ["load", path, "--replace"] ->
+      may_load(db, url, "load", true)?
+      load(db, path)
     ["batch", path, source] -> batch(db, path, source)
     ["serve"] | ["serve", _] ->
       address = args[1].or("127.0.0.1:8080")
@@ -435,7 +462,9 @@ async def main -> () or Error:
       await serve(server, db, url)?
       log.info("stopped", [])
     ["check"] ->
+      may_load(db, url, "check", false)?
       load(db, "data/people.csv")?
+      store.mark_for_tests(db)?
       # users of its own, for this check alone, removed after
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("check-")
@@ -456,7 +485,9 @@ async def main -> () or Error:
       ()
     ["race"] ->
       # the records afresh, without their report: only what the race found
+      may_load(db, url, "race", false)?
       _ = store.load(db, store.read_csv("data/people.csv")?)?
+      store.mark_for_tests(db)?
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("race-")
       password = crypto.token(16)
@@ -470,5 +501,5 @@ async def main -> () or Error:
         puts l
       ()
     _ ->
-      warn "usage: verity-lume load <file.csv>  |  serve [address]  |  check  |  race  |  fixture  |  user add <name> <role>  |  user list"
+      warn "usage: verity-lume load <file.csv> [--replace]  |  serve [address]  |  check  |  race  |  fixture  |  user add <name> <role>  |  user list"
       Env.exit(2)

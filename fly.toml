@@ -5,7 +5,7 @@
 #   fly apps create <name>
 #   fly postgres create --name <name>-db && fly postgres attach <name>-db -a <name>
 #   fly secrets set MDM_SSN_SALT=$(openssl rand -hex 16) -a <name>
-#   docker build --platform linux/amd64 --build-context lume=../lume -t registry.fly.io/<name>:v1 .
+#   GITHUB_TOKEN=$(gh auth token) docker build --platform linux/amd64 --secret id=github_token,env=GITHUB_TOKEN -t registry.fly.io/<name>:v1 .
 #   fly auth docker && docker push registry.fly.io/<name>:v1
 #   fly deploy --image registry.fly.io/<name>:v1 -a <name>
 

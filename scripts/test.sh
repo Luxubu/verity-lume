@@ -2,15 +2,23 @@
 # verity-lume's tests: the Lume code's own tests, the web app built, and the
 # whole service — API and web app — asked by its own client and compared
 # with tests/check.expected; then requests sent at the same moment, compared
-# with tests/race.expected. Needs the PostgreSQL LUME_PG_URL names, or the
-# one in Docker on 127.0.0.1:5440. It loads the test records afresh into the
-# schema `mdm`, as `lume run -- load` does.
+# with tests/race.expected. It loads the test records afresh, so it uses a
+# database of its own, never LUME_PG_URL's: VERITY_TEST_PG_URL's, or
+# verity_lume_test in the Docker PostgreSQL on 127.0.0.1:5440, made there if
+# it is missing. A database that holds anyone else's records is refused.
 #
 #   scripts/test.sh            compare
 #   scripts/test.sh --update   record what it gives now
 set -u
 cd "$(dirname "$0")/.." || exit 1
-export LUME_PG_URL="${LUME_PG_URL:-postgresql://lume:lume@127.0.0.1:5440/lume}"
+if [ -z "${VERITY_TEST_PG_URL:-}" ]; then
+  VERITY_TEST_PG_URL=postgresql://lume:lume@127.0.0.1:5440/verity_lume_test
+  there=$(docker exec lume-postgres psql -U lume -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'verity_lume_test'" 2>/dev/null) || {
+    echo "set VERITY_TEST_PG_URL to a database for the tests, or start the Docker PostgreSQL the README describes (lume-postgres)"; exit 1
+  }
+  [ "$there" = 1 ] || docker exec lume-postgres createdb -U lume verity_lume_test || exit 1
+fi
+export LUME_PG_URL="$VERITY_TEST_PG_URL"
 fail=0
 
 echo "== lume test"

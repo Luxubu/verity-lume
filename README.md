@@ -19,9 +19,11 @@ waits for a steward, who decides it in the browser.
 
 ## Running it
 
-It needs Lume 1.10 or later (the checkout beside this one: `../lume`, which
-`lume.toml` names; the live feed's tickets are signed with
-`crypto.sign_until`, new in 1.10), Node.js, and PostgreSQL. In Docker:
+It needs Lume 1.10 or later (the live feed's tickets are signed with
+`crypto.sign_until`, new in 1.10), Node.js, and PostgreSQL. `lume.toml`
+takes Lume's packages from its release `v1.10.0`, at the commit `lume.lock`
+keeps; Lume's repository is private, so git fetches it with your GitHub
+sign-in. In Docker:
 
 ```sh
 docker run -d --name lume-postgres -e POSTGRES_USER=lume -e POSTGRES_PASSWORD=lume -e POSTGRES_DB=lume -p 127.0.0.1:5440:5432 postgres:16-alpine
@@ -36,7 +38,9 @@ lume run -- load data/people.csv
 lume run -- serve 127.0.0.1:8080
 ```
 
-and open <http://127.0.0.1:8080>. Signing in needs a user; make the first
+and open <http://127.0.0.1:8080>. A load starts afresh, so a database that
+holds records already is refused, saying how many and what stewards did
+with them; `lume run -- load <file> --replace` drops them and loads. Signing in needs a user; make the first
 admin from the command line:
 
 ```sh
@@ -251,6 +255,8 @@ when the service first starts, so files can be loaded into it.
 
 **In a container**, on Docker or on Fly.io: `Dockerfile` builds the web
 app and compiles the service, and the image holds the two and nothing else.
+It needs a GitHub token that can read Lume's repository, given as a build
+secret.
 `docker compose up --build` runs it beside a PostgreSQL of its own.
 [docs/DEPLOY.md](docs/DEPLOY.md) says how, on each.
 
@@ -279,7 +285,8 @@ app's own files, `LUME_LOG=warning` keeps only what is wrong, and
 `docs/SCALE.md` is what it does with a million records — loaded afresh in
 40 s, and a file into them at 319 rows a second — and how to measure it
 again: `lume run -- scale ../verity/test_100k.csv 10 data/people_1m.csv`,
-then `lume run -- load data/people_1m.csv`, and `lume run -- batch <file>
+then `lume run -- load data/people_1m.csv` (with `--replace` if the
+database holds records already), and `lume run -- batch <file>
 <source>` for a file into them.
 
 ## Tests
@@ -295,8 +302,12 @@ and the app's pages, as an admin and as a viewer, compared with
 moment, from tasks of their own (`race.lume`): two records of one person,
 one record twice, six into one master, a review decided by two stewards, a
 record added as its master is merged away, a join undone and unmerged at
-once; what came of each is compared with `tests/race.expected`. Each loads
-the records afresh into the schema `mdm`.
+once; what came of each is compared with `tests/race.expected`.
+
+Each loads the records afresh, so the tests use a database of their own,
+never `LUME_PG_URL`'s: `VERITY_TEST_PG_URL`'s, or else `verity_lume_test` in
+the Docker PostgreSQL above, made the first time. `check` and `race` refuse
+a database whose records a test did not load.
 
 ## Where it came from
 

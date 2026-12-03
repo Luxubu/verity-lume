@@ -2,10 +2,12 @@
 #
 # verity-lume in a container: the web app built, the service compiled by
 # Lume, and the two put in a small image with nothing else — no Rust, no
-# Node, no Lume. Lume's own repository, whose packages lume.toml names by
-# path, is a second build context:
+# Node, no Lume. Lume comes from its release on GitHub, the one lume.toml
+# and lume.lock name. Its repository is private, so the build is given a
+# GitHub token that can read it, as a secret: used by git while the service
+# is compiled, and in no layer of any image.
 #
-#   docker build --build-context lume=../lume -t verity-lume .
+#   GITHUB_TOKEN=$(gh auth token) docker build --secret id=github_token,env=GITHUB_TOKEN -t verity-lume .
 #
 # compose.yaml says the same; docs/DEPLOY.md says how it runs, here and on Fly.
 
@@ -29,14 +31,26 @@ FROM rust:1-bookworm AS service
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libssl-dev pkg-config \
  && rm -rf /var/lib/apt/lists/*
-# Lume, from its repository: the compiler, and the packages beside it
-COPY --from=lume install.sh /src/lume/install.sh
-COPY --from=lume compiler /src/lume/compiler
-COPY --from=lume packages /src/lume/packages
-RUN /src/lume/install.sh /usr/local/bin
+# git reads GitHub with the token, where one is given, for this command
+# alone: it is set in the environment of one RUN, never in a file
+COPY <<'SH' /usr/local/bin/with-github
+#!/bin/sh
+if [ -s /run/secrets/github_token ]; then
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.https://x-access-token:$(cat /run/secrets/github_token)@github.com/.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/"
+fi
+exec "$@"
+SH
+RUN chmod +x /usr/local/bin/with-github
+# Lume's compiler, from the release lume.toml names
+ARG LUME_TAG=v1.10.0
+RUN --mount=type=secret,id=github_token,required=false \
+    with-github git clone --depth 1 --branch "$LUME_TAG" https://github.com/Luxubu/lume /src/lume \
+ && /src/lume/install.sh /usr/local/bin
 WORKDIR /src/verity-lume
-COPY lume.toml *.lume ./
-RUN lume build -o /out/verity-lume main.lume
+COPY lume.toml lume.lock *.lume ./
+# its packages, fetched at the commit lume.lock keeps
+RUN --mount=type=secret,id=github_token,required=false \
+    with-github lume build -o /out/verity-lume main.lume
 
 # ---- what runs ---------------------------------------------------------------
 FROM debian:bookworm-slim

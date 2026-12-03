@@ -256,6 +256,31 @@ pub def ready(db: Db) -> Bool or Error:
     Ok(true)
   made
 
+# What a load afresh would drop: the records there are, and what stewards
+# did with them since — a merge, an unmerge, a review decided.
+pub struct Kept:
+  records: Int
+  worked: Int
+  # loaded by `check` or `race`, for a test: theirs to load again
+  for_tests: Bool
+
+pub def kept(db: Db) -> Kept or Error:
+  there = db.query_one("""
+    SELECT (to_regclass('mdm.person') IS NOT NULL)::int AS person, (to_regclass('mdm.for_tests') IS NOT NULL)::int AS for_tests
+    """, [])?
+  return Ok(Kept(records: 0, worked: 0, for_tests: false)) if there.int("person")? == 0
+  r = db.query_one("""
+    SELECT (SELECT count(*) FROM mdm.person)::int AS records,
+           ((SELECT count(*) FROM mdm.merge_event WHERE kind <> 'auto') + (SELECT count(*) FROM mdm.review WHERE state <> 'open'))::int AS worked
+    """, [])?
+  Ok(Kept(records: r.int("records")?, worked: r.int("worked")?, for_tests: there.int("for_tests")? == 1))
+
+# Marks the records loaded as a test's, which `check` and `race` may load
+# afresh again; a load of anyone else's leaves no mark.
+pub def mark_for_tests(db: Db) -> () or Error:
+  _ = db.execute("CREATE TABLE mdm.for_tests (loaded_at timestamptz NOT NULL DEFAULT now())", [])?
+  ()
+
 # The pairs of records that share a block key, judged.
 struct Judged:
   pairs: Int

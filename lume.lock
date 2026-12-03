@@ -1,0 +1,32 @@
+# lume.lock: written by lume. The exact commit of every package that
+# comes from git; keep it with the program. `lume update` moves them on.
+
+[[package]]
+name = "crypto"
+source = "git+https://github.com/Luxubu/lume?tag=v1.10.0"
+commit = "7de2c09091f30cda0e7bdb1b2bf7a5c91f9464f0"
+
+[[package]]
+name = "csv"
+source = "git+https://github.com/Luxubu/lume?tag=v1.10.0"
+commit = "7de2c09091f30cda0e7bdb1b2bf7a5c91f9464f0"
+
+[[package]]
+name = "http"
+source = "git+https://github.com/Luxubu/lume?tag=v1.10.0"
+commit = "7de2c09091f30cda0e7bdb1b2bf7a5c91f9464f0"
+
+[[package]]
+name = "json"
+source = "git+https://github.com/Luxubu/lume?tag=v1.10.0"
+commit = "7de2c09091f30cda0e7bdb1b2bf7a5c91f9464f0"
+
+[[package]]
+name = "log"
+source = "git+https://github.com/Luxubu/lume?tag=v1.10.0"
+commit = "7de2c09091f30cda0e7bdb1b2bf7a5c91f9464f0"
+
+[[package]]
+name = "postgres"
+source = "git+https://github.com/Luxubu/lume?tag=v1.10.0"
+commit = "7de2c09091f30cda0e7bdb1b2bf7a5c91f9464f0"

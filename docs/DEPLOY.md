@@ -39,15 +39,23 @@ container is.
 
 ## Building the image
 
-Lume's repository is a second build context: `lume.toml` names Lume's
-packages by path, `../lume/packages/…`, and the image compiles Lume from it.
+The image builds Lume's compiler from its release, `v1.10.0`, and fetches
+Lume's packages at the commit `lume.lock` keeps. Lume's repository is
+private, so the build needs a GitHub token that can read it, given as a
+secret: git uses it while the image is built, and it is in no layer of the
+image, nor in its history.
 
 ```sh
-docker build --build-context lume=../lume -t verity-lume .
+export GITHUB_TOKEN=$(gh auth token)    # or a fine-grained token: Contents, read-only, on Luxubu/lume
+docker build --secret id=github_token,env=GITHUB_TOKEN -t verity-lume .
 ```
 
-The first build takes some minutes — Rust's crates and the compiler are
-built — and later ones only what changed.
+Without one, the build stops where it clones Lume: `could not read
+Username for 'https://github.com'`. The first build takes some minutes —
+Rust's crates and the compiler are built — and later ones only what changed.
+
+A newer Lume is a new tag in `lume.toml` (and `LUME_TAG` in the
+Dockerfile), then `lume update` to move `lume.lock` on.
 
 ## On this machine: Docker Compose
 
@@ -56,6 +64,7 @@ volume:
 
 ```sh
 export MDM_SSN_SALT=$(openssl rand -hex 16)   # keep it: it is the data's
+export GITHUB_TOKEN=$(gh auth token)          # for the build, as above
 docker compose up --build -d
 ```
 
@@ -83,11 +92,11 @@ fly postgres attach <name>-db -a <name>      # prints the database's URL
 fly secrets set -a <name> LUME_PG_URL='<that URL>' MDM_SSN_SALT=$(openssl rand -hex 16)
 ```
 
-`flyctl` builds an image from one folder, and this one needs Lume's too,
-so it is built here and pushed:
+The image is built here, with the token, and pushed, so Fly's builders
+never need it:
 
 ```sh
-docker build --platform linux/amd64 --build-context lume=../lume -t registry.fly.io/<name>:v1 .
+GITHUB_TOKEN=$(gh auth token) docker build --platform linux/amd64 --secret id=github_token,env=GITHUB_TOKEN -t registry.fly.io/<name>:v1 .
 fly auth docker
 docker push registry.fly.io/<name>:v1
 fly deploy -a <name> --image registry.fly.io/<name>:v1

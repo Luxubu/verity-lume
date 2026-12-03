@@ -1,6 +1,6 @@
 # verity-lume and a PostgreSQL of its own, on this machine:
 #
-#   MDM_SSN_SALT=$(openssl rand -hex 16) docker compose up --build
+#   GITHUB_TOKEN=$(gh auth token) MDM_SSN_SALT=$(openssl rand -hex 16) docker compose up --build
 #
 # then http://localhost:8080. A user to sign in with, and the made-up
 # records to try it on:
@@ -28,8 +28,9 @@ services:
   app:
     build:
       context: .
-      additional_contexts:
-        lume: ../lume
+      # Lume's repository is private: a token that can read it, for the build
+      secrets:
+        - github_token
     environment:
       LUME_PG_URL: postgresql://verity:verity@db:5432/verity
       MDM_SSN_SALT: ${MDM_SSN_SALT:?set MDM_SSN_SALT, as MDM_SSN_SALT=$(openssl rand -hex 16)}
@@ -44,3 +45,7 @@ services:
 
 volumes:
   db:
+
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN
