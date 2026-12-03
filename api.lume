@@ -453,9 +453,9 @@ def ingest_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Rep
     ("POST", ["batches"]) ->
       match req.json.and_then { |d| BatchIn.from_json(d) }.and_then { |b| ingest.begin(db, b.upload, b.source, b.mapping, u.username).map { |idp| (idp, b) } }:
         Error(e) -> problem(400, e.message)
-        Ok(((id, path), b)) ->
+        Ok(((id, reader), _)) ->
           # read as other requests are answered; its page asks how far it has got
-          _ = spawn: ingest.run(db, id, path, ingest.source_name(b.source).or(b.source), b.mapping)
+          _ = spawn: ingest.run(db, id, reader)
           match ingest.batch(db, id):
             Ok(Some(bt)) -> http.reply_json(202, bt.to_json)
             Ok(None) -> problem(500, "batch #{id} is gone")

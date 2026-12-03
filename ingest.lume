@@ -6,6 +6,7 @@
 # its hash, as a record does.
 
 import csv
+import http
 import json
 import json.Json
 import postgres.Db
@@ -181,8 +182,8 @@ def name_of(path: Str) -> Str:
     Some(i) -> base.slice(i + 1, base.len)
     None -> base
 
-# A batch begun: its number, and the file to read. The columns mapped must
-# be in the file.
+# A batch begun: its number, and who reads it — a name of its own, which
+# `run` is given. The columns mapped must be in the file.
 pub def begin(db: Db, upload: Str, source: Str, m: Mapping, by: Str) -> (Int, Str) or Error:
   path = file_of(upload).or_error("there is no upload `#{upload}`")?
   src = source_name(source)?
@@ -194,8 +195,10 @@ pub def begin(db: Db, upload: Str, source: Str, m: Mapping, by: Str) -> (Int, St
       _ -> ()
   if m.first_name == None and m.last_name == None:
     return Error("map a first or a last name: a record needs one")
-  id = db.query_one("INSERT INTO mdm.batch (file_name, source, made_by) VALUES ($1, $2, $3) RETURNING id", [file_name.sql, src.sql, by.sql])?.int("id")?
-  Ok((id, path))
+  reader = crypto.token(12)
+  id = db.query_one("INSERT INTO mdm.batch (file_name, source, made_by, path, mapping, reader) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+    [file_name.sql, src.sql, by.sql, path.sql, json.show(m.to_json).sql, reader.sql])?.int("id")?
+  Ok((id, reader))
 
 # The fields of a row as Verity names them, as they came, but the SSN.
 pub struct Record:
@@ -270,9 +273,11 @@ def id_for(source: Str, raw: Str?, batch: Int, line: Int) -> Str:
       t = r.trim
       if t.empty? or t.upcase.starts_with?("#{source}-"): t else: "#{source}-#{t}"
 
-def held(db: Db, batch: Int, line: Int, r: Record, ssn_hash: Str?, why: [Str]) -> () or Error:
-  db.execute("INSERT INTO mdm.quarantine (batch_id, line, record, ssn_hash, reasons) VALUES ($1, $2, $3, $4, $5)",
-    [batch.sql, line.sql, json.show(r.to_json).sql, ssn_hash.sql, why.join("\n").sql])?
+# `state` is `open`, for a steward to fix or drop, or `noted`: kept, with
+# what a rule noted
+def held(tx: Db, batch: Int, line: Int, r: Record, ssn_hash: Str?, why: [Str], state: Str) -> () or Error:
+  tx.execute("INSERT INTO mdm.quarantine (batch_id, line, record, ssn_hash, reasons, state) VALUES ($1, $2, $3, $4, $5, $6)",
+    [batch.sql, line.sql, json.show(r.to_json).sql, ssn_hash.sql, why.join("\n").sql, state.sql])?
   ()
 
 # What a batch has done so far.
@@ -284,11 +289,6 @@ struct Tally:
   quarantined: Int
   noted: Int
 
-def tally(db: Db, batch: Int, t: Tally) -> () or Error:
-  db.execute("UPDATE mdm.batch SET rows = $2, merged = $3, new_masters = $4, for_review = $5, quarantined = $6, noted = $7 WHERE id = $1",
-    [batch.sql, t.rows.sql, t.merged.sql, t.new_masters.sql, t.for_review.sql, t.quarantined.sql, t.noted.sql])?
-  ()
-
 # a row's id for one of Verity's columns: `None` for one not mapped, or empty
 def id_cell(row: [Str], at: {Str: Int}, field: Str) -> Str? =
   at[field].and_then { |i| row[i] }.and_then { |v| if v.trim.empty?: None else: Some(v.trim) }
@@ -296,30 +296,47 @@ def id_cell(row: [Str], at: {Str: Int}, field: Str) -> Str? =
 # a row's field for one of Verity's columns, "" for one not mapped
 def cell(row: [Str], at: {Str: Int}, field: Str) -> Str = at[field].and_then { |i| row[i] }.or("")
 
-# Reads a batch's file a row at a time, and says how it ended.
-pub def run(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
+# Reads a batch's file a row at a time, from the line after the last it
+# kept, and says how it ended — as `reader`, who must still be its reader
+# for each row it keeps: one who took a batch that stalled is, and the one
+# it stalled under stops.
+pub def run(db: Db, batch: Int, reader: Str) -> () or Error:
+  b = db.query_one("SELECT source, path, mapping, line FROM mdm.batch WHERE id = $1", [batch.sql])?
+  source = b.str("source")?
+  path = b.str("path")?
+  from = b.int("line")?
   t = Time.now_ms
   at = log.with([("batch", batch), ("source", source)])
-  at.info("reading a batch", [("file", name_of(path))])
-  match read(db, batch, path, source, m):
-    Ok(_) ->
-      db.execute("UPDATE mdm.batch SET state = 'done' WHERE id = $1", [batch.sql])?
-      b = batch(db, batch)?
-      counts: [(Str, json.ToJson)] = match b:
+  if from == 0:
+    at.info("reading a batch", [("file", name_of(path))])
+  else:
+    at.info("reading a batch on", [("file", name_of(path)), ("after_line", from)])
+  read = Mapping.from_json(json.parse(b.str("mapping")?)?).and_then { |m| read(db, batch, reader, path, source, m, from) }
+  match read:
+    Ok(false) ->
+      at.info("another reads the batch now", [])
+    Ok(true) ->
+      return Ok(()) if db.execute("UPDATE mdm.batch SET state = 'done', reader = NULL WHERE id = $1 AND reader = $2", [batch.sql, reader.sql])? == 0
+      counts: [(Str, json.ToJson)] = match batch(db, batch)?:
         Some(x) -> [("rows", x.rows), ("merged", x.merged), ("new_masters", x.new_masters), ("for_review", x.for_review), ("quarantined", x.quarantined), ("noted", x.noted)]
         None -> []
       at.info("read a batch", [("ms", Time.now_ms - t)] + counts)
       feed.tell(db, "batch.finished", [("batch", batch), ("source", source), ("state", "done")] + counts)?
     Error(e) ->
-      db.execute("UPDATE mdm.batch SET state = 'failed', error = $2 WHERE id = $1", [batch.sql, e.message.sql])?
+      return Ok(()) if db.execute("UPDATE mdm.batch SET state = 'failed', error = $3, reader = NULL WHERE id = $1 AND reader = $2", [batch.sql, reader.sql, e.message.sql])? == 0
       at.error("a batch failed", [("why", e.message)])
       feed.tell(db, "batch.finished", [("batch", batch), ("source", source), ("state", "failed"), ("why", e.message)])?
   ()
 
-def read(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
+# Whether it read to the end: false where another reads it now.
+def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, from: Int) -> Bool or Error:
   var header: [Str] = []
   var at: {Str: Int} = {}
-  var t = Tally(rows: 0, merged: 0, new_masters: 0, for_review: 0, quarantined: 0, noted: 0)
+  so_far = db.query_one("SELECT rows, merged, new_masters, for_review, quarantined, noted FROM mdm.batch WHERE id = $1", [batch.sql])?
+  var t = Tally(
+    rows: so_far.int("rows")?, merged: so_far.int("merged")?, new_masters: so_far.int("new_masters")?,
+    for_review: so_far.int("for_review")?, quarantined: so_far.int("quarantined")?, noted: so_far.int("noted")?,
+  )
   rules = dq.ready(dq.rules(db)?)?
   for got in csv.each(path):
     (line, row) = got?
@@ -330,7 +347,8 @@ def read(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
           Some(name) -> at[field] = header.index_of(name).or_error("there is no column `#{name}`")?
           None -> ()
       next
-    t.rows += 1
+    # kept before the service stopped
+    next if line <= from
     raw_id = at["source_object_id"].map { |i| row[i].or("") }
     r = Record(
       source_object_id: id_for(source, raw_id, batch, line), first_name: cell(row, at, "first_name"), last_name: cell(row, at, "last_name"),
@@ -341,28 +359,95 @@ def read(db: Db, batch: Int, path: Str, source: Str, m: Mapping) -> () or Error:
     ssn = cell(row, at, "ssn")
     hash = normalize.ssn_hash(ssn, person.salt())
     (why, noted) = if row.len != header.len: (["the row has #{row.len} fields, and the header #{header.len}"], []) else: judge(rules, r, ssn, source)
-    if not why.empty?:
-      # what holds it, then what the rules only noted
-      held(db, batch, line, r, hash, why + noted)?
-      t.quarantined += 1
-    else:
-      added = store.add(db, person_of(r, hash), "batch #{batch}", true)
-      # kept, with what the rules noted
-      if added.ok? and not noted.empty?:
-        held(db, batch, line, r, hash, noted)?
-        db.execute("UPDATE mdm.quarantine SET state = 'noted' WHERE batch_id = $1 AND line = $2", [batch.sql, line.sql])?
-        t.noted += 1
-      match added:
-        Ok(a) if a.kind == "merged" -> t.merged += 1
-        Ok(a) if a.kind == "new" -> t.new_masters += 1
-        Ok(_) -> t.for_review += 1
-        Error(e) if e.message.contains?("already") ->
-          held(db, batch, line, r, hash, [e.message])?
-          t.quarantined += 1
-        Error(e) -> return Error(e.message)
-    tally(db, batch, t)? if t.rows % 50 == 0
+    kept = db.transaction { |tx| keep_row(tx, batch, reader, line, r, hash, why, noted, t) }?
+    match kept:
+      Some(n) -> t = n
+      None -> return Ok(false)
   return Error("the file is empty: it has no header") if header.empty?
-  tally(db, batch, t)
+  Ok(true)
+
+# A row kept, with the batch's count and the line it got to, at once: the
+# service stopping leaves none kept and not counted, none counted and not
+# kept. The batch is held first, so its rows are kept one at a time; `None`
+# where another reads it now.
+def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, why: [Str], noted: [Str], t: Tally) -> Tally? or Error:
+  b = tx.query_one("SELECT reader FROM mdm.batch WHERE id = $1 FOR UPDATE", [batch.sql])?
+  return Ok(None) if b.opt_str("reader")? != Some(reader)
+  var n = Tally(rows: t.rows + 1, merged: t.merged, new_masters: t.new_masters, for_review: t.for_review, quarantined: t.quarantined, noted: t.noted)
+  if not why.empty?:
+    # what holds it, then what the rules only noted
+    held(tx, batch, line, r, hash, why + noted, "open")?
+    n.quarantined += 1
+  else:
+    match store.add_in(tx, person_of(r, hash), "batch #{batch}", true):
+      Ok(a) ->
+        # kept, with what the rules noted
+        if not noted.empty?:
+          held(tx, batch, line, r, hash, noted, "noted")?
+          n.noted += 1
+        if a.kind == "merged":
+          n.merged += 1
+        elif a.kind == "new":
+          n.new_masters += 1
+        else:
+          n.for_review += 1
+      Error(e) if e.message.contains?("already") ->
+        held(tx, batch, line, r, hash, [e.message], "open")?
+        n.quarantined += 1
+      Error(e) -> return Error(e.message)
+  tx.execute("""
+    UPDATE mdm.batch SET rows = $2, merged = $3, new_masters = $4, for_review = $5, quarantined = $6, noted = $7, line = $8, beat = now()
+    WHERE id = $1
+    """, [batch.sql, n.rows.sql, n.merged.sql, n.new_masters.sql, n.for_review.sql, n.quarantined.sql, n.noted.sql, line.sql])?
+  Ok(Some(n))
+
+# How long a batch being read may keep no row before another may read it on:
+# its reader stopped, or is stuck. A row takes some milliseconds.
+STALE = "2 minutes"
+
+# The batches whose reader stopped — the service stopped, or was stopped,
+# as it read them — each taken, to be read on from the line after the last
+# kept: their numbers, and the name they are read under. One whose file is
+# not here, on another machine say, fails, saying so.
+pub def stalled(db: Db) -> [(Int, Str)] or Error:
+  var out: [(Int, Str)] = []
+  for s in db.query("SELECT id FROM mdm.batch WHERE state = 'reading' AND beat < now() - interval '#{STALE}' ORDER BY id", [])?:
+    id = s.int("id")?
+    reader = crypto.token(12)
+    # taken here, or by another as it was looked at
+    took = db.query_opt("""
+      UPDATE mdm.batch SET reader = $2, beat = now() WHERE id = $1 AND state = 'reading' AND beat < now() - interval '#{STALE}'
+      RETURNING path, line, source
+      """, [id.sql, reader.sql])?
+    match took:
+      None -> ()
+      Some(b) ->
+        path = b.opt_str("path")?
+        if path != None and File.exists?(path.or("")):
+          out.push((id, reader))
+        else:
+          why = match path:
+            None -> "the service stopped as it read this batch, at line #{b.int("line")?}, before a batch could be read on"
+            Some(p) -> "the service stopped as it read this batch, at line #{b.int("line")?}, and its file is not here to read on: #{p}"
+          db.execute("UPDATE mdm.batch SET state = 'failed', error = $3, reader = NULL WHERE id = $1 AND reader = $2", [id.sql, reader.sql, why.sql])?
+          log.error("a batch failed", [("batch", id), ("why", why)])
+          feed.tell(db, "batch.finished", [("batch", id), ("source", b.str("source")?), ("state", "failed"), ("why", why)])?
+  Ok(out)
+
+# Looks for batches whose reader stopped, a minute apart, and reads each on
+# in a task of its own, until the server closes.
+pub async def reading_on(db: Db, server: http.Server) -> ():
+  var due = 0
+  while server.open?:
+    if Time.now_ms >= due:
+      match stalled(db):
+        Ok(found) ->
+          for id, reader in found:
+            log.info("a batch stopped as it was read: reading it on", [("batch", id)])
+            _ = spawn: run(db, id, reader)
+        Error(e) -> log.error("cannot look for batches that stopped", [("why", e.message)])
+      due = Time.now_ms + 60 * 1000
+    await Time.sleep(1000)
 
 # ---- quarantine
 
@@ -386,26 +471,30 @@ pub def quarantine(db: Db, batch: Int) -> [Held] or Error =
   db.query("SELECT id, batch_id, line, record, ssn_hash, reasons, state FROM mdm.quarantine WHERE batch_id = $1 ORDER BY line", [batch.sql])?.try_map(held_of)
 
 # A row in quarantine, fixed: checked again as it is now, then kept as any
-# record is. A new SSN takes the place of the one it had.
+# record is. A new SSN takes the place of the one it had. The row is held
+# first, then its batch: a second steward fixing or dropping it waits, and
+# finds it fixed.
 pub def fix(db: Db, id: Int, r: Record, ssn: Str?, by: Str) -> store.Added or Error:
-  row = db.query_opt("SELECT batch_id, ssn_hash, state FROM mdm.quarantine WHERE id = $1", [id.sql])?.or_error("no row #{id} in quarantine")?
-  return Error("row #{id} was #{row.str("state")?} already") if row.str("state")? != "open"
-  given = ssn.or("").trim
-  hash = if given.empty?: row.opt_str("ssn_hash")? else: normalize.ssn_hash(given, person.salt())
-  batch_row = db.query_one("SELECT source FROM mdm.batch WHERE id = $1", [row.int("batch_id")?.sql])?
-  (why, _) = judge(dq.ready(dq.rules(db)?)?, r, given, batch_row.str("source")?)
-  return Error(why.join("; ")) if not why.empty?
-  a = store.add(db, person_of(r, hash), by, true)?
-  col = if a.kind == "merged": "merged" elif a.kind == "new": "new_masters" else: "for_review"
-  db.execute("UPDATE mdm.quarantine SET state = 'fixed', record = $2, ssn_hash = $3 WHERE id = $1", [id.sql, json.show(r.to_json).sql, hash.sql])?
-  db.execute("UPDATE mdm.batch SET #{col} = #{col} + 1 WHERE id = $1", [row.int("batch_id")?.sql])?
-  a
+  db.transaction do |tx|
+    row = tx.query_opt("SELECT batch_id, ssn_hash, state FROM mdm.quarantine WHERE id = $1 FOR UPDATE", [id.sql])?.or_error("no row #{id} in quarantine")?
+    return Error("row #{id} was #{row.str("state")?} already") if row.str("state")? != "open"
+    given = ssn.or("").trim
+    hash = if given.empty?: row.opt_str("ssn_hash")? else: normalize.ssn_hash(given, person.salt())
+    batch_row = tx.query_one("SELECT source FROM mdm.batch WHERE id = $1 FOR UPDATE", [row.int("batch_id")?.sql])?
+    (why, _) = judge(dq.ready(dq.rules(tx)?)?, r, given, batch_row.str("source")?)
+    return Error(why.join("; ")) if not why.empty?
+    a = store.add_in(tx, person_of(r, hash), by, true)?
+    col = if a.kind == "merged": "merged" elif a.kind == "new": "new_masters" else: "for_review"
+    tx.execute("UPDATE mdm.quarantine SET state = 'fixed', record = $2, ssn_hash = $3 WHERE id = $1", [id.sql, json.show(r.to_json).sql, hash.sql])?
+    tx.execute("UPDATE mdm.batch SET #{col} = #{col} + 1 WHERE id = $1", [row.int("batch_id")?.sql])?
+    Ok(a)
 
+# A row in quarantine dropped, its SSN's hash with it: only one still open,
+# waiting for a steward fixing it, if one is.
 pub def drop(db: Db, id: Int) -> () or Error:
+  return () if db.execute("UPDATE mdm.quarantine SET state = 'dropped', ssn_hash = NULL WHERE id = $1 AND state = 'open'", [id.sql])? == 1
   row = db.query_opt("SELECT state FROM mdm.quarantine WHERE id = $1", [id.sql])?.or_error("no row #{id} in quarantine")?
-  return Error("row #{id} was #{row.str("state")?} already") if row.str("state")? != "open"
-  db.execute("UPDATE mdm.quarantine SET state = 'dropped', ssn_hash = NULL WHERE id = $1", [id.sql])?
-  ()
+  Error("row #{id} was #{row.str("state")?} already")
 
 test "a header suggests its mapping":
   m = suggest(["Record ID", "First Name", "LAST", "Date of Birth", "SSN", "Street", "City", "St", "Zip Code", "email"])

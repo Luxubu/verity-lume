@@ -13,4 +13,12 @@ a record added to a master as it is merged into another, 10 times
   -> 200 and 201: 10; all three in one master: 10
 a rule's join undone and its record unmerged at once, 10 times
   -> 201 and 409: 10
+a policy saved as ten records join masters of two, 20 times
+  -> masters of all three: 200; masters whose record the policy would not make: 0
+a row of quarantine fixed and dropped at once, 10 times
+  -> one of them, the other told so: 10; rows dropped whose record was kept: 0
+a row of quarantine fixed under two ids at once, 10 times
+  -> one of them, the other told so: 10; records kept: 10
+a batch whose reader stopped after 10 rows of 30
+  -> taken by one of two at once: 1; rows after its old reader went on: 0; read on: done, 30 rows, 0 kept out, 30 records
 after it all: masters whose count of records is wrong: 0; masters with none: 0
