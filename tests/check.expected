@@ -1,13 +1,13 @@
-loaded 2000 records, under 6549 block keys
+loaded 2000 records, under 7256 block keys
 1929 pairs share a key, of 1999000 pairs in all:
    1583  SOW_01_FIRST_LAST_DOB_SSN (merge)
      60  SOW_03_FUZZY_FIRST_DOB_SSN (merge)
      13  SOW_03_FUZZY_FIRST_DOB_SSN (review)
-     75  SOW_05_FIRST_LAST_DOB_ADDR (review)
-    165  SOW_06_FIRST_DOB_FUZZY_ADDR_CITY (review)
-     11  SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR (review)
-     22  no rule met
-2000 records are 952 master records; 127 pairs wait for a steward
+      9  SOW_03_FUZZY_FIRST_DOB_SSN_NEAR (review)
+    164  SOW_05_FIRST_LAST_DOB_ADDR (review)
+     76  SOW_06_FIRST_DOB_FUZZY_ADDR_CITY (review)
+     24  SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR (review)
+2000 records are 952 master records; 137 pairs wait for a steward
 GET /api/health
   -> 200 ok
 GET /api/summary, signed in as no one
@@ -37,9 +37,9 @@ GET /api/me, by a key no one made
 GET /api/me, by Bearer
   -> 200 check-admin, admin
 GET /api/summary
-  -> 200 {"records":2000,"masters":952,"open_reviews":127,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_01_FIRST_LAST_DOB_SSN","count":1013},{"name":"first of its master","count":952},{"name"
+  -> 200 {"records":2000,"masters":952,"open_reviews":137,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_01_FIRST_LAST_DOB_SSN","count":1013},{"name":"first of its master","count":952},{"name"
 GET /api/masters?q=ryan&limit=3
-  -> 200 {"total":6,"masters":[{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},{"id":272,"name":"Ryann Medhurst","dob":"1996-12-21","address":"035 jett mall","city_state":"BUCKRIDGE STAD|AZ","zip":null,"records":3},{"id":97
+  -> 200 {"total":6,"masters":[{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},{"id":272,"name":"Ryann Medhurst","dob":"1996-12-21","address":"035 jett mall","city_state":"BUCKRIDGE STAD|AZ","zip":"00540","records":3},{"id"
 GET /api/masters/<Conor>
   -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"
 POST /api/match, Conor as another source writes him
@@ -55,7 +55,7 @@ POST /api/records, Margaret with her MBI
 POST /api/records, the same MBI with a misspelled first name
   -> 201 {"id":"CIL-0002","master":953,"how":"merged by SOW_04_FUZZY_FIRST_DOB_MBI with CIL-0001"}
 GET /api/reviews?limit=1
-  -> 200 {"total":127,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","ids":{"mbi":null
+  -> 200 {"total":137,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","ids":{"mbi":null
 POST /api/reviews/<first> merge
   -> 200 {"result":"merged master 647 into 3"}
 POST /api/reviews/<first> again
@@ -108,7 +108,7 @@ POST /api/merges/<the steward's>/undo, again
 GET /api/masters/<the one it took in>, back
   -> 200 {"master":{"id":647,"name":"Lauryn Boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","records":1},"records":[{"record":{"id":"CRM-92446fccb9d3fd5c","source":"CRM","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":
 GET /api/reviews?limit=1, open again
-  -> 200 {"total":128,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","ids":{"mbi":null
+  -> 200 {"total":138,"reviews":[{"id":1,"rule":"SOW_05_FIRST_LAST_DOB_ADDR","score":1,"a":{"id":"CLAIMS-00ae0d0ca57e551d","source":"CLAIMS","has_ssn":true,"first_name":"lauryn","last_name":"boyer","dob":"1982-09-27","address":"2456 smith hills","city_state":"LAURINE SHIRE|CO","zip":"43943","ids":{"mbi":null
 GET /api/masters/<Conor>: 6 records, 5 joined by a rule there
 POST /api/merges/<a join of Conor's>/undo, a body that is not JSON
   -> 400 {"error":"the body is not JSON: unexpected character `w` at position 0"}
@@ -242,7 +242,7 @@ GET /api/events, as a stream, while the client works
   masters.regilded {"changed":5}
   masters.regilded {"changed":5}
   merge.undone {"by":"check-admin","from":372,"event":null,"master":958,"records":["CLAIMS-937c7ae3edac1311"],"undone_by":1055}
-  masters.merged {"by":"check-admin","gone":958,"kept":372,"event":1056,"review":130,"records":["CLAIMS-937c7ae3edac1311"]}
-  masters.merged {"by":"check-admin","gone":957,"kept":372,"event":1057,"review":131,"records":["CRM-a443724eda438763"]}
+  masters.merged {"by":"check-admin","gone":958,"kept":372,"event":1056,"review":140,"records":["CLAIMS-937c7ae3edac1311"]}
+  masters.merged {"by":"check-admin","gone":957,"kept":372,"event":1057,"review":141,"records":["CRM-a443724eda438763"]}
   merge.undone {"by":"check-admin","from":372,"event":1056,"master":958,"records":["CLAIMS-937c7ae3edac1311"],"undone_by":1058}
   each after the one before: true

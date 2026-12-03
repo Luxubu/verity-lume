@@ -58,7 +58,53 @@ pub def levenshtein(a: Str, b: Str) -> Int:
     (prev, curr) = (curr, prev)
   prev.at(m)
 
-def first_lower(s: Str) -> Str = s.trim.slice(0, 1).downcase
+# The farthest any matcher lets two values be: `Loose`'s 4.
+pub FAR = 4
+
+# The edit distance if it is `limit` or less, and `limit + 1` if it is more:
+# what a matcher asks, worked out only as far as it needs. Two values whose
+# lengths are further apart than the limit are not compared at all, and a
+# row of the table past the limit everywhere ends it.
+pub def levenshtein_within(a: Str, b: Str, limit: Int) -> Int:
+  if a == b:
+    return 0
+  (xs, ys) = if a.len <= b.len: (a.chars.to_list, b.chars.to_list) else: (b.chars.to_list, a.chars.to_list)
+  m = xs.len
+  return limit + 1 if ys.len - m > limit
+  return ys.len if m == 0
+  var prev = (0..m).to_list
+  var curr = prev.map { |_| 0 }.to_list
+  for j, y in ys.enumerate:
+    curr[0] = j + 1
+    var least = curr.at(0)
+    for i, x in xs.enumerate:
+      cost = if x == y: 0 else: 1
+      d = (curr.at(i) + 1).min(prev.at(i + 1) + 1).min(prev.at(i) + cost)
+      curr[i + 1] = d
+      least = least.min(d)
+    return limit + 1 if least > limit
+    (prev, curr) = (curr, prev)
+  prev.at(m).min(limit + 1)
+
+pub def first_lower(s: Str) -> Str = s.trim.slice(0, 1).downcase
+
+# Whether two values are close enough to count as the same, from their edit
+# distance (as `levenshtein_within(a, b, FAR)` gives it) and whether they
+# begin with the same letter: `passes` for a pair compared once.
+pub def passes_at(distance: Int, first_same: Bool, m: Matcher) -> Bool:
+  match m:
+    Exact        -> distance == 0
+    Typical      -> distance <= 2
+    Conservative -> distance <= 1 and first_same
+    Loose        -> distance <= 4
+
+# `similarity`, from the same: `longest` is the longer value's length.
+pub def similarity_at(distance: Int, first_same: Bool, longest: Int, m: Matcher) -> Float:
+  if not passes_at(distance, first_same, m):
+    return 0.0
+  match m:
+    Exact -> 1.0
+    _ -> if longest == 0: 1.0 else: (1.0 - distance.to_float / longest.to_float).clamp(0.0, 1.0)
 
 # Whether two values are close enough to count as the same.
 pub def passes(a: Str, b: Str, m: Matcher) -> Bool:
@@ -111,6 +157,19 @@ test "loose catches long variants":
   assert passes("margaret", "margaretha", Loose)
   assert passes("kitten", "sitting", Loose)
   assert not passes("alex", "alexander", Loose)
+
+test "a distance within a limit is the distance; past it, the limit and one":
+  for a, b in [("kitten", "sitting"), ("john", "jon"), ("jonathan", "johnathan"), ("", ""), ("abc", ""), ("", "abcd"),
+      ("margaret", "margaretha"), ("alex", "alexander"), ("carter", "differentlong"), ("lizeth", "lizet"), ("ab", "ba")]:
+    full = levenshtein(a, b)
+    for limit in [0, 1, 2, 4]:
+      assert levenshtein_within(a, b, limit) == full.min(limit + 1)
+
+test "similarity from a distance is similarity":
+  for a, b in [("john", "jon"), ("john", "john"), ("alex", "alexander"), ("kitten", "kotton"), ("margaret", "margaretha"), ("", "")]:
+    for m in [Exact, Conservative, Typical, Loose]:
+      d = levenshtein_within(a, b, FAR)
+      assert similarity_at(d, first_lower(a) == first_lower(b), a.len.max(b.len), m) == similarity(a, b, m)
 
 test "similarity":
   assert similarity("alex", "alexander", Typical) == 0.0

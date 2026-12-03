@@ -60,9 +60,14 @@ pub def dob(s: Str) -> Str?:
         _ -> None
     _ -> None
 
-# The first five digits, wherever they are; fewer is no ZIP at all.
+# The first five digits, wherever they are. Four are a ZIP that lost its
+# leading zero to a spreadsheet, as New England's do ("02134" kept as 2134),
+# and get it back; fewer is no ZIP at all, since three could have lost one
+# zero or two.
 pub def zip(s: Str) -> Str?:
   digits = s.chars.filter { |c| c.digit? }.map { |c| c.to_s }.join("")
+  if digits.len == 4:
+    return Some("0" + digits)
   if digits.len < 5: None else: Some(digits.slice(0, 5))
 
 ABBREV = {
@@ -171,3 +176,8 @@ test "zip takes the first five digits":
   assert zip("02134-1234") == Some("02134")
   assert zip("ABC02134XYZ") == Some("02134")
   assert zip("123") == None
+  assert zip("718") == None
+
+test "a ZIP of four digits lost its leading zero":
+  assert zip("2134") == Some("02134")
+  assert zip(" 1902 ") == Some("01902")

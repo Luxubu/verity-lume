@@ -95,9 +95,182 @@ pub struct Pass:
   matched: Bool      # the score reached the rule's minimum
   auto_merge: Bool   # and the rule may merge without a steward
 
+# How a pair compares in one field, worked out once for the pair and read by
+# every rule: before, a pair was compared field by field under each of the
+# sixteen rules, its names' edit distance and sound worked out each time.
+pub struct Seen:
+  there: Bool        # both records have the field
+  distance: Int      # 0 when the two are the same; for a fuzzy field its edit
+                     # distance, up to fuzzy.FAR + 1; for any other, 1
+  longest: Int       # the longer value's length, for two fuzzy values that differ
+  first_same: Bool   # the two begin with the same letter (a fuzzy field's)
+  sounds_same: Bool  # in one phonetic bucket (fuzzy.bucket_key), for a matcher
+
+# How a record's fuzzy fields sound, worked out once for a record and not
+# for each pair it is in: the phonetic bucket a bulk merge asks of a fuzzy
+# field.
+pub struct Sound:
+  first_name: Str?
+  address: Str?
+
+pub def sound(p: Person) -> Sound =
+  Sound(first_name: p.first_name.and_then { |v| fuzzy.phonetic(v) },
+    address: if ADDRESS_SOUNDED: p.address.and_then { |v| fuzzy.phonetic(v) } else: None)
+
+# Whether any rule that merges alone compares an address fuzzily, and so asks
+# how one sounds: none of the SOW rules does, and an address is long to sound.
+ADDRESS_SOUNDED = RULES.any? { |r| r.auto_merge and r.parts.any? { |p| p.field == Field.AddressLine and p.matcher != Matcher.Exact } }
+
+def sounds_alike(x: Str?, y: Str?) -> Bool = x != None and x == y
+
+# The fields a rule compares fuzzily: an edit distance is worked out only for
+# these (compare_sounded); any other field is the same or not.
+FUZZY = [Field.FirstName, Field.AddressLine]
+
+# Every field, in one order: a comparison keeps one `Seen` for each, here.
+FIELDS = [Field.SsnHash, Field.FirstName, Field.LastName, Field.BirthDate, Field.AddressLine, Field.CityState,
+  Field.Zip, Field.Mbi, Field.Hicn, Field.Carrier, Field.Account, Field.Group, Field.MemberId]
+
+def slot(f: Field) -> Int:
+  match f:
+    SsnHash     -> 0
+    FirstName   -> 1
+    LastName    -> 2
+    BirthDate   -> 3
+    AddressLine -> 4
+    CityState   -> 5
+    Zip         -> 6
+    Mbi         -> 7
+    Hicn        -> 8
+    Carrier     -> 9
+    Account     -> 10
+    Group       -> 11
+    MemberId    -> 12
+
+# A pair, compared: each field once.
+pub struct Comparison:
+  seen: [Seen]
+  def of(f: Field) -> Seen = seen.at(slot(f))
+
+# One field of a pair: `fuzzy_field` for the fields a rule may compare
+# fuzzily (FUZZY), whose edit distance is worked out when the two differ.
+# The values are read where they are, never copied: a pair is most of a
+# load's work, and copying its fields was most of a pair's.
+def seen_of(x: Str?, y: Str?, fuzzy_field: Bool, sounds_same: Bool) -> Seen:
+  match x:
+    Some(av) ->
+      match y:
+        Some(bv) ->
+          if av == bv:
+            Seen(there: true, distance: 0, longest: 0, first_same: true, sounds_same: sounds_same)
+          elif fuzzy_field:
+            Seen(there: true, distance: fuzzy.levenshtein_within(av, bv, fuzzy.FAR), longest: av.len.max(bv.len),
+              first_same: fuzzy.first_lower(av) == fuzzy.first_lower(bv), sounds_same: sounds_same)
+          else:
+            Seen(there: true, distance: 1, longest: 0, first_same: false, sounds_same: false)
+        None -> NOT_THERE
+    None -> NOT_THERE
+
+NOT_THERE = Seen(there: false, distance: 0, longest: 0, first_same: false, sounds_same: false)
+
+# Compares two records, each field once, in the order of FIELDS. `sa` and
+# `sb` are how they sound (`sound`), worked out once for each record of a load.
+pub def compare_sounded(a: Person, sa: Sound, b: Person, sb: Sound) -> Comparison =
+  Comparison(seen: [
+    seen_of(a.ssn_hash, b.ssn_hash, false, false),
+    seen_of(a.first_name, b.first_name, true, sounds_alike(sa.first_name, sb.first_name)),
+    seen_of(a.last_name, b.last_name, false, false),
+    seen_of(a.dob, b.dob, false, false),
+    seen_of(a.address, b.address, true, sounds_alike(sa.address, sb.address)),
+    seen_of(a.city_state, b.city_state, false, false),
+    seen_of(a.zip, b.zip, false, false),
+    seen_of(a.ids.mbi, b.ids.mbi, false, false),
+    seen_of(a.ids.hicn, b.ids.hicn, false, false),
+    seen_of(a.ids.carrier, b.ids.carrier, false, false),
+    seen_of(a.ids.account, b.ids.account, false, false),
+    seen_of(a.ids.group, b.ids.group, false, false),
+    seen_of(a.ids.member_id, b.ids.member_id, false, false),
+  ])
+
+pub def compare(a: Person, b: Person) -> Comparison = compare_sounded(a, sound(a), b, sound(b))
+
+def similarity_of(s: Seen, m: Matcher) -> Float = fuzzy.similarity_at(s.distance, s.first_same, s.longest, m)
+
 # A pair under a rule: `None` when either record lacks one of its fields,
 # so it cannot be judged by that rule at all.
-pub def score(a: Person, b: Person, rule: Rule) -> Pass?:
+pub def score_compared(c: Comparison, rule: Rule) -> Pass?:
+  var total = 0.0
+  for p in rule.parts:
+    s = c.of(p.field)
+    return None if not s.there
+    total += p.weight * similarity_of(s, p.matcher)
+  matched = total >= rule.min_score
+  Some(Pass(rule: rule.code, score: total, matched: matched, auto_merge: matched and rule.auto_merge))
+
+pub def score(a: Person, b: Person, rule: Rule) -> Pass? = score_compared(compare(a, b), rule)
+
+# How far under a rule's minimum a near miss may be.
+pub NEAR = 0.05
+
+# A near miss: a pair no rule matched, but which a rule that may merge alone
+# — one an SSN, a Medicare number or a carrier's ids anchor — scored within
+# `NEAR` of its minimum, every exact field of it the same, so only a fuzzy
+# one fell short. "Jamaal" and "Jamaa" with one SSN, birth date, last name
+# and address: rule 3 scores them 0.943, under its 0.95, and with a ZIP of
+# three digits no address rule can judge them. A near miss goes to a
+# steward, never merges, and keeps its rule's code with `_NEAR` after it.
+def near_miss(c: Comparison) -> Pass?:
+  for r in RULES:
+    if r.auto_merge and r.parts.all? { |p| p.matcher != Matcher.Exact or (c.of(p.field).there and c.of(p.field).distance == 0) }:
+      match score_compared(c, r):
+        Some(p) if p.score >= r.min_score - NEAR ->
+          return Some(Pass(rule: "#{r.code}_NEAR", score: p.score, matched: true, auto_merge: false))
+        _ -> ()
+  None
+
+# The verdict on a pair: the first rule, in SOW order, that it matches; or
+# else a near miss, for a steward; or else the best score any rule gave it;
+# `None` if no rule could judge it.
+pub def best_compared(c: Comparison) -> Pass?:
+  var passes: [Pass] = []
+  for r in RULES:
+    match score_compared(c, r):
+      Some(p) ->
+        return Some(p) if p.matched
+        passes.push(p)
+      None -> ()
+  match near_miss(c):
+    Some(p) -> Some(p)
+    None -> passes.max_by { |p| p.score }
+
+pub def best(a: Person, b: Person) -> Pass? = best_compared(compare(a, b))
+
+# Whether a rule joins two records as Verity's bulk clustering has it
+# (cluster.rs): every field there on both sides and close enough, and a fuzzy
+# one in the same phonetic bucket too (for `Conservative`, with the same
+# first letter, which it has passed with). No score is asked for.
+def joins(c: Comparison, rule: Rule) -> Bool:
+  for p in rule.parts:
+    s = c.of(p.field)
+    return false if not s.there or not fuzzy.passes_at(s.distance, s.first_same, p.matcher)
+    return false if p.matcher != Matcher.Exact and not s.sounds_same
+  true
+
+# The verdict on a pair of many records, as a load or a batch asks it: the
+# first rule that may merge and joins them, whatever it scores them and
+# whatever a steward's rule before it says; or else `best`'s, but only for a
+# steward, since what the clustering leaves apart Verity puts to review by
+# its score.
+pub def bulk_compared(c: Comparison) -> Pass?:
+  match RULES.find { |r| r.auto_merge and joins(c, r) }:
+    Some(r) -> Some(Pass(rule: r.code, score: score_compared(c, r)?.score, matched: true, auto_merge: true))
+    None -> best_compared(c).map { |p| Pass(rule: p.rule, score: p.score, matched: p.matched, auto_merge: false) }
+
+pub def bulk(a: Person, b: Person) -> Pass? = bulk_compared(compare(a, b))
+
+# A pair under a rule as it was scored before a pair was compared once: each
+# field, with fuzzy.similarity, for the test above to hold the new way to.
+def fuzzy_score(a: Person, b: Person, rule: Rule) -> Pass?:
   var total = 0.0
   for p in rule.parts:
     av = a.field(p.field)?
@@ -106,48 +279,31 @@ pub def score(a: Person, b: Person, rule: Rule) -> Pass?:
   matched = total >= rule.min_score
   Some(Pass(rule: rule.code, score: total, matched: matched, auto_merge: matched and rule.auto_merge))
 
-# The verdict on a pair: the first rule, in SOW order, that it matches;
-# or else the best score any rule gave it; `None` if no rule could judge it.
-pub def best(a: Person, b: Person) -> Pass?:
-  var passes: [Pass] = []
-  for r in RULES:
-    match score(a, b, r):
-      Some(p) -> passes.push(p)
-      None -> ()
-  match passes.find { |p| p.matched }:
-    Some(p) -> Some(p)
-    None -> passes.max_by { |p| p.score }
-
-# Whether a rule joins two records as Verity's bulk clustering has it
-# (cluster.rs): every field there on both sides and close enough, and a fuzzy
-# one in the same phonetic bucket too. No score is asked for.
-def joins(a: Person, b: Person, rule: Rule) -> Bool:
-  for p in rule.parts:
-    match (a.field(p.field), b.field(p.field)):
-      (Some(av), Some(bv)) -> return false if not fuzzy.passes(av, bv, p.matcher)
-      _ -> return false
-  # the buckets last: only for the few pairs that are that close
-  for p in rule.parts:
-    if p.matcher != Matcher.Exact:
-      match (a.field(p.field).and_then { |v| fuzzy.bucket_key(v, p.matcher) }, b.field(p.field).and_then { |v| fuzzy.bucket_key(v, p.matcher) }):
-        (Some(ka), Some(kb)) -> return false if ka != kb
-        _ -> return false
-  true
-
-# The verdict on a pair of many records, as a load or a batch asks it: the
-# first rule that may merge and joins them, whatever it scores them and
-# whatever a steward's rule before it says; or else `best`'s, but only for a
-# steward, since what the clustering leaves apart Verity puts to review by
-# its score.
-pub def bulk(a: Person, b: Person) -> Pass?:
-  match RULES.find { |r| r.auto_merge and joins(a, b, r) }:
-    Some(r) -> Some(Pass(rule: r.code, score: score(a, b, r)?.score, matched: true, auto_merge: true))
-    None -> best(a, b).map { |p| Pass(rule: p.rule, score: p.score, matched: p.matched, auto_merge: false) }
-
 def john(zip: Str) -> Person = person.from_source("A", "John", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", zip)
 
 # a rule by the start of its code: `rule("SOW_05")`
 def rule(code: Str) -> Rule = RULES.find { |r| r.code.starts_with?(code) }.or(RULES.at(0))
+
+test "a comparison keeps each field where `of` looks for it":
+  for i, f in FIELDS.enumerate:
+    assert slot(f) == i
+
+test "only a fuzzy field is compared fuzzily":
+  for r in RULES:
+    for p in r.parts:
+      assert p.matcher == Matcher.Exact or FUZZY.contains?(p.field)
+
+test "a pair compared once is judged as each rule compared it alone":
+  ids = person.ids_of("1EG4TE5MK73", "", "AETNA", "ACC1", "", "M001")
+  people = [
+    john("02134"), john(""), johnny("123-45-6789", "Jon"), johnny("123-45-6789", "Johnathan"), johnny("123-45-6780", "Michelle"),
+    person.with_ids(johnny("123-45-6789", "Nichelle"), ids), person.with_ids(person.from_source("B", "Johnny", "Smith", "1981-01-15", "12 Elmm St", "Boston", "MA", "02134"), ids),
+  ]
+  for a in people:
+    for b in people:
+      for r in RULES:
+        old = fuzzy_score(a, b, r)
+        assert score(a, b, r) == old
 
 test "a field missing on either side gives no score":
   b = person.from_source("B", "John", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", "")
@@ -267,6 +423,31 @@ test "another birth date still meets rule 16":
   p = best(john("02134"), b).or_error("no score")!
   assert p.rule == "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR" and p.matched
   assert p.score.decimals(2) == "0.80"
+
+# Rule 3 wants 0.95, and "Jamaa" for "Jamaal" scores 0.943; their ZIP has
+# three digits, so no address rule can judge them. Verity's rules leave them
+# apart and no steward would see them.
+test "a short name's lost letter, with the SSN, is a near miss for a steward":
+  (a, b) = (person.with_ssn("A", "552-75-1493", "Jamaal", "Hansen", "1990-04-21", "13725 Lindgren Via", "Gaylord furt", "MS", "171"),
+    person.with_ssn("B", "552-75-1493", "Jamaa", "Hansen", "1990-04-21", "13725 Lindgren Via", "Gaylord furt", "MS", "171"))
+  p = bulk(a, b).or_error("no score")!
+  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN_NEAR" and p.matched and not p.auto_merge
+  assert p.score.decimals(3) == "0.943"
+  assert best(a, b).map { |q| (q.rule, q.auto_merge) } == Some(("SOW_03_FUZZY_FIRST_DOB_SSN_NEAR", false))
+
+test "a near miss wants every exact field the same":
+  # another SSN: rule 3's exact fields differ, and nothing is near
+  (a, b) = (person.with_ssn("A", "552-75-1493", "Jamaal", "Hansen", "1990-04-21", "", "", "", ""),
+    person.with_ssn("B", "552-75-1494", "Jamaal", "Hansen", "1990-04-21", "", "", "", ""))
+  assert best(a, b).map { |p| p.matched } == Some(false)
+  # a first name further off than the margin: not near either
+  c = person.with_ssn("C", "552-75-1493", "Jim", "Hansen", "1990-04-21", "", "", "", "")
+  assert best(a, c).map { |p| p.matched } == Some(false)
+
+test "a steward's rule that matches comes before a near miss":
+  # one SSN, and an address rule sees the rest: rule 16 is met, so no near miss
+  p = best(johnny("123-45-6789", "John"), johnny("123-45-6789", "Jon")).or_error("no score")!
+  assert p.rule == "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR"
 
 test "another birth date and city match nothing":
   b = person.from_source("B", "John", "Smith", "1981-01-15", "12 Elm St", "Salem", "MA", "02134")

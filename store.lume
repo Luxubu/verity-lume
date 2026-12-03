@@ -11,6 +11,7 @@ import person.Person
 import rules
 import cluster
 import cluster.Scored
+import pairs
 import log
 import survive
 import survive.Policy
@@ -199,9 +200,9 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
   # made as they are sent: a million records have millions of keys
   keys = db.copy("mdm.block (key, person_id)", people.flat_map { |p| p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list })?
   t = took("block keys kept", t, [("keys", keys)])
-  judged = judge(db, people)?
-  t = took("pairs found and judged", t, [("pairs", judged.pairs), ("matched", judged.scored.len)])
   order = people.enumerate.map { |i, _| i }.to_list.sort_by { |i| people.at(i).id }
+  judged = judge(people, order)
+  t = took("pairs found and judged", t, [("pairs", judged.pairs), ("matched", judged.scored.len)])
   plan = cluster.plan(order, judged.scored)
   t = took("masters planned", t, [("masters", plan.masters.len)])
   policy = survive.policy(db)?
@@ -287,34 +288,41 @@ struct Judged:
   scored: [Scored]
   verdicts: {Str: Int}
 
-# Judges every pair of records that share a block key, each pair once, as it
-# arrives — a million pairs are a million rows, so none is kept — and gives
-# those that matched, each record by its place in `people`.
-def judge(db: Db, people: [Person]) -> Judged or Error:
-  var at: {Str: Int} = {}
-  for i, p in people.enumerate:
-    at[p.id] = i
-  var pairs = 0
+# Judges every pair of records that share a block key, each pair once
+# (pairs.sharing), and gives those that matched, each record by its place in
+# `people`. `order` is every record's place, in the order of their ids; the
+# pairs are judged in that order, the first record of a pair before the
+# second, as the plan wants them.
+def judge(people: [Person], order: [Int]) -> Judged:
+  var rank: [Int] = order.map { |_| 0 }.to_list
+  for k, i in order.enumerate:
+    rank[i] = k
+  # how each record sounds, once, and not for every pair it is in
+  var t = Time.now_ms
+  sounds = people.map { |p| rules.sound(p) }.to_list
+  t = took("names sounded", t, [])
+  found = pairs.sharing(people, rank)
+  took("pairs found", t, [("pairs", found.len)])
   var scored: [Scored] = []
   var verdicts: {Str: Int} = {}
-  for got in db.each("""
-    SELECT DISTINCT a.person_id AS a, b.person_id AS b
-    FROM mdm.block a JOIN mdm.block b ON a.key = b.key AND a.person_id < b.person_id
-    ORDER BY 1, 2
-    """, []):
-    r = got?
-    (a, b) = (r.str("a")?, r.str("b")?)
-    ia = at[a].or_error("no #{a}")?
-    ib = at[b].or_error("no #{b}")?
-    pairs += 1
-    verdict = match rules.bulk(people.at(ia), people.at(ib)):
+  # a pair's first record is the same for many pairs in a row: taken once
+  var ia = -1
+  var pa = person.from_source("", "", "", "", "", "", "", "")
+  var sa = rules.sound(pa)
+  for packed in found:
+    if order.at(pairs.first(packed)) != ia:
+      ia = order.at(pairs.first(packed))
+      pa = people.at(ia)
+      sa = sounds.at(ia)
+    ib = order.at(pairs.second(packed))
+    verdict = match rules.bulk_compared(rules.compare_sounded(pa, sa, people.at(ib), sounds.at(ib))):
       Some(p) if p.matched ->
         scored.push(Scored(a: ia, b: ib, pass: p))
         "#{p.rule}#{if p.auto_merge: " (merge)" else: " (review)"}"
       Some(_) -> "no rule met"
       None -> "no rule could judge"
     verdicts[verdict] = verdicts[verdict].or(0) + 1
-  Ok(Judged(pairs: pairs, scored: scored, verdicts: verdicts))
+  Judged(pairs: found.len, scored: scored, verdicts: verdicts)
 
 # The records filed under any of these keys, with their masters.
 pub def candidates(db: Db, keys: [Str]) -> [(Person, Int)] or Error:

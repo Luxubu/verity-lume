@@ -82,7 +82,64 @@ it; it keeps them now, one table of them a connection.
 
 The rows of Verity's own data have ZIPs of three or four digits — the
 leading zeros a spreadsheet drops. The batch first held each in quarantine;
-Verity keeps such a ZIP as no ZIP, and so does this now.
+Verity keeps such a ZIP as no ZIP, and so did this, until a ZIP of four
+digits was given its zero back (below).
+
+## Finding pairs, and judging them
+
+What the pairs took, of the 40 to 48 seconds a load of the million takes
+(the same load varies by a few seconds from run to run, in reading the file
+and in PostgreSQL's steps):
+
+| | before | now |
+|---|---:|---:|
+| the pairs found | 7.3 s: PostgreSQL joined the block table to itself, and sent a million rows | 1.5 s, in memory (`pairs.lume`) |
+| how each record's first name sounds | worked out for each pair, again | 0.4 s, once a record |
+| **pairs found and judged** | **9.9 s** | **5.5 s** |
+
+- **The pairs are found in memory.** Each block key becomes a 64-bit hash
+  beside the record's place; sorted, a key's records lie side by side, and
+  every two in a run are a pair, sorted again to keep each pair once. Two
+  keys with one hash add a pair for the rules to judge, never a merge.
+  The block table is still kept, for a record added later to find its
+  candidates by.
+- **A pair is compared once.** A comparison (`rules.Comparison`) holds, for
+  each field, whether both records have it, and if so, whether the two are
+  the same and, for a fuzzy field, their edit distance — worked out only
+  as far as the loosest matcher looks, 4. Every rule reads it, and gives
+  the score it gave before: a test holds each rule to the old scoring.
+- **Lume copies a record taken out of a list** (`people.at(i)`, a field of
+  it as well), and a field passed through `Person.field`. The comparison
+  reads the fields where they are; the first record of a pair, the same for
+  many pairs in a row, is taken out once. Lume's compiler could lend these
+  instead: with the pairs found, judging them is most of what is left.
+
+## What the matching finds
+
+Verity's generator gives each person one email and phone in every source,
+so the records of one person are known: the million records are 400,840
+people. Scored by every pair of records that are one person:
+
+| | before | now |
+|---|---:|---:|
+| merged by a rule, and wrongly | 0 | 0 |
+| pairs of one person merged (recall) | 84.2% | 84.2% |
+| reviews put to a steward, and of one person | 66,080, all | 70,720, all |
+| people a steward is never shown | 4,640 | **0** |
+| recall with every review approved | 98.97% | **100%** |
+
+The rules that merge alone are the SOW's, as they were; what changed is
+what reaches a steward:
+
+- **A ZIP of four digits gets its leading zero back**, and the address rules
+  can judge the third of the records they could not.
+- **A near miss is a steward's** (`rules.near_miss`): a pair no rule met,
+  that a rule which may merge alone — an SSN, a Medicare number or a
+  carrier's ids anchoring it — scored within 0.05 of its minimum, with
+  every exact field the same. "Jamaal" and "Jamaa", one SSN, birth date,
+  last name and address, but a ZIP of three digits: rule 3 scores them
+  0.943 of its 0.95. It goes to review as `SOW_03_..._NEAR`, and never
+  merges by itself.
 
 ## Beside Verity
 

@@ -213,8 +213,9 @@ answered; its page shows how far it has got. Each row is checked first:
 - an id, and a first or a last name;
 - a birth date that is one, as `1980-01-15` or `01/15/1980`;
 - an SSN, if it has one, of nine digits and a number that is issued;
-- a state that is one of the United States' (a ZIP of fewer than five
-  digits is kept as no ZIP, as Verity keeps it);
+- a state that is one of the United States' (a ZIP of four digits gets
+  back the leading zero a spreadsheet dropped, `2134` as `02134`; one of
+  fewer is kept as no ZIP, as Verity keeps it);
 - an id no record has already.
 
 A row that passes is kept, and merged as Verity's batches merge: into a
