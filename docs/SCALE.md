@@ -150,6 +150,34 @@ report:
   as fast as alone, 2.4 s of parsing, and the records are made beneath it;
   every step that makes and lets go of much text gained as well.
 
+### Lume 1.11: 27 s to 22 s
+
+Lume's release 1.11.0, and nothing of verity-lume's own changed. Three
+loads of each, taken in turn; the machine was quicker this time, and the
+program above took 27.3 s where it had taken 30.2 s. The masters, reviews,
+block keys and history are the same to the row, and so is the report:
+
+| step | before | now |
+|---|---:|---:|
+| the file read and normalized | 2.9 s | 3.1 s |
+| block keys kept | 7.8 s | 4.4 s |
+| pairs found and judged | 2.7 s | 2.2 s |
+| golden records made, masters and records kept | 8.4 s | 6.1 s |
+| indexes and keys made | 4.5 s | 4.8 s |
+| **all of it** | **27.3 s** | **21.9 s** |
+| memory at most | 0.95 GB | 0.96 GB |
+
+- **`db.copy` makes the next part while PostgreSQL reads the last.** A
+  part's rows were copied whole, then made text and sent, and the program
+  waited for each. Now a part is 50,000 rows, made text on the program's
+  own thread and moved, not copied. One part is in flight while the next
+  is made. `psql`'s own `\copy` of the same rows takes 2.5 s for the block
+  keys and 4.4 s for the golden records' tables, so both steps are now
+  near what PostgreSQL takes to read them.
+- **A record in a list that is only read is read where it is**
+  (`people.at(i).name`), where it was copied out first: the pairs are
+  judged in 2.2 s, not 2.7 s.
+
 ## A file into a million records
 
 A batch — an upload, or `lume run -- batch <file> <source>` — checks each
@@ -271,7 +299,7 @@ machine, are not the same work, so set side by side with care:
 
 | | Verity (Rust, SQL) | verity-lume (Lume) |
 |---|---|---|
-| a million records loaded afresh | 361.5 s: normalized in SQL (135.6 s), block keys (102.5 s), candidate pairs (92.0 s) — a CIL file of 2 million rows to a million records, and no clustering | 30 s: read, normalized, keyed, pairs found and scored, masters made and kept |
+| a million records loaded afresh | 361.5 s: normalized in SQL (135.6 s), block keys (102.5 s), candidate pairs (92.0 s) — a CIL file of 2 million rows to a million records, and no clustering | 22 s: read, normalized, keyed, pairs found and scored, masters made and kept |
 | clustering in memory | 549,000 records a second (38,930 records) | the plan of 471,560 masters from 987,310 matches in 0.8 s |
 | a delta, a row at a time | 24 records a second, which its own page calls stale, before its batched candidate fetch; its projection for a million a day is ~45 minutes, ~370 a second | 319 a second into a million records, each row its own transaction |
 

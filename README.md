@@ -20,11 +20,12 @@ waits for a steward, who decides it in the browser.
 ## Running it
 
 It needs Lume 1.10 or later (the live feed's tickets are signed with
-`crypto.sign_until`, new in 1.10), Node.js, and PostgreSQL. `lume.toml`
-takes Lume's packages from its release `v1.10.0`, at the commit `lume.lock`
-keeps; Lume's repository is private, so git fetches it with your GitHub
-sign-in. Building it compiles jemalloc, the allocator it uses, which wants
-a C compiler and `make`, as Rust's own Docker image has. In Docker:
+`crypto.sign_until`, new in 1.10; 1.11 loads a file quicker), Node.js, and
+PostgreSQL. `lume.toml` takes Lume's packages from its release `v1.11.0`,
+at the commit `lume.lock` keeps; Lume's repository is private, so git
+fetches it with your GitHub sign-in. Building it compiles jemalloc, the
+allocator it uses, which wants a C compiler and `make`, as Rust's own
+Docker image has. In Docker:
 
 ```sh
 docker run -d --name lume-postgres -e POSTGRES_USER=lume -e POSTGRES_PASSWORD=lume -e POSTGRES_DB=lume -p 127.0.0.1:5440:5432 postgres:16-alpine
@@ -309,7 +310,7 @@ app's own files, `LUME_LOG=warning` keeps only what is wrong, and
 ## A million records
 
 `docs/SCALE.md` is what it does with a million records — loaded afresh in
-30 s, and a file into them at 319 rows a second — and how to measure it
+22 s, and a file into them at 319 rows a second — and how to measure it
 again: `lume run -- scale ../verity/test_100k.csv 10 data/people_1m.csv`,
 then `lume run -- load data/people_1m.csv` (with `--replace` if the
 database holds records already), and `lume run -- batch <file>
