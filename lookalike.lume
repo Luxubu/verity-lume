@@ -1,0 +1,124 @@
+# lookalike.lume — people who look like someone else, added to a file of
+# records for a test: the pairs a steward is shown in real data that are two
+# people, which Verity's generated files do not have. In those files a
+# person's records differ only by a source's faults, and two people differ
+# in nearly everything, so every pair the rules send a steward is one person.
+#
+# For every tenth person, one of three, each with an email and phone of
+# their own, so a test that takes those as the truth counts them apart:
+#
+# - a twin: the same last name, birth date and address, another first name,
+#   often one like it, and an SSN of their own or none
+# - a junior or senior: the same name and address, born 25 to 32 years apart
+# - a namesake: the same name and birth date, living elsewhere
+#
+#   lume run -- lookalikes data/people.csv data/people_lookalike.csv
+
+import csv
+import fixture
+
+# A number worked out from text, the same each time.
+def mix(text: Str) -> Int = text.chars.fold(17) { |h, c| (h * 31 + c.code) % 1000000007 }
+
+def zeros(n: Int, width: Int) -> Str:
+  s = n.to_s
+  "0".repeat((width - s.len).max(0)) + s
+
+# A first name for someone's twin: another of the file's, beginning with the
+# same letter where there is one, as twins' names often do.
+pub def twin_name(first: Str, names: [Str], seed: Int) -> Str:
+  return first if names.empty?
+  head = first.slice(0, 1).downcase
+  # not the name itself, nor one a letter short of it, as a source's fault makes
+  other = names.filter { |n| not n.downcase.starts_with?(first.downcase) and not first.downcase.starts_with?(n.downcase) }.to_list
+  alike = other.filter { |n| n.slice(0, 1).downcase == head }.to_list
+  pool = if alike.empty?: other else: alike
+  return first if pool.empty?
+  pool.at(seed % pool.len)
+
+# A birth date some years before or after: a junior or a senior.
+pub def generation(dob: Str, seed: Int) -> Str:
+  match Time.parse(dob, "%Y-%m-%d"):
+    Ok(t) ->
+      years = 25 + seed % 8
+      days = years * 365 + years / 4 + seed % 200
+      Time.format(if seed % 2 == 0: t + days * 86400 else: t - days * 86400, "%Y-%m-%d")
+    Error(_) -> dob
+
+# The file with its look-alikes after it; how many records were added.
+pub def make(source: Str, out: Str) -> Int or Error:
+  var header: [Str] = []
+  var rows: [[Str]] = []
+  for got in csv.each(source):
+    (_, row) = got?
+    if header.empty?:
+      header = row
+    else:
+      rows.push(row)
+  return Error("#{source} has no header") if header.empty?
+  (id, first, last, dob, last4, member) = (col(header, "source_object_id")?, col(header, "first_name")?, col(header, "last_name")?,
+    col(header, "dob")?, col(header, "ssn_last4")?, col(header, "member_id")?)
+  (email, phone, addr, city, zip, ssn) = (col(header, "email")?, col(header, "phone")?, col(header, "addr_line1")?,
+    col(header, "city")?, col(header, "zip")?, col(header, "ssn")?)
+  names = rows.map { |r| r.at(first) }.filter { |n| not n.empty? }.to_list.sort.uniq.to_list
+  var text = csv.line(header) + "\n"
+  for r in rows:
+    text += csv.line(r) + "\n"
+  # each person once: their first record, by email and phone
+  var seen: {Str} = {}
+  var people = 0
+  var added = 0
+  for r in rows:
+    who = "#{r.at(email)}|#{r.at(phone)}|#{copy_of(r.at(id))}"
+    next if seen.contains?(who) or r.at(dob).empty?
+    seen.add(who)
+    people += 1
+    next if people % 10 != 0
+    kind = (people / 10) % 3
+    seed = mix("#{who}|#{kind}")
+    var l = r
+    l[id] = "#{source_of(r.at(id))}-#{zeros(seed, 16)}#{copy_of(r.at(id))}"
+    l[member] = l.at(id)
+    l[email] = "#{["twin", "jr", "namesake"].at(kind)}.#{r.at(email)}"
+    l[phone] = "+1#{zeros(seed % 10000000000, 10)}"
+    l[last4] = zeros(seed % 10000, 4)
+    match kind:
+      0 -> l[first] = twin_name(r.at(first), names, seed)
+      1 -> l[dob] = generation(r.at(dob), seed)
+      _ ->
+        l[addr] = "#{seed % 9000 + 100} #{["Oak", "Maple", "Cedar", "Pine", "Elm"].at(seed % 5)} Street"
+        l[city] = "#{r.at(city)} Springs"
+        l[zip] = zeros(seed % 90000 + 10000, 5)
+    # a twin sent with no SSN, now and then, as a parent's record has none
+    l[ssn] = if kind == 0 and seed % 3 == 0: "" else: fixture.ssn_for(l.at(first), l.at(last), l.at(dob), l.at(last4))
+    text += csv.line(l) + "\n"
+    added += 1
+  File.write(out, text)?
+  added
+
+def col(header: [Str], name: Str) -> Int or Error = header.index_of(name).or_error("no column `#{name}`")
+
+# `EHR` of `EHR-0123456789abcdefc2`
+def source_of(id: Str) -> Str = id.split("-").first.or(id)
+
+# the `c2` a copy made by scale.lume has after its sixteen characters
+def copy_of(id: Str) -> Str:
+  rest = id.split("-").to_list[1].or("")
+  if rest.len > 16: rest.slice(16, rest.len - 16) else: ""
+
+test "a twin's name begins with the same letter, where one does":
+  assert twin_name("Mary", ["Ann", "Mark", "Mary", "Molly"], 3).slice(0, 1) == "M"
+  assert twin_name("Mary", ["Ann", "Mark", "Mary", "Molly"], 3) != "Mary"
+  assert twin_name("Zed", ["Ann", "Zed"], 1) == "Ann"
+  assert twin_name("Violet", ["Viole", "Violet", "Vera"], 0) == "Vera"
+
+test "a junior or senior is a generation apart":
+  for seed in [0, 1, 7, 12345]:
+    other = generation("1980-06-15", seed)
+    years = (other.slice(0, 4).to_int! - 1980).abs
+    assert years >= 24 and years <= 33
+
+test "a copy keeps its suffix":
+  assert copy_of("EHR-0123456789abcdefc2") == "c2"
+  assert copy_of("EHR-0123456789abcdef") == ""
+  assert source_of("CLAIMS-0123456789abcdef") == "CLAIMS"

@@ -141,6 +141,42 @@ what reaches a steward:
   0.943 of its 0.95. It goes to review as `SOW_03_..._NEAR`, and never
   merges by itself.
 
+## Which review first
+
+Every review in Verity's generated files is one person: two people there
+differ in nearly everything, so no rule sends a steward a pair of them.
+Real files have twins at one address, a junior and a senior, and people
+with one name and birth date. `lume run -- lookalikes <in> <out>`
+(`lookalike.lume`) adds one of each kind for every tenth person, each with
+an email and phone of their own, so the truth counts them apart. To the
+million records it adds 40,084, and the queue becomes 91,588 reviews:
+70,720 of one person, 20,868 of two, all of the two under rule 16.
+
+Each review now carries how likely its two records are one person
+(`triage.lume`, the Fellegi–Sunter model). A load learns it from its own
+pairs: how often one person's records agree in each field, counted over
+pairs that are one person by the other fields (birth dates over pairs with
+one SSN and name), and how often two people's do, over the pairs no rule
+met. The queue puts the likeliest first, or the least likely, and shows
+each field's part, in bits. The rules decide what merges, as before.
+
+| ordered by | AUC | of the first 70,720, one person | first pair of two |
+|---|---:|---:|---:|
+| rule score | 0.9996 | 70,370 | 59,981st |
+| likelihood | 0.997 | 70,532 | 46,301st |
+| *within rule 16 (5,000 one, 20,868 two):* | | | |
+| rule score | 0.998 | 4,933 of 5,000 | |
+| likelihood | **1.000** | **5,000 of 5,000** | |
+
+Within rule 16, where the two-people pairs are, the likelihood puts every
+pair of one person before every pair of two; the score lets 67 juniors and
+twins ahead of them. Across the queue the two are even: the score keeps a
+rule's pairs together, and rule 16 scores lowest, while the likelihood
+lets a pair of one person whose SSNs differ by two digits swapped fall
+behind some look-alikes. SSNs are kept as hashes, so a swap cannot be told
+from another SSN. The model costs the load 2.5 to 3 seconds of 55: each
+pair's levels counted as it is judged, and 200,000 pairs picked at random.
+
 ## Beside Verity
 
 Verity's numbers, from its `docs/09_benchmarks.md` on the same kind of

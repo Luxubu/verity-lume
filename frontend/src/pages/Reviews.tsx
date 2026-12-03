@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronLeft, ChevronRight, Keyboard, Split } from 'lucide-react'
-import { api, type Person, type Review } from '../api/client'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Check, ChevronLeft, ChevronRight, Keyboard, Split } from 'lucide-react'
+import { api, type Evidence, type Person, type Review, type ReviewOrder } from '../api/client'
 import { ConfirmReason, type Side as MergeSide } from '../components/ConfirmReason'
 import { Card } from '../components/ui/card'
 import { Button } from '../components/ui/button'
 import { useToast } from '../components/ui/toast'
-import { Failed, Loading, MasterLink, Page, RuleChip, ScoreBar, SourceChip } from '../components/bits'
+import { Failed, Likelihood, Loading, MasterLink, Page, RuleChip, ScoreBar, SourceChip } from '../components/bits'
+import { Tooltip } from '../components/ui/tooltip'
 import { formatDob, fullName, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 import { useSession } from '../auth'
@@ -36,12 +37,38 @@ function Side({ p, master }: { p: Person; master: number }) {
   )
 }
 
+// What weighed for and against the pair being one person, the strongest first.
+function EvidenceRow({ evidence }: { evidence: Evidence[] }) {
+  const shown = evidence.filter((e) => Math.abs(e.weight) >= 0.5)
+  if (shown.length === 0) return null
+  return (
+    <div className="col-span-3 flex flex-wrap items-center gap-1.5 border-t border-border px-4 py-2 sm:px-5">
+      <Tooltip content="Each field's part in the likelihood, in bits: each bit for doubles the odds the two are one person, each bit against halves them">
+        <span className="mr-1 text-xs text-ink-muted">Why</span>
+      </Tooltip>
+      {shown.map((e) => (
+        <span
+          key={e.field}
+          className={cn(
+            'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] tabular-nums',
+            e.weight > 0 ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-700',
+          )}
+        >
+          <span className="font-medium">{e.weight > 0 ? '+' : '−'}{Math.abs(e.weight).toFixed(1)}</span>
+          {e.field} {e.level}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean; onDecide: (d: 'merge' | 'separate') => void; busy: boolean }) {
   const { mayDecide } = useSession()
   return (
     <Card className={cn('overflow-hidden transition-shadow', active && 'ring-2 ring-brand-400 shadow-card-hover')}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-3">
+          <Likelihood value={r.likelihood} />
           <RuleChip code={r.rule} />
           <ScoreBar score={r.score} />
         </div>
@@ -70,11 +97,14 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
             </div>
           )
         })}
+        <EvidenceRow evidence={r.evidence} />
         <div className="col-span-3 flex flex-wrap items-center gap-2 border-t border-border bg-surface-subtle px-4 py-3 sm:px-5">
           {!r.a.has_ssn || !r.b.has_ssn ? (
             <span className="mr-auto text-xs text-ink-muted">{!r.a.has_ssn && !r.b.has_ssn ? 'Neither has' : 'One has no'} SSN on file</span>
           ) : (
-            <span className="mr-auto text-xs text-ink-muted">Both have SSNs, and they differ</span>
+            <span className="mr-auto text-xs text-ink-muted">
+              {r.evidence.some((e) => e.field === 'SSN' && e.level === 'same') ? 'Both have the same SSN' : 'Both have SSNs, and they differ'}
+            </span>
           )}
           {!mayDecide ? (
             <span className="text-xs text-ink-muted">A viewer reads; a steward decides.</span>
@@ -102,6 +132,7 @@ const sideOf = (p: Person, master: number): MergeSide => ({
 
 export default function Reviews() {
   const [pageNo, setPageNo] = useState(1)
+  const [order, setOrder] = useState<ReviewOrder>('likeliest')
   const [active, setActive] = useState(0)
   // the review a merge is being confirmed for
   const [asking, setAsking] = useState<Review | null>(null)
@@ -109,8 +140,8 @@ export default function Reviews() {
   const client = useQueryClient()
   const { toast } = useToast()
   const { data, error, isLoading } = useQuery({
-    queryKey: ['reviews', pageNo],
-    queryFn: () => api.reviews(PAGE, (pageNo - 1) * PAGE),
+    queryKey: ['reviews', order, pageNo],
+    queryFn: () => api.reviews(PAGE, (pageNo - 1) * PAGE, order),
     placeholderData: keepPreviousData,
   })
   const decide = useMutation({
@@ -158,11 +189,29 @@ export default function Reviews() {
   return (
     <Page
       title="Review queue"
-      subtitle="Pairs a rule found alike, under a rule that may not merge on its own. The likeliest first."
+      subtitle={order === 'likeliest'
+        ? 'Pairs a rule found alike, under a rule that may not merge on its own. The likeliest to be one person first.'
+        : 'Pairs a rule found alike, under a rule that may not merge on its own. The least likely to be one person first.'}
       actions={
-        <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-ink-muted">
-          <Keyboard className="w-3.5 h-3.5" /> j / k to move, m to merge, s to keep apart
-        </span>
+        <div className="flex items-center gap-3">
+          <div className="inline-flex rounded-md ring-1 ring-inset ring-border" role="group" aria-label="Order">
+            {([['likeliest', 'Likeliest first', ArrowDownWideNarrow], ['unlikeliest', 'Least likely first', ArrowUpNarrowWide]] as const).map(([o, label, Icon]) => (
+              <button
+                key={o}
+                type="button"
+                aria-pressed={order === o}
+                onClick={() => { setOrder(o); setPageNo(1); setActive(0) }}
+                className={cn('inline-flex items-center gap-1.5 px-2.5 py-1 text-xs first:rounded-l-md last:rounded-r-md',
+                  order === o ? 'bg-brand-50 font-medium text-brand-700' : 'text-ink-secondary hover:bg-surface-subtle')}
+              >
+                <Icon className="w-3.5 h-3.5" /> {label}
+              </button>
+            ))}
+          </div>
+          <span className="hidden lg:inline-flex items-center gap-1.5 text-xs text-ink-muted">
+            <Keyboard className="w-3.5 h-3.5" /> j / k to move, m to merge, s to keep apart
+          </span>
+        </div>
       }
     >
       {error ? (

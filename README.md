@@ -92,6 +92,18 @@ first name and birth date — that is what makes them close — so a carrier
 and an account are a key here too, `CARRIER_ACCOUNT`, which Verity's
 server has not; without it, rule 15 sees no pair.
 
+## Which review first
+
+The review queue puts first the pairs likeliest to be one person, or, at a
+steward's choice, the least likely, and shows why: each field's part, in
+bits for or against — an SSN the same, a birth date that differs. The
+likelihood is the Fellegi–Sunter model's (`triage.lume`), learned by each
+load from its own pairs: how often one person's records agree in a field,
+and how often two people's who share a key do. It orders the queue and
+merges nothing; the rules decide that. Reviews from before a load had a
+model are listed after, by their rule's score. `docs/SCALE.md` says how it
+does with twins, juniors and namesakes in the queue.
+
 ## Data-quality rules
 
 What a batch checks each row for is a list of rules an admin keeps on the

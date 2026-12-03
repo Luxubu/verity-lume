@@ -68,6 +68,20 @@ export function ScoreBar({ score }: { score: number }) {
   )
 }
 
+// How likely a review's two records are one person, as the load's model has it.
+export function Likelihood({ value }: { value: number | null }) {
+  if (value === null) return null
+  const shown = value >= 0.995 ? '>99%' : value <= 0.005 ? '<1%' : `${Math.round(value * 100)}%`
+  const tone = value >= 0.9 ? 'bg-emerald-50 text-emerald-700 ring-emerald-200' : value >= 0.5 ? 'bg-amber-50 text-amber-800 ring-amber-200' : 'bg-rose-50 text-rose-700 ring-rose-200'
+  return (
+    <Tooltip content="How likely the two are one person, from how often one person's records agree in each field, learned from this load">
+      <span className={cn('inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset tabular-nums', tone)}>
+        {shown} one person
+      </span>
+    </Tooltip>
+  )
+}
+
 export function MasterLink({ id, children }: { id: number; children?: React.ReactNode }) {
   return (
     <Link to={`/masters/${id}`} className="font-medium text-brand-600 hover:text-brand-700 hover:underline">
