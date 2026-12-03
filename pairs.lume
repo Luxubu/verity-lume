@@ -37,26 +37,32 @@ pub def key_hash(text: Str) -> Int:
 # before `b`, sorted, packed into one number as `a * SPAN + b`. `rank` gives
 # each record's place in `order`.
 pub def sharing(people: [Person], rank: [Int]) -> [Int]:
-  var tagged: [(Int, Int)] = []
+  var keyed: [(Int, Int)] = []
   var i = 0
   while i < people.len:
     for k in people.at(i).block_keys:
-      tagged.push((key_hash(k), rank.at(i)))
+      keyed.push((key_hash(k), rank.at(i)))
     i += 1
-  tagged = tagged.sort
+  tagged(keyed)
+
+# The same pairs, from every record's keys as numbers, each with the record's
+# place: `(key_hash(k), place)`, in any order. A load works them out as it
+# files the keys, and so never twice.
+pub def tagged(keys: [(Int, Int)]) -> [Int]:
+  sorted = keys.sort
   var found: [Int] = []
   var start = 0
-  while start < tagged.len:
-    h = tagged.at(start).0
+  while start < sorted.len:
+    h = sorted.at(start).0
     var end = start + 1
-    while end < tagged.len and tagged.at(end).0 == h:
+    while end < sorted.len and sorted.at(end).0 == h:
       end += 1
     # every two records of the run; the run is sorted by place, so `x` is first
     var x = start
     while x < end:
       var y = x + 1
       while y < end:
-        (a, b) = (tagged.at(x).1, tagged.at(y).1)
+        (a, b) = (sorted.at(x).1, sorted.at(y).1)
         # a record filed twice under one hash pairs with no one for it
         if a != b:
           found.push(a * SPAN + b)

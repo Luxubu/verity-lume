@@ -63,6 +63,39 @@ changed:
   master's golden record is made as it is sent. Half the memory, the same
   masters, reviews and history, and 40 s where it was 44 s.
 
+### Trimmed: 56 s to 46 s
+
+Measured later, on a slower machine, where the same load took 54 to 57
+seconds: three loads of the old program and three of the new, taken in
+turn, the same verdicts, masters, reviews, block keys and history, to the
+row.
+
+| step | before | now |
+|---|---:|---:|
+| the file read and normalized | 13.2 s | 9.5 s |
+| block keys kept | 8.9 s | 9.7 s |
+| pairs found and judged | 6.4 s | 4.3 s |
+| indexes and keys made | 9.6 s | 5.6 s |
+| **all of it** | **55.6 s** | **45.9 s** |
+| memory at most | 0.95 GB | 1.01 GB |
+
+- **A state's two letters are looked up.** Each record's state was
+  checked against a list of the codes, made afresh for every record from
+  the map of names: a quarter of reading the file. The codes are now a set,
+  made once.
+- **Indexes and keys are made three at once**, each lane on a connection
+  of its own: the person table's key and what refers to it, the block
+  table's index, and the history's. The block table's key waits for both
+  the person table's key and the block table's index, as a key and an index
+  on one table lock each other out.
+- **A record's block keys are worked out once.** The pairs were found from
+  the keys worked out again; now each key is kept as a number as it is sent
+  to the block table, 3.6 million numbers, the 0.06 GB more memory. The
+  order of the ids is worked out with them, so the block keys' step holds
+  what the pairs' step lost. Sending the keys a part at a time from other
+  threads, the next part worked out meanwhile, was tried: the golden
+  records then took 4 s longer, more than the overlap saved.
+
 ## A file into a million records
 
 A batch — an upload, or `lume run -- batch <file> <source>` — checks each

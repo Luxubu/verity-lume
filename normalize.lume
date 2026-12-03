@@ -107,11 +107,15 @@ STATES = {
   "VIRGIN ISLANDS": "VI", "GUAM": "GU", "AMERICAN SAMOA": "AS",
 }
 
+# The two-letter codes, built once: a record's state is looked up, not
+# searched for among the names' values.
+STATE_CODES = STATES.values.to_set
+
 # A state as its two letters, from the letters or the name.
 def state_code(raw: Str) -> Str?:
   t = raw.trim.upcase
   if t.len == 2:
-    if STATES.values.any? { |code| code == t }: Some(t) else: None
+    if STATE_CODES.contains?(t): Some(t) else: None
   else:
     STATES[t]
 
@@ -170,6 +174,14 @@ test "city_state combines":
   assert city_state("Boston", "MA") == Some("BOSTON|MA")
   assert city_state("Boston", "Massachusetts") == Some("BOSTON|MA")
   assert city_state("Boston", "ZZ") == None
+
+test "every state's two letters are a state, and its name gives them":
+  for name, code in STATES:
+    assert state_code(code) == Some(code)
+    assert state_code(" #{code.downcase} ") == Some(code)
+    assert state_code(name) == Some(code)
+  assert state_code("M") == None
+  assert state_code("") == None
 
 test "zip takes the first five digits":
   assert zip("02134") == Some("02134")

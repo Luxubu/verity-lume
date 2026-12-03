@@ -127,21 +127,62 @@ SCHEMA = """
 
 # What the records' tables are kept by, made once they are loaded: an index
 # made at once is many times quicker than one kept up a row at a time, and
-# so is a key checked once over a whole table.
-KEYS = """
+# so is a key checked once over a whole table. A load makes them in three
+# lanes at once, each on a connection of its own, and then the block table's
+# key, which waits for both the person table's and the block table's index:
+# a key and an index on one table lock each other out.
+PERSON_KEYS = """
   ALTER TABLE mdm.person ADD PRIMARY KEY (id);
   ALTER TABLE mdm.person ADD FOREIGN KEY (master_id) REFERENCES mdm.master (id);
   CREATE INDEX person_master ON mdm.person (master_id);
-  CREATE INDEX block_key ON mdm.block (key);
-  CREATE INDEX merge_event_kept ON mdm.merge_event (kept);
-  CREATE INDEX merge_event_gone ON mdm.merge_event (gone);
-  ALTER TABLE mdm.block ADD FOREIGN KEY (person_id) REFERENCES mdm.person (id);
   ALTER TABLE mdm.review ADD FOREIGN KEY (a) REFERENCES mdm.person (id);
   ALTER TABLE mdm.review ADD FOREIGN KEY (b) REFERENCES mdm.person (id);
   ANALYZE mdm.person;
-  ANALYZE mdm.block;
+  """
+
+BLOCK_INDEX = """
+  CREATE INDEX block_key ON mdm.block (key);
+  """
+
+EVENT_KEYS = """
+  CREATE INDEX merge_event_kept ON mdm.merge_event (kept);
+  CREATE INDEX merge_event_gone ON mdm.merge_event (gone);
   ANALYZE mdm.master;
   """
+
+BLOCK_KEY = """
+  ALTER TABLE mdm.block ADD FOREIGN KEY (person_id) REFERENCES mdm.person (id);
+  ANALYZE mdm.block;
+  """
+
+# all of them, one after another, for tables made empty
+KEYS = PERSON_KEYS + BLOCK_INDEX + EVENT_KEYS + BLOCK_KEY
+
+# Makes the keys and indexes of tables just loaded, the lanes at once.
+async def keep_keys(db: Db) -> () or Error:
+  lanes = [PERSON_KEYS, BLOCK_INDEX, EVENT_KEYS].map { |sql| spawn: db.batch(sql) }.to_list
+  for done in await lanes:
+    done?
+  db.batch(BLOCK_KEY)
+
+# Files every record under its keys, each key worked out once: sent to the
+# block table as a chain walked as it is sent, and kept as a number with the
+# record's place in the order of the ids for pairs.tagged. How many keys
+# there are, and those numbers. Sending parts from other threads while the
+# next was worked out was tried: the golden records then took 4 s longer,
+# more than the overlap saved.
+def file_keys(db: Db, people: [Person], rank: [Int]) -> (Int, [(Int, Int)]) or Error:
+  var tagged: [(Int, Int)] = []
+  sent = db.copy("mdm.block (key, person_id)", people.enumerate.flat_map { |i, p| keyed(p, rank.at(i), tagged) })?
+  Ok((sent, tagged))
+
+# A record's keys as rows of the block table, each kept in `tagged` as well,
+# as a number with the record's place.
+def keyed(p: Person, place: Int, var tagged: [(Int, Int)]) -> [[postgres.Value]]:
+  ks = p.block_keys
+  for k in ks:
+    tagged.push((pairs.key_hash(k), place))
+  ks.map { |k| [k.sql, p.id.sql] }.to_list
 
 # The records of a CSV file with Verity's columns, normalized, the file read
 # a row at a time.
@@ -211,15 +252,17 @@ pub struct Loaded:
 # Starts afresh with these records: files them under their keys, judges every
 # pair that shares one as Verity's bulk load does (rules.bulk), joins what may
 # be merged into master records, and keeps the pairs a steward is to decide.
-pub def load(db: Db, people: [Person]) -> Loaded or Error:
+pub async def load(db: Db, people: [Person]) -> Loaded or Error:
   var t = Time.now_ms
   db.batch(SCHEMA)?
-  # the block keys first, on a table with no index yet: the pairs come from them
-  # made as they are sent: a million records have millions of keys
-  keys = db.copy("mdm.block (key, person_id)", people.flat_map { |p| p.block_keys.map { |k| [k.sql, p.id.sql] }.to_list })?
-  t = took("block keys kept", t, [("keys", keys)])
   order = people.enumerate.map { |i, _| i }.to_list.sort_by { |i| people.at(i).id }
-  judged = judge(people, order)
+  var rank: [Int] = order.map { |_| 0 }.to_list
+  for k, i in order.enumerate:
+    rank[i] = k
+  # the block keys first, on a table with no index yet: the pairs come from them
+  (keys, tagged) = file_keys(db, people, rank)?
+  t = took("block keys kept", t, [("keys", keys)])
+  judged = judge(people, order, tagged)
   t = took("pairs found and judged", t, [("pairs", judged.pairs), ("matched", judged.scored.len)])
   # what one person's records have in common, learned from the pairs found
   model = triage.train(judged.patterns, judged.merged, judged.apart, triage.chance(people, CHANCE_PAIRS))
@@ -250,7 +293,7 @@ pub def load(db: Db, people: [Person]) -> Loaded or Error:
     feed.note(tx, "records.loaded", [("records", people.len), ("masters", plan.masters.len), ("reviews", plan.reviews.len)])
   kept?
   t = took("golden records made, masters and records kept", t, [])
-  db.batch(KEYS)?
+  (await keep_keys(db))?
   took("indexes and keys made", t, [])
   Ok(Loaded(records: people.len, keys: keys, pairs: judged.pairs, masters: plan.masters.len, reviews: plan.reviews.len, verdicts: judged.verdicts))
 
@@ -356,19 +399,16 @@ struct Judged:
   apart: {Int: Int}
 
 # Judges every pair of records that share a block key, each pair once
-# (pairs.sharing), and gives those that matched, each record by its place in
+# (pairs.tagged, from the keys file_keys worked out), and gives those that matched, each record by its place in
 # `people`. `order` is every record's place, in the order of their ids; the
 # pairs are judged in that order, the first record of a pair before the
 # second, as the plan wants them.
-def judge(people: [Person], order: [Int]) -> Judged:
-  var rank: [Int] = order.map { |_| 0 }.to_list
-  for k, i in order.enumerate:
-    rank[i] = k
+def judge(people: [Person], order: [Int], tagged: [(Int, Int)]) -> Judged:
   # how each record sounds, once, and not for every pair it is in
   var t = Time.now_ms
   sounds = people.map { |p| rules.sound(p) }.to_list
   t = took("names sounded", t, [])
-  found = pairs.sharing(people, rank)
+  found = pairs.tagged(tagged)
   took("pairs found", t, [("pairs", found.len)])
   var scored: [Scored] = []
   var verdicts: {Str: Int} = {}
