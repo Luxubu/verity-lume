@@ -96,13 +96,21 @@ def trusted(p: Policy, field: Str, ms: [Person]) -> Person?:
 
 # A master's record, from its records taken in the order of their ids.
 pub def golden(id: Str, members: [Person], p: Policy) -> Person:
-  ms = members.sort_by { |m| m.id }
+  # one record: its own values, whatever the policy — what most of one
+  # record says, and what the most trusted of one says, are its own
+  if members.len == 1:
+    for m in members:
+      return own(id, m)
+  # a load gives a master's records in the order of their ids already
+  if in_order(members): chosen_from(id, members, p) else: chosen_from(id, members.sort_by { |m| m.id }.to_list, p)
+
+def chosen_from(id: Str, ms: [Person], p: Policy) -> Person:
   name = if strategy_of(p, "name") == Strategy.MostTrusted: trusted(p, "name", ms) else: None
   dob = if strategy_of(p, "dob") == Strategy.MostTrusted: trusted(p, "dob", ms) else: None
   address = if strategy_of(p, "address") == Strategy.MostTrusted: trusted(p, "address", ms) else: None
   Person(
     id: id,
-    ssn_hash: most(ms.map { |m| m.ssn_hash }.to_list),
+    ssn_hash: most_of(ms, "ssn_hash"),
     first_name: field_of(name, ms, "first_name"),
     last_name: field_of(name, ms, "last_name"),
     dob: field_of(dob, ms, "dob"),
@@ -112,8 +120,65 @@ pub def golden(id: Str, members: [Person], p: Policy) -> Person:
     ids: person.no_ids(),
   )
 
+def own(id: Str, m: Person) -> Person = Person(
+  id: id,
+  ssn_hash: m.ssn_hash,
+  first_name: m.first_name,
+  last_name: m.last_name,
+  dob: m.dob,
+  address: m.address,
+  city_state: m.city_state,
+  zip: m.zip,
+  ids: person.no_ids(),
+)
+
+def in_order(ms: [Person]) -> Bool:
+  var before = ""
+  var first = true
+  for m in ms:
+    return false if not first and m.id < before
+    before = m.id
+    first = false
+  true
+
+# What most of the records say of a field, as `most` works it out, counted
+# where the values are rather than copied out to be counted: the few
+# records of a master are compared each with each.
+def most_of(ms: [Person], f: Str) -> Str?:
+  return most(ms.map { |m| value_of(m, f) }.to_list) if ms.len > 64
+  votes = ms.map { |a| if has(a, f): ms.count { |b| same(a, b, f) } else: 0 }.to_list
+  top = votes.max.or(0)
+  return None if top == 0
+  # the first of the most common
+  var k = 0
+  for a in ms:
+    return value_of(a, f) if votes.at(k) == top
+    k += 1
+  None
+
+def has(m: Person, f: Str) -> Bool:
+  match f:
+    "ssn_hash"   -> m.ssn_hash != None
+    "first_name" -> m.first_name != None
+    "last_name"  -> m.last_name != None
+    "dob"        -> m.dob != None
+    "address"    -> m.address != None
+    "city_state" -> m.city_state != None
+    _            -> m.zip != None
+
+def same(a: Person, b: Person, f: Str) -> Bool:
+  match f:
+    "ssn_hash"   -> a.ssn_hash == b.ssn_hash
+    "first_name" -> a.first_name == b.first_name
+    "last_name"  -> a.last_name == b.last_name
+    "dob"        -> a.dob == b.dob
+    "address"    -> a.address == b.address
+    "city_state" -> a.city_state == b.city_state
+    _            -> a.zip == b.zip
+
 def value_of(m: Person, f: Str) -> Str?:
   match f:
+    "ssn_hash" -> m.ssn_hash
     "first_name" -> m.first_name
     "last_name" -> m.last_name
     "dob" -> m.dob
@@ -126,7 +191,7 @@ def value_of(m: Person, f: Str) -> Str?:
 def field_of(chosen: Person?, ms: [Person], f: Str) -> Str?:
   match chosen:
     Some(r) -> value_of(r, f)
-    None -> most(ms.map { |m| value_of(m, f) }.to_list)
+    None -> most_of(ms, f)
 
 # How each kind of field of a master's record was chosen, in words.
 pub def chosen(members: [Person], p: Policy) -> {Str: Str}:
@@ -190,6 +255,34 @@ test "the most trusted source, an address taken whole":
   assert why["name"] == Some("from EHR, the most trusted source that has it")
   assert why["dob"] == Some("what 2 of 3 records say")
   assert why["address"] == Some("from CRM, the most trusted source that has it")
+
+test "one record is its own master, whatever the policy":
+  a = person.from_source("EHR-1", "Jon", "", "1980-01-15", "", "Boston", "MA", "")
+  p = Policy(ranks: {"EHR": 1}, name: Strategy.MostTrusted, dob: Strategy.MostTrusted, address: Strategy.MostTrusted, overrides: [])
+  for policy in [plain(), p]:
+    g = golden("M", [a], policy)
+    assert g.id == "M"
+    assert g.first_name == Some("jon")
+    assert g.last_name == None
+    assert g.address == None
+    assert g.city_state == Some("BOSTON|MA")
+    assert g.zip == None
+    assert g.ssn_hash == a.ssn_hash
+
+test "a tie goes to the first record by id, and a missing value is no vote":
+  a = person.from_source("EHR-1", "Ann", "Lee", "", "1 Oak Rd", "Salem", "MA", "01970")
+  b = person.from_source("EHR-2", "Anne", "Lee", "", "", "Salem", "MA", "01970")
+  c = person.from_source("EHR-3", "", "Leigh", "1990-02-03", "", "Lynn", "MA", "01901")
+  # in any order they come
+  for ms in [[a, b, c], [c, b, a], [b, c, a]]:
+    g = golden("M", ms, plain())
+    assert g.first_name == Some("ann")
+    assert g.last_name == Some("lee")
+    assert g.dob == Some("1990-02-03")
+    assert g.address == Some("1 oak road")
+    assert g.city_state == Some("SALEM|MA")
+    assert g.zip == Some("01970")
+  assert most_of([a, b, c], "dob") == most([a.dob, b.dob, c.dob])
 
 test "what is wrong with a policy":
   assert check(plain()).ok?

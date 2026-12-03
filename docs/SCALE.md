@@ -96,6 +96,29 @@ row.
   threads, the next part worked out meanwhile, was tried: the golden
   records then took 4 s longer, more than the overlap saved.
 
+### Golden records, 1.6 s less
+
+Three loads of each, taken in turn, on the slower machine; the masters
+are the same to the row, under the default policy and under one of
+trusted sources:
+
+| step | before | now |
+|---|---:|---:|
+| golden records made, masters and records kept | 13.8 s | 12.2 s |
+| **all of it** | **42.8 s** | **41.5 s** |
+| memory at most | 1.01 GB | 1.01 GB |
+
+- **A master of one record is that record**, whatever the policy: 186,482
+  of the 471,560 are. It is no longer sorted, nor each field voted on.
+- **A master's records are sorted only if they are out of order.** A load
+  gives them in the order of their ids already; they were copied and sorted
+  for every master.
+- **The votes are counted where the values are** (`survive.most_of`): each
+  record of a master against each other, the few there are, for each field,
+  where every value was copied out into a list to be counted. A tie still
+  goes to the first record by id, and a missing value is still no vote; a
+  test holds it to `most`. Past 64 records, a master is counted as before.
+
 ## A file into a million records
 
 A batch — an upload, or `lume run -- batch <file> <source>` — checks each
