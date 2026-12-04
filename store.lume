@@ -50,8 +50,10 @@ SCHEMA = """
     group_id   text,
     member_id  text
   );
+  -- a key is compared byte by byte, as PostgreSQL sorts quickest: its index
+  -- is made in two thirds of the time, and finds what it found before
   CREATE TABLE mdm.block (
-    key       text NOT NULL,
+    key       text COLLATE "C" NOT NULL,
     person_id text NOT NULL
   );
   CREATE TABLE mdm.review (
@@ -127,10 +129,12 @@ SCHEMA = """
 
 # What the records' tables are kept by, made once they are loaded: an index
 # made at once is many times quicker than one kept up a row at a time, and
-# so is a key checked once over a whole table. A load makes them in three
-# lanes at once, each on a connection of its own, and then the block table's
-# key, which waits for both the person table's and the block table's index:
-# a key and an index on one table lock each other out.
+# so is a key checked once over a whole table. A load makes the block
+# table's index as soon as that table is whole, while the pairs are judged;
+# the rest in two lanes at once, each on a connection of its own, once the
+# masters are kept; and then the block table's key, which waits for both the
+# person table's key and the block table's index: a key and an index on one
+# table lock each other out.
 PERSON_KEYS = """
   ALTER TABLE mdm.person ADD PRIMARY KEY (id);
   ALTER TABLE mdm.person ADD FOREIGN KEY (master_id) REFERENCES mdm.master (id);
@@ -158,12 +162,14 @@ BLOCK_KEY = """
 # all of them, one after another, for tables made empty
 KEYS = PERSON_KEYS + BLOCK_INDEX + EVENT_KEYS + BLOCK_KEY
 
-# Makes the keys and indexes of tables just loaded, the lanes at once.
+# Makes the keys and indexes of tables just loaded but the block table's,
+# the lanes at once. Its index is begun as soon as it is whole, and its key
+# made once both are done.
 async def keep_keys(db: Db) -> () or Error:
-  lanes = [PERSON_KEYS, BLOCK_INDEX, EVENT_KEYS].map { |sql| spawn: db.batch(sql) }.to_list
+  lanes = [PERSON_KEYS, EVENT_KEYS].map { |sql| spawn: db.batch(sql) }.to_list
   for done in await lanes:
     done?
-  db.batch(BLOCK_KEY)
+  Ok(())
 
 # Files every record under its keys, each key worked out once: sent to the
 # block table as a chain walked as it is sent, and kept as a number with the
@@ -185,11 +191,13 @@ def keyed(p: Person, place: Int, var tagged: [(Int, Int)]) -> [[postgres.Value]]
   ks.map { |k| [k.sql, p.id.sql] }.to_list
 
 # The records of a CSV file with Verity's columns, normalized, the file read
-# a row at a time.
-pub def read_csv(path: Str) -> [Person] or Error:
+# a row at a time. The rows are made records a part at a time, each part on
+# a thread of its own while the next is read; the parts are kept in order.
+pub async def read_csv(path: Str) -> [Person] or Error:
   var header: [Str] = []
   var at: [Int] = []
-  var out: [Person] = []
+  var part: [[Str]] = []
+  var parts: [Task[[Person]]] = []
   for got in csv.each(path):
     (line, r) = got?
     if header.empty?:
@@ -201,9 +209,35 @@ pub def read_csv(path: Str) -> [Person] or Error:
         at.push(first_column(header, names))
       next
     return Error("#{path}: line #{line} has #{r.len} fields, and the header has #{header.len}") if r.len != header.len
-    p = person.with_ssn(r.at(at.at(0)), r.at(at.at(1)), r.at(at.at(2)), r.at(at.at(3)), r.at(at.at(4)), r.at(at.at(5)), r.at(at.at(6)), r.at(at.at(7)), r.at(at.at(8)))
-    out.push(person.with_ids(p, person.ids_of(cell(r, at, 9), cell(r, at, 10), cell(r, at, 11), cell(r, at, 12), cell(r, at, 13), cell(r, at, 14))))
-  out
+    part.push(r)
+    if part.len == PART:
+      rows = taken(part)
+      parts.push(spawn: people_of(rows, at))
+  rows = taken(part)
+  parts.push(spawn: people_of(rows, at))
+  var done = await parts
+  joined(done)
+
+# rows a part of the file holds at a time
+PART = 50000
+
+# The rows gathered so far, handed over without a copy; none are left.
+def taken(var rows: [[Str]]) -> [[Str]]:
+  all: [[Str]] = rust:
+    std::mem::take(rows)
+  all
+
+# The parts' records as one list, in order, moved rather than copied.
+def joined(var parts: [[Person]]) -> [Person]:
+  all: [Person] = rust:
+    std::mem::take(parts).into_iter().flatten().collect::<Vec<_>>()
+  all
+
+def people_of(rows: [[Str]], at: [Int]) -> [Person] = rows.map { |r| person_of_row(r, at) }.to_list
+
+def person_of_row(r: [Str], at: [Int]) -> Person:
+  p = person.with_ssn(r.at(at.at(0)), r.at(at.at(1)), r.at(at.at(2)), r.at(at.at(3)), r.at(at.at(4)), r.at(at.at(5)), r.at(at.at(6)), r.at(at.at(7)), r.at(at.at(8)))
+  person.with_ids(p, person.ids_of(cell(r, at, 9), cell(r, at, 10), cell(r, at, 11), cell(r, at, 12), cell(r, at, 13), cell(r, at, 14)))
 
 # where the first of `names` is in a header; -1 for none of them
 def first_column(header: [Str], names: [Str]) -> Int:
@@ -261,6 +295,9 @@ pub async def load(db: Db, people: [Person]) -> Loaded or Error:
     rank[i] = k
   # the block keys first, on a table with no index yet: the pairs come from them
   (keys, tagged) = file_keys(db, people, rank)?
+  # the block table is whole: its index is made while the pairs are judged
+  # and the masters kept, on a connection of its own
+  block_index = spawn: db.batch(BLOCK_INDEX)
   t = took("block keys kept", t, [("keys", keys)])
   judged = judge(people, order, tagged)
   t = took("pairs found and judged", t, [("pairs", judged.pairs), ("matched", judged.scored.len)])
@@ -294,6 +331,8 @@ pub async def load(db: Db, people: [Person]) -> Loaded or Error:
   kept?
   t = took("golden records made, masters and records kept", t, [])
   (await keep_keys(db))?
+  (await block_index)?
+  db.batch(BLOCK_KEY)?
   took("indexes and keys made", t, [])
   Ok(Loaded(records: people.len, keys: keys, pairs: judged.pairs, masters: plan.masters.len, reviews: plan.reviews.len, verdicts: judged.verdicts))
 

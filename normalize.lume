@@ -18,7 +18,7 @@ pub def last_name(s: Str) -> Str?:
 # digits, or a block the Social Security Administration never issues
 # (000, 666, 9xx) — is `None`.
 pub def ssn_hash(s: Str, salt: Str) -> Str?:
-  digits = s.chars.filter { |c| c.digit? }.map { |c| c.to_s }.join("")
+  digits = s.chars.filter { |c| c.digit? }.join("")
   if digits.len != 9 or digits.starts_with?("000") or digits.starts_with?("666") or digits.starts_with?("9"):
     return None
   Some(sha256_hex(salt + digits))
@@ -27,7 +27,13 @@ def sha256_hex(text: Str) -> Str:
   hex: Str = rust:
     {
       use sha2::Digest;
-      sha2::Sha256::digest(text.as_bytes()).iter().map(|b| format!("{:02x}", b)).collect::<String>()
+      const HEX: &[u8; 16] = b"0123456789abcdef";
+      let mut hex = String::with_capacity(64);
+      for b in sha2::Sha256::digest(text.as_bytes()) {
+        hex.push(HEX[(b >> 4) as usize] as char);
+        hex.push(HEX[(b & 15) as usize] as char);
+      }
+      hex
     }
   hex
 
@@ -65,7 +71,7 @@ pub def dob(s: Str) -> Str?:
 # and get it back; fewer is no ZIP at all, since three could have lost one
 # zero or two.
 pub def zip(s: Str) -> Str?:
-  digits = s.chars.filter { |c| c.digit? }.map { |c| c.to_s }.join("")
+  digits = s.chars.filter { |c| c.digit? }.join("")
   if digits.len == 4:
     return Some("0" + digits)
   if digits.len < 5: None else: Some(digits.slice(0, 5))
@@ -86,7 +92,8 @@ ABBREV = {
 # street apartment 4" are one address.
 pub def address(line1: Str, line2: Str) -> Str?:
   lowered = "#{line1} #{line2}".downcase.replace("#", " apartment ")
-  plain = lowered.chars.map { |c| if c.alnum? or c == " ": c.to_s else: " " }.join("")
+  space: Char = " "
+  plain = lowered.chars.map { |c| if c.alnum? or c == space: c else: space }.join("")
   words = plain.split(" ").reject(_.empty?).map { |w| ABBREV[w].or(w) }.to_list
   if words.empty?: None else: Some(words.join(" "))
 
@@ -155,6 +162,8 @@ test "ssn filters invalid prefixes":
 test "the salt changes the hash, and the hash is SHA-256":
   assert ssn_hash("123-45-6789", "salt-A") != ssn_hash("123-45-6789", "salt-B")
   assert ssn_hash("123456789", "") == Some("15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225")
+  # the digits alone, after the salt
+  assert ssn_hash(" 123-45 6789", "salt-A") == Some("1bbd111e68d46eb861d1c65451889d8d0dac93ebcb644288968cace0cd7a283a")
 
 test "id_token uppercases":
   assert id_token(" 1a2b3 ") == Some("1A2B3")
@@ -166,6 +175,10 @@ test "address canonicalizes abbreviations":
 
 test "address reads # as apartment":
   assert address("123 Main St #4B", "") == address("123 main street apartment 4b", "")
+
+test "address keeps letters and digits of any alphabet, and nothing else":
+  assert address("12 Rue Saint-HONORÉ,\tSte 5", "  Bldg C ") == Some("12 rue saint honoré suite 5 building c")
+  assert address(" ,. ", "") == None
 
 test "address spells out directions":
   assert address("100 N Broadway", "") == address("100 north broadway", "")

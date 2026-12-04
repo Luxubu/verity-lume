@@ -119,6 +119,104 @@ trusted sources:
   goes to the first record by id, and a missing value is still no vote; a
   test holds it to `most`. Past 64 records, a master is counted as before.
 
+### Read on four threads, with jemalloc: 40 s to 30 s
+
+Three loads of each, taken in turn, on the slower machine; the masters,
+reviews, block keys and history are the same to the row, and so is the
+report:
+
+| step | before | now |
+|---|---:|---:|
+| the file read and normalized | 8.9 s | 3.1 s |
+| block keys kept | 9.1 s | 7.7 s |
+| pairs found and judged | 3.9 s | 2.7 s |
+| golden records made, masters and records kept | 11.8 s | 10.0 s |
+| indexes and keys made | 5.0 s | 5.7 s |
+| **all of it** | **40.1 s** | **30.2 s** |
+| memory at most | 1.01 GB | 1.01 GB |
+
+- **An SSN's digits and an address's letters are kept as characters.**
+  Each was made a string of its own and the strings joined, and the hash
+  was written out a byte at a time with `format!`: the SSN's hash took 2.2 s
+  of the million, the address 1.6 s. Now 0.55 s and 0.78 s; tests hold the
+  hash to SHA-256 worked out elsewhere, and the address to what it was.
+- **The rows are made records a part at a time**, 50,000 rows each, every
+  part on a thread of its own while the next is read (`store.read_csv`).
+  The parts are joined in the file's order, moved rather than copied.
+- **The program's memory comes from jemalloc** (`main.allocator`). On four
+  threads the file at first took 5.8 s, hardly less than on one: the rows'
+  text is made on the reading thread and let go on another, and glibc's
+  allocator takes a lock for each. With jemalloc the reading thread runs
+  as fast as alone, 2.4 s of parsing, and the records are made beneath it;
+  every step that makes and lets go of much text gained as well.
+
+### Lume 1.11: 27 s to 22 s
+
+Lume's release 1.11.0, and nothing of verity-lume's own changed. Three
+loads of each, taken in turn; the machine was quicker this time, and the
+program above took 27.3 s where it had taken 30.2 s. The masters, reviews,
+block keys and history are the same to the row, and so is the report:
+
+| step | before | now |
+|---|---:|---:|
+| the file read and normalized | 2.9 s | 3.1 s |
+| block keys kept | 7.8 s | 4.4 s |
+| pairs found and judged | 2.7 s | 2.2 s |
+| golden records made, masters and records kept | 8.4 s | 6.1 s |
+| indexes and keys made | 4.5 s | 4.8 s |
+| **all of it** | **27.3 s** | **21.9 s** |
+| memory at most | 0.95 GB | 0.96 GB |
+
+- **`db.copy` makes the next part while PostgreSQL reads the last.** A
+  part's rows were copied whole, then made text and sent, and the program
+  waited for each. Now a part is 50,000 rows, made text on the program's
+  own thread and moved, not copied. One part is in flight while the next
+  is made. `psql`'s own `\copy` of the same rows takes 2.5 s for the block
+  keys and 4.4 s for the golden records' tables, so both steps are now
+  near what PostgreSQL takes to read them.
+- **A record in a list that is only read is read where it is**
+  (`people.at(i).name`), where it was copied out first: the pairs are
+  judged in 2.2 s, not 2.7 s.
+
+### The block table's index, begun early: 0.5 s less
+
+Nine loads of each, taken in turn; the same masters, reviews, block keys,
+history and report, to the row. The index step is a second shorter every
+time; the whole load gains less, as the records' step took a little longer:
+
+| step | before | now |
+|---|---:|---:|
+| golden records made, masters and records kept | 6.41 s | 6.67 s |
+| indexes and keys made | 5.24 s | 4.28 s |
+| **all of it** | **22.01 s** | **21.56 s** |
+
+Timed one statement at a time from PostgreSQL's log, the step was the
+block table's index (3.3 s), the longest of the three lanes, then the
+block table's key (1.2 s), which waits for it.
+
+- **A block key is compared byte by byte** (`COLLATE "C"`). The database
+  sorts text as `C.UTF-8`, for which PostgreSQL does not use its quickest
+  sort; under `"C"` the index takes 2.4 s instead of 3.4 s, made alone. A
+  lookup by key still uses it, and `C.UTF-8` ordered UTF-8 by its bytes
+  already.
+- **The index is begun as soon as the block table is whole**, on a
+  connection of its own, while the pairs are judged: nothing writes to the
+  table after. The person table's keys and the history's indexes are made
+  once the masters are kept, and the block table's key last, as before.
+
+Tried, and no quicker: four parallel workers and 256 MB for the index
+(slower, the lanes then contending for four cores); more `work_mem`, or no
+JIT, for the block table's key (1.2 s each way); `max_wal_size` at 8 GB,
+though checkpoints follow one another through the load; and no autovacuum
+until the keys are made. An autovacuum begun on a table just loaded does
+hold a key up for a second (`deadlock_timeout`) before it gives way, in
+about one load in five here, but too seldom for three loads, or nine, to
+show it.
+
+What is left is mostly PostgreSQL contending with itself: the person
+table's key takes 0.9 s alone and some 3 s in the load, and neither hint
+bits, the data still to be written, nor memory accounted for it.
+
 ## A file into a million records
 
 A batch — an upload, or `lume run -- batch <file> <source>` — checks each
@@ -240,7 +338,7 @@ machine, are not the same work, so set side by side with care:
 
 | | Verity (Rust, SQL) | verity-lume (Lume) |
 |---|---|---|
-| a million records loaded afresh | 361.5 s: normalized in SQL (135.6 s), block keys (102.5 s), candidate pairs (92.0 s) — a CIL file of 2 million rows to a million records, and no clustering | 40 s: read, normalized, keyed, pairs found and scored, masters made and kept |
+| a million records loaded afresh | 361.5 s: normalized in SQL (135.6 s), block keys (102.5 s), candidate pairs (92.0 s) — a CIL file of 2 million rows to a million records, and no clustering | 22 s: read, normalized, keyed, pairs found and scored, masters made and kept |
 | clustering in memory | 549,000 records a second (38,930 records) | the plan of 471,560 masters from 987,310 matches in 0.8 s |
 | a delta, a row at a time | 24 records a second, which its own page calls stale, before its batched candidate fetch; its projection for a million a day is ~45 minutes, ~370 a second | 319 a second into a million records, each row its own transaction |
 
