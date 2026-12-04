@@ -178,6 +178,45 @@ block keys and history are the same to the row, and so is the report:
   (`people.at(i).name`), where it was copied out first: the pairs are
   judged in 2.2 s, not 2.7 s.
 
+### The block table's index, begun early: 0.5 s less
+
+Nine loads of each, taken in turn; the same masters, reviews, block keys,
+history and report, to the row. The index step is a second shorter every
+time; the whole load gains less, as the records' step took a little longer:
+
+| step | before | now |
+|---|---:|---:|
+| golden records made, masters and records kept | 6.41 s | 6.67 s |
+| indexes and keys made | 5.24 s | 4.28 s |
+| **all of it** | **22.01 s** | **21.56 s** |
+
+Timed one statement at a time from PostgreSQL's log, the step was the
+block table's index (3.3 s), the longest of the three lanes, then the
+block table's key (1.2 s), which waits for it.
+
+- **A block key is compared byte by byte** (`COLLATE "C"`). The database
+  sorts text as `C.UTF-8`, for which PostgreSQL does not use its quickest
+  sort; under `"C"` the index takes 2.4 s instead of 3.4 s, made alone. A
+  lookup by key still uses it, and `C.UTF-8` ordered UTF-8 by its bytes
+  already.
+- **The index is begun as soon as the block table is whole**, on a
+  connection of its own, while the pairs are judged: nothing writes to the
+  table after. The person table's keys and the history's indexes are made
+  once the masters are kept, and the block table's key last, as before.
+
+Tried, and no quicker: four parallel workers and 256 MB for the index
+(slower, the lanes then contending for four cores); more `work_mem`, or no
+JIT, for the block table's key (1.2 s each way); `max_wal_size` at 8 GB,
+though checkpoints follow one another through the load; and no autovacuum
+until the keys are made. An autovacuum begun on a table just loaded does
+hold a key up for a second (`deadlock_timeout`) before it gives way, in
+about one load in five here, but too seldom for three loads, or nine, to
+show it.
+
+What is left is mostly PostgreSQL contending with itself: the person
+table's key takes 0.9 s alone and some 3 s in the load, and neither hint
+bits, the data still to be written, nor memory accounted for it.
+
 ## A file into a million records
 
 A batch — an upload, or `lume run -- batch <file> <source>` — checks each
