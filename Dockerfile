@@ -42,7 +42,7 @@ exec "$@"
 SH
 RUN chmod +x /usr/local/bin/with-github
 # Lume's compiler, from the release lume.toml names
-ARG LUME_TAG=v1.11.0
+ARG LUME_TAG=v1.11.2
 RUN --mount=type=secret,id=github_token,required=false \
     with-github git clone --depth 1 --branch "$LUME_TAG" https://github.com/Luxubu/lume /src/lume \
  && /src/lume/install.sh /usr/local/bin

@@ -3,30 +3,30 @@
 
 [[package]]
 name = "crypto"
-source = "git+https://github.com/Luxubu/lume?tag=v1.11.0"
-commit = "33a4e950568a5542ca88605adde9ca1c1c71cb41"
+source = "git+https://github.com/Luxubu/lume?tag=v1.11.2"
+commit = "febbdf65e260d02af8e687ddf677eaa7493fe67f"
 
 [[package]]
 name = "csv"
-source = "git+https://github.com/Luxubu/lume?tag=v1.11.0"
-commit = "33a4e950568a5542ca88605adde9ca1c1c71cb41"
+source = "git+https://github.com/Luxubu/lume?tag=v1.11.2"
+commit = "febbdf65e260d02af8e687ddf677eaa7493fe67f"
 
 [[package]]
 name = "http"
-source = "git+https://github.com/Luxubu/lume?tag=v1.11.0"
-commit = "33a4e950568a5542ca88605adde9ca1c1c71cb41"
+source = "git+https://github.com/Luxubu/lume?tag=v1.11.2"
+commit = "febbdf65e260d02af8e687ddf677eaa7493fe67f"
 
 [[package]]
 name = "json"
-source = "git+https://github.com/Luxubu/lume?tag=v1.11.0"
-commit = "33a4e950568a5542ca88605adde9ca1c1c71cb41"
+source = "git+https://github.com/Luxubu/lume?tag=v1.11.2"
+commit = "febbdf65e260d02af8e687ddf677eaa7493fe67f"
 
 [[package]]
 name = "log"
-source = "git+https://github.com/Luxubu/lume?tag=v1.11.0"
-commit = "33a4e950568a5542ca88605adde9ca1c1c71cb41"
+source = "git+https://github.com/Luxubu/lume?tag=v1.11.2"
+commit = "febbdf65e260d02af8e687ddf677eaa7493fe67f"
 
 [[package]]
 name = "postgres"
-source = "git+https://github.com/Luxubu/lume?tag=v1.11.0"
-commit = "33a4e950568a5542ca88605adde9ca1c1c71cb41"
+source = "git+https://github.com/Luxubu/lume?tag=v1.11.2"
+commit = "febbdf65e260d02af8e687ddf677eaa7493fe67f"

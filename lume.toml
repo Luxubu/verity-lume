@@ -2,19 +2,19 @@
 name = "verity_lume"
 version = "0.1.0"
 
-# Lume's packages, from its release 1.11.0: lume.lock keeps the commit, so
+# Lume's packages, from its release 1.11.2: lume.lock keeps the commit, so
 # every machine builds the same code. Build with Lume 1.10 or later; the
 # Dockerfile builds the compiler from the same tag. Lume's repository is
 # private: git fetches it with your GitHub sign-in here, and a Docker build
 # with a token (docs/DEPLOY.md). To work against a Lume checkout beside this
 # one instead: `postgres = { path = "../lume/packages/postgres" }`, and so on.
 [dependencies]
-postgres = { git = "https://github.com/Luxubu/lume", tag = "v1.11.0" }
-json = { git = "https://github.com/Luxubu/lume", tag = "v1.11.0" }
-http = { git = "https://github.com/Luxubu/lume", tag = "v1.11.0" }
-csv = { git = "https://github.com/Luxubu/lume", tag = "v1.11.0" }
-crypto = { git = "https://github.com/Luxubu/lume", tag = "v1.11.0" }
-log = { git = "https://github.com/Luxubu/lume", tag = "v1.11.0" }
+postgres = { git = "https://github.com/Luxubu/lume", tag = "v1.11.2" }
+json = { git = "https://github.com/Luxubu/lume", tag = "v1.11.2" }
+http = { git = "https://github.com/Luxubu/lume", tag = "v1.11.2" }
+csv = { git = "https://github.com/Luxubu/lume", tag = "v1.11.2" }
+crypto = { git = "https://github.com/Luxubu/lume", tag = "v1.11.2" }
+log = { git = "https://github.com/Luxubu/lume", tag = "v1.11.2" }
 
 [rust]
 rphonetic = "=3.0.6"
