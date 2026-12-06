@@ -5,9 +5,8 @@ version = "0.1.0"
 # Lume's packages, from its release 1.11.2: lume.lock keeps the commit, so
 # every machine builds the same code. Build with Lume 1.10 or later; the
 # Dockerfile builds the compiler from the same tag. Lume's repository is
-# private: git fetches it with your GitHub sign-in here, and a Docker build
-# with a token (docs/DEPLOY.md). To work against a Lume checkout beside this
-# one instead: `postgres = { path = "../lume/packages/postgres" }`, and so on.
+# public: git fetches it with no sign-in. To work against a Lume checkout
+# beside this one instead: `postgres = { path = "../lume/packages/postgres" }`, and so on.
 [dependencies]
 postgres = { git = "https://github.com/Luxubu/lume", tag = "v1.11.2" }
 json = { git = "https://github.com/Luxubu/lume", tag = "v1.11.2" }

@@ -22,8 +22,8 @@ waits for a steward, who decides it in the browser.
 It needs Lume 1.10 or later (the live feed's tickets are signed with
 `crypto.sign_until`, new in 1.10; 1.11 loads a file quicker), Node.js, and
 PostgreSQL. `lume.toml` takes Lume's packages from its release `v1.11.2`,
-at the commit `lume.lock` keeps; Lume's repository is private, so git
-fetches it with your GitHub sign-in. Building it compiles jemalloc, the
+at the commit `lume.lock` keeps; Lume's repository is public, so git
+fetches it with no sign-in. Building it compiles jemalloc, the
 allocator it uses, which wants a C compiler and `make`, as Rust's own
 Docker image has. In Docker:
 
@@ -282,8 +282,6 @@ when the service first starts, so files can be loaded into it.
 
 **In a container**, on Docker or on Fly.io: `Dockerfile` builds the web
 app and compiles the service, and the image holds the two and nothing else.
-It needs a GitHub token that can read Lume's repository, given as a build
-secret.
 `docker compose up --build` runs it beside a PostgreSQL of its own.
 [docs/DEPLOY.md](docs/DEPLOY.md) says how, on each.
 
@@ -339,7 +337,7 @@ the Docker PostgreSQL above, made the first time. `check` and `race` refuse
 a database whose records a test did not load.
 
 GitHub runs the same on every push to `main` and every pull request
-(`.github/workflows/test.yml`); it needs the secret `LUME_REPO_TOKEN`, as
+(`.github/workflows/test.yml`), as
 [docs/DEPLOY.md](docs/DEPLOY.md#the-tests-on-github) says.
 
 ## Where it came from
