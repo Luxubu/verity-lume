@@ -41,18 +41,14 @@ container is.
 
 The image builds Lume's compiler from its release, `v1.11.2`, and fetches
 Lume's packages at the commit `lume.lock` keeps. Lume's repository is
-private, so the build needs a GitHub token that can read it, given as a
-secret: git uses it while the image is built, and it is in no layer of the
-image, nor in its history.
+public, so the build needs no token:
 
 ```sh
-export GITHUB_TOKEN=$(gh auth token)    # or a fine-grained token: Contents, read-only, on Luxubu/lume
-docker build --secret id=github_token,env=GITHUB_TOKEN -t verity-lume .
+docker build -t verity-lume .
 ```
 
-Without one, the build stops where it clones Lume: `could not read
-Username for 'https://github.com'`. The first build takes some minutes —
-Rust's crates and the compiler are built — and later ones only what changed.
+The first build takes some minutes — Rust's crates and the compiler are
+built — and later ones only what changed.
 
 A newer Lume is a new tag in `lume.toml` (and `LUME_TAG` in the
 Dockerfile and in `.github/workflows/test.yml`), then `lume update` to move
@@ -61,18 +57,10 @@ Dockerfile and in `.github/workflows/test.yml`), then `lume update` to move
 ## The tests on GitHub
 
 `.github/workflows/test.yml` runs `scripts/test.sh` on every push to `main`
-and every pull request, against a PostgreSQL of its own. It too clones
-Lume, so the repository needs a secret that can read Luxubu/lume:
-
-1. On GitHub, Settings → Developer settings → Fine-grained tokens → Generate
-   new token. Resource owner: Luxubu; repository access: only
-   Luxubu/lume; permissions: Contents, read-only. Give it an expiry, and
-   note it, for it must be renewed then.
-2. In Luxubu/verity-lume, Settings → Secrets and variables → Actions → New
-   repository secret, named `LUME_REPO_TOKEN`, the token its value.
-
-Without it the run stops at its first step and says so. A pull request
-from a fork is given no secrets, and stops there too.
+and every pull request, against a PostgreSQL of its own. It clones Lume as
+anyone can, and needs no secret. (Before Lume was public it read a
+`LUME_REPO_TOKEN` secret; that secret, and the token it held, can be
+deleted.)
 
 The first run builds Lume's compiler and Rust's crates, some ten minutes;
 later ones keep them, and take a few.
@@ -84,7 +72,6 @@ volume:
 
 ```sh
 export MDM_SSN_SALT=$(openssl rand -hex 16)   # keep it: it is the data's
-export GITHUB_TOKEN=$(gh auth token)          # for the build, as above
 docker compose up --build -d
 ```
 
@@ -112,11 +99,10 @@ fly postgres attach <name>-db -a <name>      # prints the database's URL
 fly secrets set -a <name> LUME_PG_URL='<that URL>' MDM_SSN_SALT=$(openssl rand -hex 16)
 ```
 
-The image is built here, with the token, and pushed, so Fly's builders
-never need it:
+The image is built here and pushed:
 
 ```sh
-GITHUB_TOKEN=$(gh auth token) docker build --platform linux/amd64 --secret id=github_token,env=GITHUB_TOKEN -t registry.fly.io/<name>:v1 .
+docker build --platform linux/amd64 -t registry.fly.io/<name>:v1 .
 fly auth docker
 docker push registry.fly.io/<name>:v1
 fly deploy -a <name> --image registry.fly.io/<name>:v1

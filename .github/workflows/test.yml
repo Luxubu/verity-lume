@@ -1,11 +1,8 @@
 # scripts/test.sh, for every push to main and every pull request: the Lume
 # code's tests, the web app built, the service asked by its own client, and
 # requests sent at the same moment, each compared with what was recorded.
-#
-# Lume's repository is private. The secret LUME_REPO_TOKEN is a GitHub token
-# that can read it (fine-grained: Contents, read-only, on Luxubu/lume); git
-# uses it to clone the compiler and fetch Lume's packages, and only in the
-# steps that do that.
+# Lume's repository is public: the compiler and its packages are fetched
+# without a token.
 name: test
 
 on:
@@ -46,15 +43,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: A token for Lume's repository
-        env:
-          LUME_REPO_TOKEN: ${{ secrets.LUME_REPO_TOKEN }}
-        run: |
-          if [ -z "$LUME_REPO_TOKEN" ]; then
-            echo "::error::Set the repository secret LUME_REPO_TOKEN: a GitHub token that can read Luxubu/lume (Contents, read-only). docs/DEPLOY.md says how."
-            exit 1
-          fi
-
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
@@ -68,10 +56,6 @@ jobs:
 
       - name: Lume's compiler, built
         if: steps.compiler.outputs.cache-hit != 'true'
-        env:
-          GIT_CONFIG_COUNT: 1
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.LUME_REPO_TOKEN }}@github.com/Luxubu/lume.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/Luxubu/lume
         run: |
           git clone --depth 1 --branch "$LUME_TAG" https://github.com/Luxubu/lume "$RUNNER_TEMP/lume"
           "$RUNNER_TEMP/lume/install.sh" "$HOME/.local/bin"
@@ -115,10 +99,6 @@ jobs:
             "@esbuild/linux-$arch@$(node -p "require('esbuild/package.json').version")"
 
       - name: scripts/test.sh
-        env:
-          GIT_CONFIG_COUNT: 1
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.LUME_REPO_TOKEN }}@github.com/Luxubu/lume.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/Luxubu/lume
         run: scripts/test.sh
 
       - name: What failed, in full
