@@ -21,7 +21,7 @@ waits for a steward, who decides it in the browser.
 
 It needs Lume 1.10 or later (the live feed's tickets are signed with
 `crypto.sign_until`, new in 1.10; 1.11 loads a file quicker), Node.js, and
-PostgreSQL. `lume.toml` takes Lume's packages from its release `v1.11.2`,
+PostgreSQL. `lume.toml` takes Lume's packages from its release `v1.11.4`,
 at the commit `lume.lock` keeps; Lume's repository is public, so git
 fetches it with no sign-in. Building it compiles jemalloc, the
 allocator it uses, which wants a C compiler and `make`, as Rust's own

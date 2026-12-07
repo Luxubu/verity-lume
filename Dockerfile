@@ -31,7 +31,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends libssl-dev pkg-config \
  && rm -rf /var/lib/apt/lists/*
 # Lume's compiler, from the release lume.toml names
-ARG LUME_TAG=v1.11.2
+ARG LUME_TAG=v1.11.4
 RUN git clone --depth 1 --branch "$LUME_TAG" https://github.com/Luxubu/lume /src/lume \
  && /src/lume/install.sh /usr/local/bin
 WORKDIR /src/verity-lume
