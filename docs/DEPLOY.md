@@ -39,7 +39,7 @@ container is.
 
 ## Building the image
 
-The image builds Lume's compiler from its release, `v1.11.4`, and fetches
+The image builds Lume's compiler from its release, `v1.11.5`, and fetches
 Lume's packages at the commit `lume.lock` keeps. Lume's repository is
 public, so the build needs no token:
 

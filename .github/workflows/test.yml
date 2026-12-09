@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
-      LUME_TAG: v1.11.4
+      LUME_TAG: v1.11.5
       # the PostgreSQL the README runs, as the expected files were recorded
       # on: its text sorts as en_US.utf8's does
       VERITY_TEST_PG_URL: postgresql://lume:lume@127.0.0.1:5440/verity_lume_test
