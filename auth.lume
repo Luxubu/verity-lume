@@ -126,21 +126,62 @@ pub def change_password(db: Db, u: User, current: Str, new: Str, keep: Str?) -> 
 pub def remove_user(db: Db, id: Int) -> Bool or Error =
   db.execute("DELETE FROM mdm_auth.app_user WHERE id = $1", [id.sql]).map { |n| n > 0 }
 
-# A password checked, and a session begun: the token to hand the browser.
-# A wrong name and a wrong password say the same, and take the same time.
-pub def log_in(db: Db, username: Str, password: Str) -> (Str, User) or Error:
-  row = db.query_opt("SELECT id, username, role, password_hash FROM mdm_auth.app_user WHERE username = $1", [username.trim.downcase.sql])?
-  # with no such user, a hash is still checked, so the time tells nothing
-  stored = row.and_then { |r| r.str("password_hash").ok }.or(DECOY)
-  if not crypto.verify_password(password, stored) or row == None:
-    return Error("that username and password do not match")
-  user = user_of(row.or_error("?")?)?
+# What a try at signing in came to.
+pub enum SignedIn:
+  # the password was right: the session's token to hand the browser
+  In(token: Str, user: User)
+  # the name and password do not match
+  Wrong
+  # the name's password was got wrong too often of late: refused, not
+  # checked, for this many seconds more
+  Wait(seconds: Int)
+
+# How often a name's password may be got wrong, and in how long, before the
+# name is refused for a while: five in a quarter of an hour. A refusal lasts
+# until the first of those five is a quarter of an hour old, and is not
+# counted itself, so no one can keep a user out for longer by trying more.
+pub MOST_TRIES = 5
+pub TRIES_SECONDS = 15 * 60
+
+# A password checked, and a session begun. A wrong name and a wrong password
+# say the same, take the same time, and are counted the same, so nothing
+# tells whether a name has an account.
+pub def log_in(db: Db, username: Str, password: Str) -> SignedIn or Error:
+  name = username.trim.downcase
+  (found, wait) = db.transaction { |tx| check(tx, name, password) }?
+  if wait > 0:
+    return Ok(SignedIn.Wait(seconds: wait))
+  user = match found:
+    Some(u) -> u
+    None -> return Ok(SignedIn.Wrong)
   _ = db.execute("UPDATE mdm_auth.app_user SET last_login = now() WHERE id = $1", [user.id.sql])?
   token = crypto.token(32)
   db.execute("INSERT INTO mdm_auth.session (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))",
     [crypto.sha256(token).sql, user.id.sql, SESSION_SECONDS.sql])?
   db.execute("DELETE FROM mdm_auth.session WHERE expires_at < now()", [])?
-  Ok((token, user))
+  Ok(SignedIn.In(token: token, user: user))
+
+# A name's password checked, unless it was got wrong too often of late: the
+# user, if it was right, and the seconds still to wait, if it was not
+# checked. Tries for one name take turns (`pg_advisory_xact_lock`), so tries
+# sent at once are each counted before the next is checked.
+def check(tx: Db, name: Str, password: Str) -> (User?, Int) or Error:
+  _ = tx.execute("SELECT pg_advisory_xact_lock(1650171, hashtext($1))", [name.sql])?
+  # how long each recent wrong try has still to count, the oldest first
+  left = tx.query("""
+    SELECT ceil(extract(epoch FROM at + make_interval(secs => $2) - now()))::int AS left
+    FROM mdm_auth.login_failure WHERE username = $1 AND at > now() - make_interval(secs => $2) ORDER BY at
+    """, [name.sql, TRIES_SECONDS.sql])?.try_map { |r| r.int("left") }?
+  if left.len >= MOST_TRIES:
+    return Ok((None, left.at(left.len - MOST_TRIES).max(1)))
+  row = tx.query_opt("SELECT id, username, role, password_hash FROM mdm_auth.app_user WHERE username = $1", [name.sql])?
+  # with no such user, a hash is still checked, so the time tells nothing
+  stored = row.and_then { |r| r.str("password_hash").ok }.or(DECOY)
+  if not crypto.verify_password(password, stored) or row == None:
+    _ = tx.execute("INSERT INTO mdm_auth.login_failure (username) VALUES ($1)", [name.sql])?
+    return Ok((None, 0))
+  _ = tx.execute("DELETE FROM mdm_auth.login_failure WHERE username = $1 OR at < now() - make_interval(secs => $2)", [name.sql, TRIES_SECONDS.sql])?
+  Ok((Some(user_of(row.or_error("?")?)?), 0))
 
 # A hash of no one's password, checked when the name is unknown.
 # It is a real one, made by `crypto.hash_password` from a random token, so
@@ -176,14 +217,20 @@ pub def remove_key(db: Db, id: Int) -> Bool or Error =
 
 # Who sent a request: an `X-API-Key`, then a session from the cookie or an
 # `Authorization: Bearer`, as Verity reads them; `None` for no one.
-pub def who(db: Db, req: http.Incoming) -> User? or Error:
+pub def who(db: Db, req: http.Incoming) -> User? or Error = asker(db, req).map { |a| a.map { |x| x.0 } }
+
+# The same, with how they were known, as the audit keeps it: `key`, or
+# `session`.
+pub def asker(db: Db, req: http.Incoming) -> (User, Str)? or Error:
   match req.header("x-api-key").map { |k| k.trim }:
     Some(key) if not key.empty? ->
       row = db.query_opt("""
         UPDATE mdm_auth.api_key k SET last_used = now() FROM mdm_auth.app_user u
         WHERE k.key_hash = $1 AND u.id = k.user_id RETURNING u.id, u.username, u.role
         """, [crypto.sha256(key).sql])?
-      return row.map { |r| user_of(r) }.map { |u| u.map { |x| Some(x) } }.or(Ok(None))
+      return match row:
+        Some(r) -> Ok(Some((user_of(r)?, "key")))
+        None -> Ok(None)
     _ -> ()
   token = req.cookie(SESSION_COOKIE).or(req.header("authorization").and_then { |h| if h.starts_with?("Bearer "): Some(h.slice(7, h.len - 7).trim) else: None }.or(""))
   if token.empty?:
@@ -193,7 +240,7 @@ pub def who(db: Db, req: http.Incoming) -> User? or Error:
     WHERE s.token_hash = $1 AND s.expires_at > now()
     """, [crypto.sha256(token).sql])?
   match row:
-    Some(r) -> Ok(Some(user_of(r)?))
+    Some(r) -> Ok(Some((user_of(r)?, "session")))
     None -> Ok(None)
 
 # ---- tickets: a minute's leave to open the live feed ----------------------
