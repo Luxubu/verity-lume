@@ -241,6 +241,8 @@ GET /masters/1
   -> 200 text/html; charset=utf-8
 GET /reviews
   -> 200 text/html; charset=utf-8
+GET /audit
+  -> 200 text/html; charset=utf-8
 GET /api/summary, its headers
   -> 200, the policy: true
   x-content-type-options: nosniff

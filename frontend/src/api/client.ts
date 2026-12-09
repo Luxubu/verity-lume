@@ -205,6 +205,21 @@ export interface ApiKey {
   last_used_ms: number | null
 }
 
+// A row of the audit: who asked for what, and what they were answered.
+// `user_id` is null for a try at signing in that did not, and `username`
+// then the name tried.
+export interface AuditRow {
+  id: number
+  at_ms: number
+  user_id: number | null
+  username: string
+  how: 'session' | 'key' | 'ticket' | 'sign-in'
+  method: string
+  path: string
+  query: string
+  status: number
+}
+
 export const FIELDS = ['source_object_id', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
 export type Field = (typeof FIELDS)[number]
 export type Mapping = Record<Field, string | null>
@@ -370,6 +385,8 @@ export const api = {
   keys: () => call<ApiKey[]>('/keys'),
   addKey: (name: string) => post<{ id: number; key: string }>('/keys', { name }),
   removeKey: (id: number) => del(`/keys/${id}`),
+  audit: (user: string, before: number, limit: number) =>
+    call<AuditRow[]>(`/audit?user=${encodeURIComponent(user)}&before=${before}&limit=${limit}`),
   upload: (file: File) => send_file<Upload>('/uploads', file),
   startBatch: (upload: string, source: string, mapping: Mapping) => post<Batch>('/batches', { upload, source, mapping }),
   batches: () => call<Batch[]>('/batches'),

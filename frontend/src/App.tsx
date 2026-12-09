@@ -8,6 +8,7 @@ import Reviews from './pages/Reviews'
 import History from './pages/History'
 import { AddPage, MatchPage } from './pages/RecordForm'
 import { KeysPage, UsersPage } from './pages/Admin'
+import Audit from './pages/Audit'
 import { SessionGate } from './auth'
 import Load from './pages/Load'
 import { BatchPage, BatchesPage } from './pages/Batches'
@@ -36,6 +37,7 @@ export default function App() {
         <Route path="data-quality" element={<DataQuality />} />
         <Route path="users" element={<UsersPage />} />
         <Route path="keys" element={<KeysPage />} />
+        <Route path="audit" element={<Audit />} />
         <Route path="change-password" element={<ChangePassword />} />
         <Route path="*" element={<Page title="Not found" subtitle="There is no page at this address." children={null} />} />
       </Route>

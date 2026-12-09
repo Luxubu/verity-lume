@@ -560,13 +560,13 @@ def send(req: http.Incoming, r: http.Reply) -> (Int, () or Error):
   (sent.status, req.respond(sent))
 
 # What a browser is told of every answer, so that it holds the web app to
-# what it is: its own scripts, its own styles and the fonts its stylesheet
-# names, no page of another site framing it, no type guessed, and no address
+# what it is: its own scripts, styles and fonts and nothing from another
+# site, no page of another site framing it, no type guessed, and no address
 # — which may hold a name searched for — sent on to another site. An answer
 # from the API, which may name a person, is kept by no cache. Reached
 # through TLS, as behind Fly's proxy, the browser is told to come back only
 # that way for a year, and the session's cookie goes back only that way.
-pub POLICY = "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+pub POLICY = "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
 pub def guarded(req: http.Incoming, r: http.Reply) -> http.Reply:
   tls = req.header("x-forwarded-proto") == Some("https")
