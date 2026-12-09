@@ -45,12 +45,15 @@
 #   PUT  /api/users/<id> {"role"}, POST /api/users/<id>/password {"password"}   also,
 #                                     the password one that ends the user's sessions
 #   GET  /api/keys,  POST /api/keys,  DELETE /api/keys/<id>       an admin's
+#   GET  /api/audit?user=&before=&limit=   an admin's: who asked for what, the latest
+#                                     first; `user`'s alone, and before the row `before`
 #
 # Every route but health and login wants a user: a session's cookie or
 # `Authorization: Bearer`, or an `X-API-Key`; the stream of events, a
 # ticket instead. A viewer reads; deciding a
-# review, adding a record and loading a file want a steward; users and
-# keys, an admin.
+# review, adding a record and loading a file want a steward; users, keys
+# and the audit, an admin. Each request by someone signed in, and each try
+# at signing in, is noted in the audit before it is answered (audit.lume).
 
 import http
 import json
@@ -73,6 +76,7 @@ import dq.DqRule
 import log
 import feed
 import feed.Feed
+import audit
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -251,23 +255,38 @@ def unmerge(db: Db, id: Str, req: http.Incoming, u: User) -> http.Reply:
 
 def denied(u: User, what: Str) -> http.Reply = problem(403, "#{u.username} is a #{u.role.name}, and #{what}")
 
-def login(db: Db, req: http.Incoming) -> http.Reply:
+# A try at signing in, noted whatever came of it, and the name tried.
+def login(db: Db, req: http.Incoming) -> (http.Reply, Str):
   match req.json.and_then { |d| SignIn.from_json(d) }:
-    Error(e) -> problem(400, e.message)
+    Error(e) -> (problem(400, e.message), "")
     Ok(s) ->
+      name = s.username.trim.downcase
       match auth.log_in(db, s.username, s.password):
-        Ok((token, u)) -> http.reply_json(200, u.to_json).set_cookie(auth.SESSION_COOKIE, token, auth.SESSION_SECONDS)
-        Error(e) if e.message.contains?("do not match") -> problem(401, e.message)
-        Error(e) -> problem(500, e.message)
+        Ok(In(token, u)) -> (noted(db, Some(u.id), u.username, "sign-in", req, http.reply_json(200, u.to_json).set_cookie(auth.SESSION_COOKIE, token, auth.SESSION_SECONDS)), u.username)
+        Ok(Wrong) -> (noted(db, None, name, "sign-in", req, problem(401, "that username and password do not match")), name)
+        Ok(Wait(secs)) ->
+          refused = problem(429, "that name's password was got wrong #{auth.MOST_TRIES} times in #{auth.TRIES_SECONDS / 60} minutes: try again in #{secs} seconds").header("Retry-After", secs.to_s)
+          (noted(db, None, name, "sign-in", req, refused), name)
+        Error(e) -> (problem(500, e.message), name)
 
-# Logging in, and what wants no user.
-def open_routes(db: Db, req: http.Incoming, parts: [Str]) -> http.Reply?:
+# The reply, once who asked for it is noted in the audit; if that cannot
+# be, a refusal in its place: no answer goes out that the audit does not
+# hold. A change the request made stands, kept with who made it.
+def noted(db: Db, user: Int?, name: Str, how: Str, req: http.Incoming, r: http.Reply) -> http.Reply:
+  match audit.note(db, user, name, how, req, r.status):
+    Ok(_) -> r
+    Error(e) ->
+      log.error("not noted in the audit, so not answered", [("user", name), ("method", req.method), ("path", req.path), ("error", e.message)])
+      problem(503, "who asked could not be noted in the audit, so nothing is answered: try again")
+
+# Logging in, and what wants no user: each with who it was, if anyone.
+def open_routes(db: Db, req: http.Incoming, parts: [Str]) -> (http.Reply, Str)?:
   match (req.method, parts):
-    ("GET", ["health"]) -> Some(http.reply(200, "ok"))
+    ("GET", ["health"]) -> Some((http.reply(200, "ok"), ""))
     ("POST", ["login"]) -> Some(login(db, req))
     ("POST", ["logout"]) ->
       _ = auth.log_out(db, req.cookie(auth.SESSION_COOKIE).or(""))
-      Some(http.reply(204, "").clear_cookie(auth.SESSION_COOKIE))
+      Some((http.reply(204, "").clear_cookie(auth.SESSION_COOKIE), ""))
     _ -> None
 
 # What an admin keeps: the users and the keys.
@@ -313,12 +332,15 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
       match id.to_int:
         Ok(n) -> if auth.remove_key(db, n).or(false): http.reply(204, "") else: problem(404, "no key #{id}")
         Error(_) -> problem(404, "no key #{id}")
+    ("GET", ["audit"]) ->
+      who: Str? = http.value(req.params.or([]), "user").and_then { |u| if u.trim.empty?: None else: Some(u) }
+      ok_json(audit.rows(db, who, number(req, "before", 0, 1000000000000000), number(req, "limit", 100, 500).max(1)).map { |rs| rs.to_json })
     _ -> problem(404, "no such API: #{req.method} #{req.path}")
 
 def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
   match (req.method, parts):
     ("GET", ["me"]) -> http.reply_json(200, u.to_json)
-    (_, ["users"] | ["users", _] | ["users", _, "password"] | ["keys"] | ["keys", _]) -> admin_routes(db, req, parts, u)
+    (_, ["users"] | ["users", _] | ["users", _, "password"] | ["keys"] | ["keys", _] | ["audit"]) -> admin_routes(db, req, parts, u)
     ("POST", ["me", "password"]) ->
       match req.json.and_then { |d| PasswordChange.from_json(d) }:
         Error(e) -> problem(400, e.message)
@@ -516,59 +538,93 @@ MOST_STREAMS = 16
 pub def handle(db: Db, app: Str, f: Feed, req: http.Incoming) -> () or Error:
   t = Time.now_ms
   streamed = req.method == "GET" and req.path == "/api/events" and req.header("accept").or("").contains?("text/event-stream")
-  (status, sent) = if req.method == "GET" and req.path == "/api/export/masters.csv": export(db, req) elif streamed: events(db, f, req) else: plain(db, app, req)
-  fields: [(Str, json.ToJson)] = [("method", req.method), ("path", req.path), ("status", status), ("ms", Time.now_ms - t)]
+  (status, asker, sent) = if req.method == "GET" and req.path == "/api/export/masters.csv": export(db, req) elif streamed: events(db, f, req) else: plain(db, app, req)
+  said: [(Str, json.ToJson)] = [("method", req.method), ("path", req.path), ("status", status), ("ms", Time.now_ms - t)]
+  fields = if asker.empty?: said else: said + [("user", asker)]
   if req.path.starts_with?("/api/"):
     log.info("answered", fields)
   else:
     log.debug("answered", fields)
   sent
 
-def plain(db: Db, app: Str, req: http.Incoming) -> (Int, () or Error):
-  r = answer(db, app, req)
-  # reached through TLS, as behind Fly's proxy: the session's cookie goes
-  # back only that way
-  sent = if req.header("x-forwarded-proto") == Some("https"): r.secure_cookies else: r
+def plain(db: Db, app: Str, req: http.Incoming) -> (Int, Str, () or Error):
+  (r, asker) = answer(db, app, req)
+  by(send(req, r), asker)
+
+# what `send` gave, with who asked
+def by(s: (Int, () or Error), asker: Str) -> (Int, Str, () or Error) = (s.0, asker, s.1)
+
+# A reply sent as every answer is: guarded, and its status kept for the log.
+def send(req: http.Incoming, r: http.Reply) -> (Int, () or Error):
+  sent = guarded(req, r)
   (sent.status, req.respond(sent))
 
-def export(db: Db, req: http.Incoming) -> (Int, () or Error):
-  match auth.who(db, req):
-    Ok(Some(_)) ->
-      head = http.reply(200, "").with_body("", "text/csv; charset=utf-8").header("Content-Disposition", "attachment; filename=\"masters.csv\"")
-      (200, req.respond_parts(head, master_lines(store.every_master(db))))
-    Ok(None) -> (401, req.respond(problem(401, "sign in first")))
-    Error(e) -> (500, req.respond(problem(500, e.message)))
+# What a browser is told of every answer, so that it holds the web app to
+# what it is: its own scripts, its own styles and the fonts its stylesheet
+# names, no page of another site framing it, no type guessed, and no address
+# — which may hold a name searched for — sent on to another site. An answer
+# from the API, which may name a person, is kept by no cache. Reached
+# through TLS, as behind Fly's proxy, the browser is told to come back only
+# that way for a year, and the session's cookie goes back only that way.
+pub POLICY = "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
-# Why a request may not open the stream of events, or `None` if it may:
-# signed in, or with a `?ticket=` that is good.
-def refusal(db: Db, req: http.Incoming) -> Str? or Error:
-  match auth.who(db, req)?:
-    Some(_) -> return Ok(None)
+pub def guarded(req: http.Incoming, r: http.Reply) -> http.Reply:
+  tls = req.header("x-forwarded-proto") == Some("https")
+  base = if tls: r.secure_cookies.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains") else: r
+  told = base.header("Content-Security-Policy", POLICY).header("X-Content-Type-Options", "nosniff").header("X-Frame-Options", "DENY").header("Referrer-Policy", "no-referrer")
+  if req.path.starts_with?("/api/"): with_header(told, "Cache-Control", "no-store") else: told
+
+# the reply with `name` set to `value`, in place of any it had
+def with_header(r: http.Reply, name: Str, value: Str) -> http.Reply =
+  http.Reply(status: r.status, headers: r.headers.reject { |h| h.0.downcase == name.downcase }.to_list + [(name, value)], body: r.body, body_file: r.body_file)
+
+def export(db: Db, req: http.Incoming) -> (Int, Str, () or Error):
+  match auth.asker(db, req):
+    Ok(Some((u, how))) ->
+      head = http.reply(200, "").with_body("", "text/csv; charset=utf-8").header("Content-Disposition", "attachment; filename=\"masters.csv\"")
+      r = noted(db, Some(u.id), u.username, how, req, head)
+      return by(send(req, r), u.username) if r.status != 200
+      (200, u.username, req.respond_parts(guarded(req, head), master_lines(store.every_master(db))))
+    Ok(None) -> by(send(req, problem(401, "sign in first")), "")
+    Error(e) -> by(send(req, problem(500, e.message)), "")
+
+# Who may open the stream of events: someone signed in, or with a
+# `?ticket=` that is good; or why no one may.
+enum Listener:
+  Let(user: User, how: Str)
+  Kept(why: Str)
+
+def listener(db: Db, req: http.Incoming) -> Listener or Error:
+  match auth.asker(db, req)?:
+    Some((u, how)) -> return Ok(Listener.Let(user: u, how: how))
     None -> ()
   t = match http.value(req.params.or([]), "ticket"):
     Some(t) -> t
-    None -> return Ok(Some("sign in first, or give a ticket from POST /api/events/ticket as ?ticket="))
+    None -> return Ok(Listener.Kept(why: "sign in first, or give a ticket from POST /api/events/ticket as ?ticket="))
   id = match auth.ticket_user(auth.secret(db)?, t):
     Ok(n) -> n
-    Error(e) -> return Ok(Some("the ticket is not good: #{e.message}"))
+    Error(e) -> return Ok(Listener.Kept(why: "the ticket is not good: #{e.message}"))
   match auth.user(db, id)?:
-    Some(_) -> Ok(None)
-    None -> Ok(Some("the user the ticket names is no longer"))
+    Some(u) -> Ok(Listener.Let(user: u, how: "ticket"))
+    None -> Ok(Listener.Kept(why: "the user the ticket names is no longer"))
 
 # What changed, each as it happens, for as long as the client listens.
-def events(db: Db, f: Feed, req: http.Incoming) -> (Int, () or Error):
-  match refusal(db, req):
-    Ok(None) ->
+def events(db: Db, f: Feed, req: http.Incoming) -> (Int, Str, () or Error):
+  match listener(db, req):
+    Ok(Let(u, how)) ->
       if f.streams >= MOST_STREAMS:
-        return (503, req.respond(problem(503, "#{MOST_STREAMS} clients are listening already: ask for /api/events as JSON instead")))
+        return by(send(req, noted(db, Some(u.id), u.username, how, req, problem(503, "#{MOST_STREAMS} clients are listening already: ask for /api/events as JSON instead"))), u.username)
+      head = http.reply(200, "").with_body("", "text/event-stream").header("X-Accel-Buffering", "no")
+      r = noted(db, Some(u.id), u.username, how, req, head)
+      return by(send(req, r), u.username) if r.status != 200
       # a browser that reconnects says where it was
       after = req.header("last-event-id").and_then { |s| s.to_int.ok }.or(number(req, "after", 0, 1000000000000000))
       f.streams += 1
-      sent = req.respond_events(feed.stream(db, f, after))
+      sent = req.respond_parts(guarded(req, head), feed.stream(db, f, after).map { |e| e.text })
       f.streams -= 1
-      (200, sent)
-    Ok(Some(why)) -> (401, req.respond(problem(401, why)))
-    Error(e) -> (500, req.respond(problem(500, e.message)))
+      (200, u.username, sent)
+    Ok(Kept(why)) -> by(send(req, problem(401, why)), "")
+    Error(e) -> by(send(req, problem(500, e.message)), "")
 
 # What changed, as JSON: after a change, or the latest.
 def changes(db: Db, req: http.Incoming) -> Json or Error:
@@ -578,14 +634,16 @@ def changes(db: Db, req: http.Incoming) -> Json or Error:
     None -> feed.since(db, number(req, "after", 0, 1000000000000000), number(req, "limit", 100, 500))?
   Ok(json.obj([("events", cs.to_json), ("newest", feed.newest(db)?.to_json)]))
 
-pub def answer(db: Db, app: Str, req: http.Incoming) -> http.Reply:
+# The answer to a request, and who asked: "" for no one. A request to the
+# API by someone signed in is noted in the audit before it is answered.
+pub def answer(db: Db, app: Str, req: http.Incoming) -> (http.Reply, Str):
   match req.path.split("/").reject(_.empty?).to_list:
     ["api", ..rest] ->
       match open_routes(db, req, rest):
         Some(r) -> r
         None ->
-          match auth.who(db, req):
-            Ok(Some(u)) -> api(db, req, rest, u)
-            Ok(None) -> problem(401, "sign in first")
-            Error(e) -> problem(500, e.message)
-    _ -> http.serve_app(app, req).or(problem(404, "not found: build the web app with `npm run build` in frontend/"))
+          match auth.asker(db, req):
+            Ok(Some((u, how))) -> (noted(db, Some(u.id), u.username, how, req, api(db, req, rest, u)), u.username)
+            Ok(None) -> (problem(401, "sign in first"), "")
+            Error(e) -> (problem(500, e.message), "")
+    _ -> (http.serve_app(app, req).or(problem(404, "not found: build the web app with `npm run build` in frontend/")), "")

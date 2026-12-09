@@ -267,10 +267,41 @@ eight hours: its token goes to the browser in an `HttpOnly` cookie, and is
 kept only as its SHA-256, so the table of sessions lets no one in. A wrong
 password and an unknown user are answered alike, after the same work.
 
+A password cannot be guessed at speed: once a name's password has been got
+wrong five times in a quarter of an hour, the name is refused — `429`, with
+`Retry-After`, its password not even checked — until the first of the five
+is a quarter of an hour old. Tries while it is refused do not count, so no
+one can keep a user out for longer by trying more; signing in clears the
+count. A name no one has is counted the same, so a refusal says nothing of
+who has an account. The count is kept in the database
+(`mdm_auth.login_failure`), so every instance keeps the same one, and tries
+for one name sent at once are counted one after another.
+
 A program uses an **API key**, which an admin makes in the app and sees
 once, sent as `X-API-Key: vl_...`; or a session's token as
 `Authorization: Bearer ...`. Users, sessions and keys are in the schema
 `mdm_auth`, which loading the records leaves alone.
+
+## Who asked for what: the audit
+
+Every request to the API by someone signed in, and every try at signing
+in, is a row in `mdm_auth.audit`: who asked, how they were known (`session`,
+`key`, `ticket`, or `sign-in`), the method, path and query, the status they
+were answered with, and when. A try that failed names the name tried, with
+no user. A ticket's own text is left out of the query kept.
+
+The row is written before the answer is sent, and an answer whose row
+cannot be written is not sent: the request is answered `503`, so no one
+reads a member's record without the audit naming them. A change the
+request made stands, kept with who made it, as every change is. Rows are
+only added: the table refuses an update, a removal or a truncation, even
+from the service's own connection. Keeping them only so long — six years,
+as HIPAA keeps its records — is the database owner's act: drop the
+trigger `audit_kept`, remove the old rows, and make it again.
+
+An admin reads it: `GET /api/audit`, the latest first, a hundred at a time
+(`limit`, up to 500), before the row `before`, and only one user's with
+`user=`. Each request's log line names who asked, as `user`.
 
 ## Running it in earnest
 
@@ -290,6 +321,16 @@ the server, and what it is answering is finished before it exits. Served
 beyond this machine, it wants `MDM_SSN_SALT`, a salt for SSNs of its own,
 and will not start without one; reached through HTTPS, its session cookie
 goes back only that way.
+
+**What it tells a browser**, with every answer: a content security policy
+that lets the web app run only its own scripts and styles, and the fonts
+its stylesheet names (`api.POLICY`); no framing by another site
+(`X-Frame-Options: DENY`), no type guessed (`nosniff`), and no address sent
+on to another site (`Referrer-Policy: no-referrer`), as a search's address
+may hold a name. An answer from the API, which may name a person, is kept
+by no cache (`Cache-Control: no-store`). Reached through HTTPS — a proxy in
+front saying `X-Forwarded-Proto: https`, as Fly's does — the browser is told
+to come back only that way for a year (`Strict-Transport-Security`).
 
 **Many at once** — batches side by side, stewards at once, more than one
 instance — change masters one at a time where they meet, as Verity's

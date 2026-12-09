@@ -168,6 +168,38 @@ def me_line(what: Str, r: http.Response or Error) -> Str:
       "#{what}\n  -> #{resp.status} #{who.or(resp.body)}"
     Error(e) -> "#{what}\n  -> #{e.message}"
 
+# What an answer told the browser of itself: whether it carries the web
+# app's policy, and the other headers `api.guarded` sets.
+def told(what: Str, r: http.Response or Error) -> Str:
+  match r:
+    Ok(resp) ->
+      shown = ["x-content-type-options", "x-frame-options", "referrer-policy", "cache-control", "strict-transport-security"].map { |n| "#{n}: #{resp.header(n).or("none")}" }.to_list
+      "#{what}\n  -> #{resp.status}, the policy: #{resp.header("content-security-policy") == Some(api.POLICY)}\n" + shown.map { |l| "  #{l}" }.join("\n")
+    Error(e) -> "#{what}\n  -> #{e.message}"
+
+# What the audit holds of this run, as an admin reads it: the rows after
+# `since`, the oldest first, of the ways of asking in `hows` (any, if none).
+def audit_lines(what: Str, r: http.Response or Error, since: Int, hows: [Str]) -> Str:
+  match r.and_then { |x| x.json }:
+    Error(e) -> "#{what}\n  -> #{e.message}"
+    Ok(j) ->
+      kept = j.items.filter { |a| a.get("id").and_then { |v| v.int }.or(0) > since and (hows.empty? or hows.contains?(a.get("how").and_then { |v| v.str }.or(""))) }.to_list.reverse
+      shown = kept.map { |a| audit_row(a) }.to_list
+      "#{what}\n" + shown.join("\n")
+
+# a row of the audit, without its time and numbers
+def audit_row(a: Json) -> Str:
+  q = a.get("query").and_then { |v| v.str }.or("")
+  asked = "#{a.get("method").and_then { |v| v.str }.or("?")} #{a.get("path").and_then { |v| v.str }.or("?")}#{if q.empty?: "" else: "?#{q}"}"
+  no_user = a.get("user_id").map { |v| v.null? }.or(true)
+  "  #{a.get("how").and_then { |v| v.str }.or("?")}: #{asked} -> #{a.get("status").and_then { |v| v.int }.or(0)}#{if no_user: ", no user" else: ""}"
+
+# what a change to the audit came to: refused, as the table refuses one
+def changed(db: Db, sql: Str) -> Str:
+  match db.execute(sql, []):
+    Ok(n) -> "#{n} rows"
+    Error(e) -> if e.message.contains?("only added to"): "refused" else: e.message
+
 # The session a login's answer set, from its `Set-Cookie`.
 def session_of(r: http.Response or Error) -> Str =
   r.ok.and_then { |resp| resp.header("set-cookie") }.and_then { |c| c.split(";").first }.and_then { |kv| kv.split("=").to_list[1] }.or("")
@@ -179,7 +211,7 @@ def session_of(r: http.Response or Error) -> Str =
 async def watch(base: Str, password: Str, after: Int) -> [Str] or Error:
   session = session_of(http.post_json("#{base}/api/login", json.obj([("username", "check-admin".to_json), ("password", password.to_json)])))
   opened = as_(session, "GET", "#{base}/api/events?after=#{after}").header("Accept", "text/event-stream").open?
-  var seen = ["GET /api/events, as a stream, while the client works\n  -> #{opened.status} #{opened.header("content-type").or("")}"]
+  var seen = ["GET /api/events, as a stream, while the client works\n  -> #{opened.status} #{opened.header("content-type").or("")}, #{opened.header("cache-control").or("cached")}, the policy: #{opened.header("content-security-policy") == Some(api.POLICY)}"]
   var last = after
   var ordered = true
   for e in opened.events:
@@ -191,13 +223,47 @@ async def watch(base: Str, password: Str, after: Int) -> [Str] or Error:
   seen.push("  each after the one before: #{ordered}")
   Ok(seen)
 
-def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [Str] or Error:
+# Ten wrong passwords for one name, sent at the same moment: how many were
+# checked and found wrong, and how many were told to wait.
+async def guessed_at_once(login: Str, name: Str) -> Str:
+  got = await (1..10).map { |_| spawn: http.post_json(login, json.obj([("username", name.to_json), ("password", "a guess".to_json)])).map { |r| r.status }.or(0) }.to_list
+  "#{got.count { |s| s == 401 }} wrong, #{got.count { |s| s == 429 }} told to wait"
+
+# A try at signing in: its status, and how long it was told to wait.
+def tried(login: Str, name: Str, password: Str) -> Str:
+  r = http.post_json(login, json.obj([("username", name.to_json), ("password", password.to_json)]))
+  r.map { |x| "#{x.status}#{x.header("retry-after").map { |w| ", retry after #{if w.to_int.or(0) > 890 and w.to_int.or(0) <= 900: "a quarter of an hour" else: "#{w} s"}" }.or("")}" }.or("no answer")
+
+# The wrong tries kept for a name, made `secs` seconds older: all of them,
+# or only the oldest.
+def aged(db: Db, name: Str, secs: Int, oldest_only: Bool) -> () or Error:
+  _ = db.execute("""
+    UPDATE mdm_auth.login_failure SET at = at - make_interval(secs => $2)
+    WHERE username = $1 AND (NOT $3 OR at = (SELECT min(at) FROM mdm_auth.login_failure WHERE username = $1))
+    """, [name.sql, secs.sql, oldest_only.sql])?
+  ()
+
+async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_pw: Str, guessed_pw: Str, since: Int) -> [Str] or Error:
   var seen: [Str] = []
   api_ = "#{base}/api"
   seen.push(line("GET /api/health", http.get("#{api_}/health")))
   seen.push(line("GET /api/summary, signed in as no one", http.get("#{api_}/summary")))
   seen.push(line("POST /api/login, a wrong password", http.post_json("#{api_}/login", json.obj([("username", "check-admin".to_json), ("password", "not it at all".to_json)]))))
-  seen.push(line("POST /api/login, a name no one has", http.post_json("#{api_}/login", json.obj([("username", "nobody".to_json), ("password", "not it at all".to_json)]))))
+  seen.push(line("POST /api/login, a name no one has", http.post_json("#{api_}/login", json.obj([("username", "check-nobody".to_json), ("password", "not it at all".to_json)]))))
+  # a name's password got wrong five times: the next try is refused, its
+  # password not checked, until the first of the five is a quarter of an
+  # hour old; a name no one has is counted the same
+  login = "#{api_}/login"
+  seen.push("POST /api/login, check-guessed, a wrong password five times\n  -> #{(1..5).map { |_| tried(login, "check-guessed", "a guess") }.to_list}")
+  seen.push("POST /api/login, check-guessed, the right password the sixth time\n  -> #{tried(login, "check-guessed", guessed_pw)}")
+  seen.push("POST /api/login, \" Check-Guessed \", the right password\n  -> #{tried(login, " Check-Guessed ", guessed_pw)}")
+  seen.push(line("  its answer", http.post_json(login, json.obj([("username", "check-guessed".to_json), ("password", guessed_pw.to_json)]))))
+  seen.push("POST /api/login, a name no one has, four times more, five in all, then once more\n  -> #{(1..4).map { |_| tried(login, "check-nobody", "a guess") }.to_list}, #{tried(login, "check-nobody", "a guess")}")
+  aged(db, "check-guessed", auth.TRIES_SECONDS, true)?
+  seen.push("POST /api/login, check-guessed, a wrong password once the first of the five is a quarter of an hour old, then the right one\n  -> #{tried(login, "check-guessed", "a guess")}, #{tried(login, "check-guessed", guessed_pw)}")
+  aged(db, "check-guessed", auth.TRIES_SECONDS, false)?
+  seen.push("POST /api/login, check-guessed, the right password once all are a quarter of an hour old\n  -> #{tried(login, "check-guessed", guessed_pw)}, and its count cleared: #{tried(login, "check-guessed", "a guess")}")
+  seen.push("POST /api/login, check-raced, ten wrong passwords at the same moment\n  -> #{await guessed_at_once(login, "check-raced")}")
   viewer_in = http.post_json("#{api_}/login", json.obj([("username", "check-viewer".to_json), ("password", viewer_pw.to_json)]))
   viewer = session_of(viewer_in)
   seen.push("POST /api/login, the viewer\n  -> #{viewer_in.map { |r| r.status }.or(0)}, a session cookie: #{viewer.len == 43}, #{viewer_in.ok.and_then { |r| r.header("set-cookie") }.map { |c| c.contains?("HttpOnly") and c.contains?("SameSite=Lax") }.or(false)}")
@@ -272,7 +338,7 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   var tries = 0
   var shown = ""
   while state == "reading" and tries < 300:
-    Time.sleep(50)
+    await Time.sleep(50)
     got = as_(session, "GET", "#{api_}/batches/#{batch}").send.ok.and_then { |r| r.json.ok }.or(Json.Null)
     state = got.get("state").and_then { |j| j.str }.or("?")
     shown = counts(got)
@@ -373,6 +439,34 @@ def client(base: Str, server: http.Server, admin_pw: Str, viewer_pw: Str) -> [St
   for path in ["/", "/masters/1", "/reviews"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")
+  # what every answer tells the browser: the API's, the web app's, a file's
+  # sent as it is made, a refusal's, and one reached through TLS
+  seen.push(told("GET /api/summary, its headers", as_(session, "GET", "#{api_}/summary").send))
+  seen.push(told("GET /, its headers", http.get("#{base}/")))
+  seen.push(told("GET /api/export/masters.csv, its headers", as_(session, "GET", "#{api_}/export/masters.csv").send))
+  seen.push(told("GET /api/summary, signed in as no one, its headers", http.get("#{api_}/summary")))
+  tls = http.request("POST", "#{api_}/login").header("X-Forwarded-Proto", "https").with_body(json.show(json.obj([("username", "check-viewer".to_json), ("password", viewer_pw.to_json)])), "application/json").send
+  seen.push(told("POST /api/login, the viewer, through TLS, its headers", tls))
+  seen.push("  its cookie sent back only through TLS: #{tls.ok.and_then { |r| r.header("set-cookie") }.map { |c| c.contains?("; Secure") }.or(false)}")
+  # the audit: every request the viewer made signed in, and every try at
+  # signing in as a name no one has, as an admin reads them; the admin's
+  # requests by its key and by a ticket; and only an admin reads it
+  seen.push(audit_lines("GET /api/audit?user=check-viewer", as_(session, "GET", "#{api_}/audit?user=check-viewer&limit=500").send, since, []))
+  seen.push(audit_lines("GET /api/audit?user=check-nobody", as_(session, "GET", "#{api_}/audit?user=check-nobody&limit=500").send, since, []))
+  seen.push(audit_lines("GET /api/audit?user=Check-Admin, by its key and by a ticket", as_(session, "GET", "#{api_}/audit?user=Check-Admin&limit=500").send, since, ["key", "ticket"]))
+  seen.push(line("GET /api/audit, the viewer", as_(session_of(tls), "GET", "#{api_}/audit").send))
+  # a row is neither changed nor removed, even by the service's own connection
+  for sql in ["DELETE FROM mdm_auth.audit WHERE username = 'check-viewer'", "UPDATE mdm_auth.audit SET status = 200 WHERE username = 'check-viewer'", "TRUNCATE mdm_auth.audit"]:
+    seen.push("#{sql.split(" ").first.or("")}, the audit\n  -> #{changed(db, sql)}")
+  # with the audit out of reach, nothing is answered: not a master's record,
+  # not the file of them, not the stream of changes
+  _ = db.execute("ALTER TABLE mdm_auth.audit RENAME TO audit_away", [])?
+  seen.push(line("GET /api/masters/<Conor>, the audit out of reach", as_(session, "GET", "#{api_}/masters/#{conor}").send))
+  seen.push(line("GET /api/export/masters.csv, the audit out of reach", as_(session, "GET", "#{api_}/export/masters.csv").send))
+  seen.push(line("GET /api/events, as a stream, the audit out of reach", as_(session, "GET", "#{api_}/events").header("Accept", "text/event-stream").send))
+  seen.push(line("POST /api/login, the viewer, the audit out of reach", http.post_json("#{api_}/login", json.obj([("username", "check-viewer".to_json), ("password", viewer_pw.to_json)]))))
+  _ = db.execute("ALTER TABLE mdm_auth.audit_away RENAME TO audit", [])?
+  seen.push(line("GET /api/summary, the audit back", as_(session, "GET", "#{api_}/summary").send.map { |r| http.Response(status: r.status, headers: r.headers, body: "") }))
   server.close
   Ok(seen)
 
@@ -487,16 +581,23 @@ async def main -> () or Error:
       # users of its own, for this check alone, removed after
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("check-")
-      (admin_pw, viewer_pw) = (crypto.token(16), crypto.token(16))
+      _ = db.execute("DELETE FROM mdm_auth.login_failure WHERE username LIKE 'check-%'", [])?
+      # the audit, put back if a check before stopped with it moved; and
+      # where it stands, for this check's rows alone
+      _ = db.execute("ALTER TABLE IF EXISTS mdm_auth.audit_away RENAME TO audit", [])?
+      since = db.query_one("SELECT coalesce(max(id), 0)::int AS n FROM mdm_auth.audit", [])?.int("n")?
+      (admin_pw, viewer_pw, guessed_pw) = (crypto.token(16), crypto.token(16), crypto.token(16))
       auth.add_user(db, "check-admin", admin_pw, "admin")?
       auth.add_user(db, "check-viewer", viewer_pw, "viewer")?
+      auth.add_user(db, "check-guessed", guessed_pw, "viewer")?
       server = http.listen("127.0.0.1:0")?.whole_bodies(WHOLE)
       start = feed.newest(db)?
       watching = spawn: await watch("http://#{server.address}", admin_pw, start)
-      asking = spawn: client("http://#{server.address}", server, admin_pw, viewer_pw)
+      asking = spawn: await client("http://#{server.address}", server, db, admin_pw, viewer_pw, guessed_pw, since)
       await serve(server, db, url)?
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("check-")
+      _ = db.execute("DELETE FROM mdm_auth.login_failure WHERE username LIKE 'check-%'", [])?
       for l in (await asking)?:
         puts l
       for l in (await watching)?:

@@ -16,6 +16,22 @@ POST /api/login, a wrong password
   -> 401 {"error":"that username and password do not match"}
 POST /api/login, a name no one has
   -> 401 {"error":"that username and password do not match"}
+POST /api/login, check-guessed, a wrong password five times
+  -> ["401", "401", "401", "401", "401"]
+POST /api/login, check-guessed, the right password the sixth time
+  -> 429, retry after a quarter of an hour
+POST /api/login, " Check-Guessed ", the right password
+  -> 429, retry after a quarter of an hour
+  its answer
+  -> 429 {"error":"that name's password was got wrong 5 times in 15 minutes: try again in 900 seconds"}
+POST /api/login, a name no one has, four times more, five in all, then once more
+  -> ["401", "401", "401", "401"], 429, retry after a quarter of an hour
+POST /api/login, check-guessed, a wrong password once the first of the five is a quarter of an hour old, then the right one
+  -> 401, 429, retry after a quarter of an hour
+POST /api/login, check-guessed, the right password once all are a quarter of an hour old
+  -> 200, and its count cleared: 401
+POST /api/login, check-raced, ten wrong passwords at the same moment
+  -> 5 wrong, 5 told to wait
 POST /api/login, the viewer
   -> 200, a session cookie: true, true
 GET /api/me, the viewer
@@ -225,8 +241,85 @@ GET /masters/1
   -> 200 text/html; charset=utf-8
 GET /reviews
   -> 200 text/html; charset=utf-8
+GET /api/summary, its headers
+  -> 200, the policy: true
+  x-content-type-options: nosniff
+  x-frame-options: DENY
+  referrer-policy: no-referrer
+  cache-control: no-store
+  strict-transport-security: none
+GET /, its headers
+  -> 200, the policy: true
+  x-content-type-options: nosniff
+  x-frame-options: DENY
+  referrer-policy: no-referrer
+  cache-control: no-cache
+  strict-transport-security: none
+GET /api/export/masters.csv, its headers
+  -> 200, the policy: true
+  x-content-type-options: nosniff
+  x-frame-options: DENY
+  referrer-policy: no-referrer
+  cache-control: no-store
+  strict-transport-security: none
+GET /api/summary, signed in as no one, its headers
+  -> 401, the policy: true
+  x-content-type-options: nosniff
+  x-frame-options: DENY
+  referrer-policy: no-referrer
+  cache-control: no-store
+  strict-transport-security: none
+POST /api/login, the viewer, through TLS, its headers
+  -> 200, the policy: true
+  x-content-type-options: nosniff
+  x-frame-options: DENY
+  referrer-policy: no-referrer
+  cache-control: no-store
+  strict-transport-security: max-age=31536000; includeSubDomains
+  its cookie sent back only through TLS: true
+GET /api/audit?user=check-viewer
+  sign-in: POST /api/login -> 200
+  session: GET /api/me -> 200
+  session: POST /api/reviews/1 -> 403
+  session: GET /api/users -> 403
+  sign-in: POST /api/login -> 200
+  session: POST /api/uploads -> 403
+  session: POST /api/merges/1051/undo -> 403
+  session: PUT /api/survivorship -> 403
+  session: PUT /api/dq-rules/check_member_format -> 403
+  session: POST /api/masters/372/unmerge -> 403
+  sign-in: POST /api/login -> 200
+GET /api/audit?user=check-nobody
+  sign-in: POST /api/login -> 401, no user
+  sign-in: POST /api/login -> 401, no user
+  sign-in: POST /api/login -> 401, no user
+  sign-in: POST /api/login -> 401, no user
+  sign-in: POST /api/login -> 401, no user
+  sign-in: POST /api/login -> 429, no user
+GET /api/audit?user=Check-Admin, by its key and by a ticket
+  key: GET /api/me -> 200
+  key: POST /api/events/ticket -> 201
+  ticket: GET /api/events?ticket=... -> 200
+GET /api/audit, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only an admin keeps the users and keys"}
+DELETE, the audit
+  -> refused
+UPDATE, the audit
+  -> refused
+TRUNCATE, the audit
+  -> refused
+GET /api/masters/<Conor>, the audit out of reach
+  -> 503 {"error":"who asked could not be noted in the audit, so nothing is answered: try again"}
+GET /api/export/masters.csv, the audit out of reach
+  -> 503 {"error":"who asked could not be noted in the audit, so nothing is answered: try again"}
+GET /api/events, as a stream, the audit out of reach
+  -> 503 {"error":"who asked could not be noted in the audit, so nothing is answered: try again"}
+POST /api/login, the viewer, the audit out of reach
+  -> 503 {"error":"who asked could not be noted in the audit, so nothing is answered: try again"}
+GET /api/summary, the audit back
+  -> 200 
 GET /api/events, as a stream, while the client works
-  -> 200 text/event-stream
+  -> 200 text/event-stream, no-store, the policy: true
   record.added {"by":"check-admin","kind":"merged","rule":"SOW_01_FIRST_LAST_DOB_SSN","master":372,"record":"PORTAL-new-0001"}
   record.added {"by":"check-admin","kind":"new","rule":null,"master":953,"record":"CIL-0001"}
   record.added {"by":"check-admin","kind":"merged","rule":"SOW_04_FUZZY_FIRST_DOB_MBI","master":953,"record":"CIL-0002"}
