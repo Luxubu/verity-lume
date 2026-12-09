@@ -301,7 +301,10 @@ trigger `audit_kept`, remove the old rows, and make it again.
 
 An admin reads it: `GET /api/audit`, the latest first, a hundred at a time
 (`limit`, up to 500), before the row `before`, and only one user's with
-`user=`. Each request's log line names who asked, as `user`.
+`user=`. The web app shows the same on its Audit page, under Access, to an
+admin only: a name there shows only that user's rows, and a request for a
+master record or a batch links to it. Each request's log line names who
+asked, as `user`.
 
 ## Running it in earnest
 
@@ -323,8 +326,8 @@ and will not start without one; reached through HTTPS, its session cookie
 goes back only that way.
 
 **What it tells a browser**, with every answer: a content security policy
-that lets the web app run only its own scripts and styles, and the fonts
-its stylesheet names (`api.POLICY`); no framing by another site
+that lets the web app use only its own scripts, styles and fonts, and
+nothing from another site (`api.POLICY`); no framing by another site
 (`X-Frame-Options: DENY`), no type guessed (`nosniff`), and no address sent
 on to another site (`Referrer-Policy: no-referrer`), as a search's address
 may hold a name. An answer from the API, which may name a person, is kept

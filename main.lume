@@ -436,7 +436,7 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(line("POST /api/masters/<Conor>/unmerge, the group again", post_as(session, "#{api_}/masters/#{conor}/unmerge", json.obj([("event", grp.to_json)]))))
   seen.push(tree_line("GET /api/masters/<Conor>/tree, after", as_(session, "GET", "#{api_}/masters/#{conor}/tree").send))
   seen.push(line("GET /api/masters/999999/tree", as_(session, "GET", "#{api_}/masters/999999/tree").send))
-  for path in ["/", "/masters/1", "/reviews"]:
+  for path in ["/", "/masters/1", "/reviews", "/audit"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")
   # what every answer tells the browser: the API's, the web app's, a file's

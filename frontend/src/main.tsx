@@ -7,6 +7,16 @@ import { signedOut } from './auth'
 import { ToastProvider } from './components/ui/toast'
 import { TooltipProvider } from './components/ui/tooltip'
 import App from './App'
+// the fonts, served with the app rather than fetched from Google: no
+// request leaves for another site, and a network that blocks Google's
+// fonts shows the same page
+import '@fontsource/inter/400.css'
+import '@fontsource/inter/500.css'
+import '@fontsource/inter/600.css'
+import '@fontsource/inter/700.css'
+import '@fontsource/ibm-plex-mono/400.css'
+import '@fontsource/ibm-plex-mono/500.css'
+import '@fontsource/ibm-plex-mono/600.css'
 import './index.css'
 
 // A 401 from any call means the session ended (signed out, or expired):
