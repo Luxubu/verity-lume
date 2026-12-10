@@ -50,6 +50,8 @@
 #                                     added with no password signs in through single sign-on;
 #   PUT  /api/users/<id> {"role"}, POST /api/users/<id>/password {"password"}   also,
 #                                     the password one that ends the user's sessions;
+#   PUT  /api/users/<id>/sso          also: the user, though made with a password, linked by
+#                                     their email the next time they sign in through single sign-on;
 #   DELETE /api/users/<id>/sso        also: the user no longer linked to anyone at the provider
 #   GET  /api/keys,  POST /api/keys,  DELETE /api/keys/<id>       an admin's
 #   GET  /api/audit?user=&before=&limit=   an admin's: who asked for what, the latest
@@ -368,6 +370,12 @@ def came_back(db: Db, s: Sso, req: http.Incoming) -> Came:
   who = match got:
     Ok(i) -> i
     Error(e) -> return Came.Refused(reason: "failed", name: "", why: e.message)
+  # no `hd` where one is wanted: an account of no Workspace, or a provider
+  # that is not Google's
+  workspace = if who.hosted.empty?: ", of no Workspace (no `hd`)" else: ", of the Workspace #{who.hosted}"
+  match sso.kept_out(s, who):
+    Some(reason) -> return Came.Refused(reason: reason, name: who.email, why: "kept out by the organisation's domains: #{if who.email.empty?: "no email" else: who.email}#{if who.verified: "" else: ", not confirmed"}#{if s.hosted_domains.empty?: "" else: workspace}")
+    None -> ()
   linked = match auth.linked(db, s.issuer, who.subject, who.email, who.verified):
     Ok(l) -> l
     Error(e) -> return Came.Refused(reason: "failed", name: who.email, why: e.message)
@@ -379,6 +387,7 @@ def came_back(db: Db, s: Sso, req: http.Incoming) -> Came:
     NoAccount -> Came.Refused(reason: "no-account", name: who.email, why: "no account has #{who.email} for its username")
     Unconfirmed -> Came.Refused(reason: "unconfirmed", name: who.email, why: "the provider has not confirmed #{if who.email.empty?: "an email" else: who.email} is theirs")
     Elsewhere -> Came.Refused(reason: "elsewhere", name: who.email, why: "#{who.email}'s account is linked to someone else at the provider")
+    PasswordOnly -> Came.Refused(reason: "password", name: who.email, why: "#{who.email}'s account was made with a password, and single sign-on has not been allowed for it")
 
 # Single sign-on refused: the sign-in page, told why in a word it knows
 # (`?sso=`), and nothing the provider said; asked for as JSON, the word.
@@ -393,6 +402,8 @@ SSO_REASONS = [
   ("no-account", "no account has that email for its username"),
   ("unconfirmed", "the provider has not confirmed that email is theirs"),
   ("elsewhere", "that email's account is linked to someone else at the provider"),
+  ("password", "that email's account signs in with its password, not through single sign-on"),
+  ("outside", "that account at the provider is not one of the organisation's"),
   ("failed", "single sign-on did not work"),
 ]
 
@@ -426,6 +437,10 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
           match auth.reset_password(db, n, p.password):
             Ok(_) -> http.reply(204, "")
             Error(e) -> problem(if e.message.starts_with?("no user"): 404 else: 400, e.message)
+    ("PUT", ["users", id, "sso"]) ->
+      match id.to_int:
+        Ok(n) -> if auth.allow_sso(db, n).or(false): http.reply(204, "") else: problem(404, "no user #{id}")
+        Error(_) -> problem(404, "no user #{id}")
     ("DELETE", ["users", id, "sso"]) ->
       match id.to_int:
         Ok(n) -> if auth.unlink(db, n).or(false): http.reply(204, "") else: problem(404, "no user #{id}")

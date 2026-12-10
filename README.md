@@ -310,26 +310,37 @@ a password here, or instead of one. These settings turn it on:
 | `VERITY_OIDC_REDIRECT_URL` | where the provider sends people back, registered there too: the service's own address and `/api/sso/callback` |
 | `VERITY_OIDC_LABEL` | the button's words, *Sign in with …*; `single sign-on` unless set |
 | `VERITY_OIDC_CLIENT_AUTH` | `post` for a provider that wants the secret in the form; unset, it goes in a Basic header, where the provider takes one |
+| `VERITY_OIDC_EMAIL_DOMAINS` | the organisation's email domains, by commas, `example.com,example.org`: set, only someone whose confirmed email is in one of them signs in |
+| `VERITY_OIDC_HOSTED_DOMAIN` | for Google: the organisation's Workspace domains, by commas, as an ID token's `hd` names them: set, only an account of one of them signs in, not a personal Google account, nor another Workspace's. Just one also asks Google to offer that domain's accounts alone |
 
-The first four all, or none: given some, the service will not start. The
+The first four all, or none: given some, the service will not start, nor
+given either of the last two without them. The
 issuer and the address sent back to are `https`, but for the machine's own
 (`localhost`, `127.0.0.1`), to try it. The provider is asked for its
 settings at each sign-in, so a change there needs no restart.
 
 **Who may sign in** is still an admin's to say: someone an admin has
-added, with their work email for the username — on the app's *Users* page,
-ticking *Signs in with … only* for an account with no password here, or
-`lume run -- user add jsmith@example.com viewer --sso`. The first time they
-sign in, the account named by the email the provider has confirmed is
-theirs is linked to them: to the provider's own id for them, not the email,
-so from then on it is theirs whatever their email becomes, and no one
-else's — someone given that email later is refused. Someone with no
-account is refused, and none is made for them. An account can have a
-password too; one with none can be given one later, and one with none
-cannot sign in with a password. Someone whose account at the provider was
-made anew is unlinked by an admin (*Edit*, *Unlink*, or
-`DELETE /api/users/<id>/sso`), which ends their sessions; the next to sign
-in with the account's email is linked to it instead.
+added for single sign-on, with their work email for the username — on the
+app's *Users* page, ticking *Signs in with … only* for an account with no
+password here, or `lume run -- user add jsmith@example.com viewer --sso`.
+The first time they sign in, the account named by the email the provider
+has confirmed is theirs is linked to them: to the provider's own id for
+them, not the email, so from then on it is theirs whatever their email
+becomes, and no one else's — someone given that email later is refused.
+Someone with no account is refused, and none is made for them.
+
+An account made with a password is never linked by its email: it is
+someone's already, who signs in with the password, and a provider may
+still call an email confirmed for whoever held it once. To let its person
+sign in through single sign-on too, an admin who knows that email at the
+provider is theirs allows it — *Edit*, *Allow single sign-on*;
+`PUT /api/users/<id>/sso`; or `lume run -- user sso jsmith@example.com` —
+and the next to sign in with the email is linked to it. An account can
+have a password and single sign-on both; one with no password can be given
+one later, and cannot sign in with a password until then. Someone whose
+account at the provider was made anew is unlinked by an admin (*Edit*,
+*Unlink*, or `DELETE /api/users/<id>/sso`), which ends their sessions; the
+next to sign in with the account's email is linked to it instead.
 
 **What is checked**: the sign-in is OpenID Connect's code flow, with PKCE
 (S256), a `state` tied to the browser by a signed cookie good for ten
@@ -339,12 +350,19 @@ allows — its signature is not checked again; its issuer, audience (`aud`,
 and `azp`), expiry, time of issue and nonce are, with a minute's leeway for
 clocks. Its email must be confirmed, `email_verified` true: a provider that
 does not say so is refused at the first sign-in — Microsoft Entra ID among
-them, as it sends `xms_edov`, a domain's owner confirmed, instead.
+them, as it sends `xms_edov`, a domain's owner confirmed, instead. With
+`VERITY_OIDC_EMAIL_DOMAINS` set, the email must be confirmed and in one of
+its domains; with `VERITY_OIDC_HOSTED_DOMAIN`, the token's `hd` must be
+one of its. Both are checked at every sign-in, a first or not, so someone
+linked whose email moves to another domain, or whose account is another
+Workspace's, is refused too. The `hd` sent to Google at the start is only a
+hint to its account chooser; the token's is the one that counts.
 
 A sign-in refused is told why on the sign-in page, in a word — no account,
-not confirmed, linked to someone else, cancelled at the provider, too slow,
-or failed — and nothing more; it is logged as a warning with the reason,
-and kept in the audit, naming the email the provider gave.
+not confirmed, linked to someone else, an account that signs in with its
+password, not one of the organisation's, cancelled at the provider, too
+slow, or failed — and nothing more; it is logged as a warning with the
+reason, and kept in the audit, naming the email the provider gave.
 
 **To try it** with a provider for nothing: Google — in the Google Cloud
 console, an OAuth client of the type *Web application*, with the address
@@ -352,6 +370,18 @@ sent back to among its redirect URIs; the issuer is
 `https://accounts.google.com`. Or Keycloak, run on a machine of your own:
 a client with *Client authentication* on, and its users' emails marked
 verified.
+
+**In earnest**, with Google, make the OAuth client in the organisation's
+Google Workspace, its app *Internal*, so that only the Workspace's
+accounts can use it, and set `VERITY_OIDC_HOSTED_DOMAIN` to the
+Workspace's domain. An *External* app — the only kind a personal Google
+account can make, and enough to try it — lets any Google account sign in,
+and Google answers for an email only where it hosts it, at Gmail or in a
+Workspace: of an account made with another address, `email_verified` says
+only that whoever made the account held the address then. With the
+hosted domain set, every email is the Workspace's own, which it alone
+hands out. With another provider, set `VERITY_OIDC_EMAIL_DOMAINS` to the
+organisation's domains, those it hands out the addresses of.
 
 ## Who asked for what: the audit
 

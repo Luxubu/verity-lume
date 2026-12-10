@@ -18,10 +18,13 @@
 #    itself, not through the browser, so its signature need not be checked
 #    (OpenID Connect Core 3.1.3.7).
 #
-# Who the person is: an account an admin has made, never one made here. The
-# first time, the account whose username is the email the provider has
-# confirmed (auth.linked); after that, the provider's own name for them,
-# `sub`, which stays when their email changes.
+# Who the person is: an account an admin has made for single sign-on, or
+# allowed it since, never one made here. The first time, the account whose
+# username is the email the provider has confirmed (auth.linked); after
+# that, the provider's own name for them, `sub`, which stays when their
+# email changes. Where the settings name the organisation's domains, an
+# account at the provider of another is kept out at every sign-in
+# (kept_out).
 
 import http
 import json
@@ -48,6 +51,12 @@ pub struct Sso:
   # `Authorization: Basic` header, as the provider was told for this
   # service: Okta, say, takes it only the one way it was set up with
   post: Bool
+  # VERITY_OIDC_EMAIL_DOMAINS: the domains, in lower case, one of which a
+  # person's email must be in, and confirmed, at every sign-in; none, any
+  email_domains: [Str]
+  # VERITY_OIDC_HOSTED_DOMAIN: Google's: the Workspace domains, its `hd`,
+  # one of which a person's account must be of at every sign-in; none, any
+  hosted_domains: [Str]
 
 # The cookie a sign-in is kept in while the person is at the provider, and
 # for how long.
@@ -84,11 +93,43 @@ pub def from_settings(issuer: Str?, client_id: Str?, secret: Str?, redirect: Str
   if not ["", "basic", "client_secret_basic", "post", "client_secret_post"].contains?(way):
     return Error("VERITY_OIDC_CLIENT_AUTH is `basic` or `post`, not #{way}")
   Ok(Some(Sso(issuer: iss, client_id: given[1].map { |p| p.1 }.or(""), client_secret: given[2].map { |p| p.1 }.or(""), redirect: back,
-    label: if name.empty?: "single sign-on" else: name, post: way.ends_with?("post"))))
+    label: if name.empty?: "single sign-on" else: name, post: way.ends_with?("post"), email_domains: [], hosted_domains: [])))
 
 pub def from_env -> Sso? or Error =
   from_settings(Env.get("VERITY_OIDC_ISSUER"), Env.get("VERITY_OIDC_CLIENT_ID"), Env.get("VERITY_OIDC_CLIENT_SECRET"),
     Env.get("VERITY_OIDC_REDIRECT_URL"), Env.get("VERITY_OIDC_LABEL"), Env.get("VERITY_OIDC_CLIENT_AUTH"))
+    .and_then { |single| limited(single, Env.get("VERITY_OIDC_EMAIL_DOMAINS"), Env.get("VERITY_OIDC_HOSTED_DOMAIN")) }
+
+# The settings that keep out an account at the provider that is not the
+# organisation's, each domains by commas: VERITY_OIDC_EMAIL_DOMAINS, one of
+# which a person's email must be in, and confirmed; and, for Google,
+# VERITY_OIDC_HOSTED_DOMAIN, the Workspace domains one of which their
+# account must be of, as its `hd` says. Google is authoritative for an email
+# only in a Workspace it hosts: one of another domain it confirmed once, as
+# whoever had the address then, so the email's domain alone does not keep
+# out someone who had it before. Given with single sign-on off, they are a
+# mistake.
+pub def limited(single: Sso?, emails: Str?, hosted: Str?) -> Sso? or Error:
+  e = domain_list("VERITY_OIDC_EMAIL_DOMAINS", emails)?
+  h = domain_list("VERITY_OIDC_HOSTED_DOMAIN", hosted)?
+  match single:
+    None ->
+      return Error("VERITY_OIDC_EMAIL_DOMAINS and _HOSTED_DOMAIN are single sign-on's, which is not set up: set VERITY_OIDC_ISSUER and the rest too") if not e.empty? or not h.empty?
+      Ok(None)
+    Some(s) ->
+      Ok(Some(Sso(issuer: s.issuer, client_id: s.client_id, client_secret: s.client_secret, redirect: s.redirect, label: s.label, post: s.post,
+        email_domains: e, hosted_domains: h)))
+
+# A setting's domains, by commas, each in lower case: `example.com`, never an
+# address or a pattern.
+def domain_list(setting: Str, given: Str?) -> [Str] or Error:
+  names = given.or("").split(",").map { |d| d.trim.downcase }.filter { |d| not d.empty? }.to_list
+  for d in names:
+    return Error("#{setting} is domains by commas, as `example.com`: not `#{d}`") if not domain?(d)
+  Ok(names)
+
+def domain?(d: Str) -> Bool =
+  d.contains?(".") and not d.starts_with?(".") and not d.ends_with?(".") and not d.starts_with?("-") and d.chars.all? { |c| c.alnum? or c == "." or c == "-" }
 
 # A URL reached by TLS, or on this machine, where there is none to listen in.
 pub def safe?(url: Str) -> Bool:
@@ -157,10 +198,14 @@ pub struct Pending:
 
 pub def begin(s: Sso, p: Provider, secret: Str) -> Begun:
   kept = Pending(state: crypto.token(24), nonce: crypto.token(24), verifier: crypto.token(32))
-  url = http.request("GET", p.authorization).with_query([
+  asked = [
     ("response_type", "code"), ("client_id", s.client_id), ("redirect_uri", s.redirect), ("scope", SCOPE),
     ("state", kept.state), ("nonce", kept.nonce), ("code_challenge", challenge(kept.verifier)), ("code_challenge_method", "S256"),
-  ]).url
+  ]
+  # Google, told the one Workspace, offers only its accounts: a help to the
+  # person, not a guard, which is the `hd` its token says (kept_out)
+  hinted = if s.hosted_domains.len == 1: asked + [("hd", s.hosted_domains[0].or(""))] else: asked
+  url = http.request("GET", p.authorization).with_query(hinted).url
   # each is URL-safe base64, which holds no `:`
   Begun(url: url, cookie: crypto.sign_until(secret, "sso:#{kept.state}:#{kept.nonce}:#{kept.verifier}", Time.now + STATE_SECONDS))
 
@@ -221,6 +266,9 @@ pub struct Identity:
   email: Str
   # whether the provider has confirmed the email is theirs
   verified: Bool
+  # Google's `hd`: the Workspace the account is of, in lower case; "" for an
+  # account of none, or from another provider
+  hosted: Str
 
 # An ID token's claims checked (OpenID Connect Core 3.1.3.7): from this
 # provider, for this service, not expired, and with the `nonce` this
@@ -262,11 +310,36 @@ pub def identity(s: Sso, id_token: Str, nonce: Str, now: Int) -> Identity or Err
     # some providers say it as text
     Some(Json.Str(t)) -> t == "true"
     _ -> false
-  Ok(Identity(subject: sub, email: c.opt_str("email")?.or("").trim.downcase, verified: verified))
+  Ok(Identity(subject: sub, email: c.opt_str("email")?.or("").trim.downcase, verified: verified, hosted: c.opt_str("hd")?.or("").trim.downcase))
+
+# Why the settings keep out an account at the provider, if they do: in a word
+# for the sign-in page, `outside` for one not of the organisation's domains,
+# `unconfirmed` for an email the domains cannot be told of. Asked at every
+# sign-in, a first or not: an account linked here, whose email moves to
+# another domain, or whose Workspace is another, is kept out too.
+pub def kept_out(s: Sso, who: Identity) -> Str?:
+  if not s.hosted_domains.empty? and not s.hosted_domains.contains?(who.hosted):
+    return Some("outside")
+  if not s.email_domains.empty?:
+    return Some("unconfirmed") if who.email.empty? or not who.verified
+    return Some("outside") if not s.email_domains.contains?(domain_of(who.email))
+  None
+
+# An email's domain: what is after its last `@`.
+def domain_of(email: Str) -> Str:
+  parts = email.split("@").to_list
+  return "" if parts.len < 2
+  parts[parts.len - 1].or("")
 
 # ---- tests ---------------------------------------------------------------------
 
-def check_sso -> Sso = Sso(issuer: "https://idp.example", client_id: "verity", client_secret: "s3cret", redirect: "https://verity.example/api/sso/callback", label: "Example", post: false)
+def sso_with(emails: [Str], hosted: [Str]) -> Sso =
+  Sso(issuer: "https://idp.example", client_id: "verity", client_secret: "s3cret", redirect: "https://verity.example/api/sso/callback", label: "Example", post: false,
+    email_domains: emails, hosted_domains: hosted)
+
+def check_sso -> Sso = sso_with([], [])
+
+def person(email: Str, verified: Bool, hosted: Str) -> Identity = Identity(subject: "u-1", email: email, verified: verified, hosted: hosted)
 
 def token_of(claims: [(Str, Json)]) -> Str =
   "#{crypto.base64url(json.show(json.obj([("alg", "RS256".to_json)])))}.#{crypto.base64url(json.show(json.obj(claims)))}.c2ln"
@@ -329,7 +402,8 @@ test "a provider's discovery document":
   assert (p.authorization, p.token, p.basic) == ("https://idp.example/auth", "https://idp.example/token", true)
   posted = json.parse("""{"issuer": "https://idp.example", "authorization_endpoint": "https://idp.example/auth", "token_endpoint": "https://idp.example/token", "token_endpoint_auth_methods_supported": ["client_secret_post"]}""")!
   assert provider_of(check_sso(), posted).map { |q| q.basic } == Ok(false)
-  told = Sso(issuer: "https://idp.example", client_id: "verity", client_secret: "s3cret", redirect: "https://verity.example/api/sso/callback", label: "Example", post: true)
+  told = Sso(issuer: "https://idp.example", client_id: "verity", client_secret: "s3cret", redirect: "https://verity.example/api/sso/callback", label: "Example", post: true,
+    email_domains: [], hosted_domains: [])
   assert provider_of(told, d).map { |q| q.basic } == Ok(false)
   other = json.parse("""{"issuer": "https://other.example", "authorization_endpoint": "https://idp.example/auth", "token_endpoint": "https://idp.example/token"}""")!
   assert provider_of(check_sso(), other).ok == None
@@ -351,6 +425,12 @@ test "a sign-in begun: where the browser goes, and the cookie that comes back wi
   # another secret's cookie, or a changed one, keeps no sign-in
   assert pending("another secret", b.cookie).ok == None
   assert pending("the secret", b.cookie + "x").ok == None
+  # Google told which Workspace's accounts to offer, where there is one
+  assert http.value(query, "hd") == None
+  hinted = begin(sso_with([], ["example.com"]), p, "the secret")
+  assert http.value(http.parse_form(hinted.url.split("?").to_list[1].or(""))!, "hd") == Some("example.com")
+  both = begin(sso_with([], ["example.com", "example.org"]), p, "the secret")
+  assert http.value(http.parse_form(both.url.split("?").to_list[1].or(""))!, "hd") == None
 
 test "an ID token's claims, checked":
   now = 1800000000
@@ -371,3 +451,39 @@ test "an ID token's claims, checked":
   unsigned = "#{crypto.base64url("{\"alg\":\"none\"}")}.#{crypto.base64url(json.show(json.obj(good(now))))}."
   assert why(identity(s, unsigned, "n-1", now)) == "the ID token is not signed"
   assert why(identity(s, "not.a-token", "n-1", now)) == "the ID token is not three parts"
+
+test "the settings that keep out accounts not the organisation's":
+  kept = limited(Some(check_sso()), Some(" Example.com, example.org ,"), Some("example.com"))!
+  assert kept.map { |k| k.email_domains } == Some(["example.com", "example.org"])
+  assert kept.map { |k| k.hosted_domains } == Some(["example.com"])
+  assert limited(Some(check_sso()), None, Some(" ")).map { |k| k.map { |x| x.email_domains.len + x.hosted_domains.len } } == Ok(Some(0))
+  # a domain, not an address or a pattern
+  assert limited(Some(check_sso()), Some("@example.com"), None).error.map { |e| e.message } == Some("VERITY_OIDC_EMAIL_DOMAINS is domains by commas, as `example.com`: not `@example.com`")
+  assert limited(Some(check_sso()), None, Some("*.example.com")).error.map { |e| e.message } == Some("VERITY_OIDC_HOSTED_DOMAIN is domains by commas, as `example.com`: not `*.example.com`")
+  assert limited(Some(check_sso()), Some("example"), None).ok == None
+  # with single sign-on off, they are a mistake
+  assert limited(None, None, None) == Ok(None)
+  assert limited(None, Some("example.com"), None).ok == None
+
+test "an account at the provider kept out, or not, at every sign-in":
+  # no domains set: any, as an account here allows
+  assert kept_out(check_sso(), person("ada@elsewhere.example", false, "")) == None
+  # Google's Workspace domain
+  g = sso_with([], ["example.com"])
+  assert kept_out(g, person("ada@example.com", true, "example.com")) == None
+  assert kept_out(g, person("ada@example.com", true, "")) == Some("outside")
+  assert kept_out(g, person("ada@example.com", true, "elsewhere.example")) == Some("outside")
+  # the email's domain, the email confirmed
+  e = sso_with(["example.com", "example.org"], [])
+  assert kept_out(e, person("ada@example.org", true, "")) == None
+  assert kept_out(e, person("ada@example.com", false, "")) == Some("unconfirmed")
+  assert kept_out(e, person("", true, "")) == Some("unconfirmed")
+  assert kept_out(e, person("ada@elsewhere.example", true, "")) == Some("outside")
+  # the domain itself, not one under it
+  assert kept_out(e, person("ada@mail.example.com", true, "")) == Some("outside")
+  assert kept_out(e, person("ada@example.com@elsewhere.example", true, "")) == Some("outside")
+
+test "Google's Workspace domain, from the ID token":
+  now = 1800000000
+  assert identity(check_sso(), token_of(with_(good(now), "hd", "Example.COM".to_json)), "n-1", now).map { |i| i.hosted } == Ok("example.com")
+  assert identity(check_sso(), token_of(good(now)), "n-1", now).map { |i| i.hosted } == Ok("")

@@ -337,7 +337,7 @@ GET /api/summary, the audit back
 GET /api/sso
   -> 200 {"enabled":true,"label":"the check's provider"}
 GET /api/sso/start, as JSON
-  -> 200, to the provider's /authorize: response_type=code, client_id=check-client, redirect_uri=<the service>/api/sso/callback, scope=openid email profile, code_challenge_method=S256; made afresh, long enough: state true, nonce true, code_challenge true
+  -> 200, to the provider's /authorize: response_type=code, client_id=check-client, redirect_uri=<the service>/api/sso/callback, scope=openid email profile, code_challenge_method=S256, hd=example.com; made afresh, long enough: state true, nonce true, code_challenge true
   the sign-in's cookie: Path=/; Max-Age=600; HttpOnly; SameSite=Lax
 GET /api/sso/start, as a browser asks: followed to the provider, which shows no page here
   -> 404
@@ -353,8 +353,12 @@ GET /api/sso/callback, an email no account has
   -> 403 no-account, the sign-in's cookie cleared
 GET /api/sso/callback, check-pw@example.com, the email not confirmed
   -> 403 unconfirmed, the sign-in's cookie cleared
-GET /api/sso/callback, check-pw@example.com, confirmed
-  -> 200 check-pw@example.com, steward, a session
+GET /api/sso/callback, check-pw@example.com, an account made with a password, confirmed
+  -> 403 password, the sign-in's cookie cleared
+GET /api/sso/callback, check-sso@example.com, linked, whose account at the provider is of another Workspace now
+  -> 403 outside, the sign-in's cookie cleared
+GET /api/sso/callback, an email of another domain than the organisation's, confirmed
+  -> 403 outside, the sign-in's cookie cleared
 GET /api/sso/callback, a token with another sign-in's nonce
   -> 502 failed, the sign-in's cookie cleared
 GET /api/sso/callback, a token for another service
@@ -376,8 +380,8 @@ GET /api/sso/callback, as a browser comes back, refused
 POST /api/login, check-sso@example.com, who has no password, with one
   -> 401
 GET /api/users
-  -> check-sso@example.com: a password false, linked true
-  -> check-pw@example.com: a password true, linked true
+  -> check-sso@example.com: a password false, for single sign-on true, linked true
+  -> check-pw@example.com: a password true, for single sign-on false, linked false
 DELETE /api/users/<check-sso@example.com>/sso
   -> 204 
 GET /api/me, in the session single sign-on began, after
@@ -386,6 +390,14 @@ GET /api/sso/callback, the one with check-sso@example.com's email who was refuse
   -> 200 check-sso@example.com, viewer, a session
 GET /api/sso/callback, the first, now
   -> 403 elsewhere, the sign-in's cookie cleared
+PUT /api/users/<check-pw@example.com>/sso, single sign-on allowed
+  -> 204 
+PUT /api/users/<no one>/sso
+  -> 404 {"error":"no user 987654321"}
+GET /api/sso/callback, check-pw@example.com, single sign-on allowed now
+  -> 200 check-pw@example.com, steward, a session
+GET /api/users, after
+  -> check-pw@example.com: a password true, for single sign-on true, linked true
 POST /api/users, a user with no password
   -> 201 check-new@example.com, viewer
 GET /api/audit, single sign-on's rows
@@ -394,7 +406,9 @@ GET /api/audit, single sign-on's rows
   sso: GET /api/sso/callback?code=...&state=... -> 403, no user, from 127.0.0.1
   sso: GET /api/sso/callback?code=...&state=... -> 403, no user, from 127.0.0.1
   sso: GET /api/sso/callback?code=...&state=... -> 403, no user, from 127.0.0.1
-  sso: GET /api/sso/callback?code=...&state=... -> 200, from 127.0.0.1
+  sso: GET /api/sso/callback?code=...&state=... -> 403, no user, from 127.0.0.1
+  sso: GET /api/sso/callback?code=...&state=... -> 403, no user, from 127.0.0.1
+  sso: GET /api/sso/callback?code=...&state=... -> 403, no user, from 127.0.0.1
   sso: GET /api/sso/callback?code=...&state=... -> 502, no user, from 127.0.0.1
   sso: GET /api/sso/callback?code=...&state=... -> 502, no user, from 127.0.0.1
   sso: GET /api/sso/callback?code=...&state=... -> 502, no user, from 127.0.0.1
@@ -406,6 +420,7 @@ GET /api/audit, single sign-on's rows
   sso: GET /api/sso/callback?error=access_denied&state=... -> 302, no user, from 127.0.0.1
   sso: GET /api/sso/callback?code=...&state=... -> 200, from 127.0.0.1
   sso: GET /api/sso/callback?code=...&state=... -> 403, no user, from 127.0.0.1
+  sso: GET /api/sso/callback?code=...&state=... -> 200, from 127.0.0.1
 GET /api/events, as a stream, while the client works
   -> 200 text/event-stream, no-store, the policy: true
   record.added {"by":"check-admin","kind":"merged","rule":"SOW_01_FIRST_LAST_DOB_SSN","master":372,"record":"PORTAL-new-0001"}
