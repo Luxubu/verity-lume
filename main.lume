@@ -84,7 +84,10 @@ MOST_AT_ONCE = 64
 # streams; the old changes are swept away an hour apart; and batches whose
 # reader stopped are read on (ingest.lume). All stop with the server, and an
 # event stream ends with it.
-async def serve(server: http.Server, db: Db, url: Str) -> () or Error:
+# `header` is the one a proxy in front says a client's address in, if the
+# service is reached only through one (VERITY_CLIENT_HEADER); `None` to
+# take the connection's own.
+async def serve(server: http.Server, db: Db, url: Str, header: Str?) -> () or Error:
   shared var newest = feed.newest(db)?
   shared var streams = 0
   f = Feed(server: server, newest: newest, streams: streams)
@@ -93,7 +96,7 @@ async def serve(server: http.Server, db: Db, url: Str) -> () or Error:
   reading_on = spawn: await ingest.reading_on(db, server)
   var answering: [Task[() or Error]] = []
   for req in server.incoming:
-    answering.push(spawn: api.handle(db, APP, f, req))
+    answering.push(spawn: api.handle(db, APP, f, header, req))
     while answering.len >= MOST_AT_ONCE:
       match await answering.next_done:
         Some(Error(e)) -> log.error("a request was not answered", [("why", e.message)])
@@ -187,12 +190,13 @@ def audit_lines(what: Str, r: http.Response or Error, since: Int, hows: [Str]) -
       shown = kept.map { |a| audit_row(a) }.to_list
       "#{what}\n" + shown.join("\n")
 
-# a row of the audit, without its time and numbers
+# a row of the audit, without its time and numbers, and where it came from
 def audit_row(a: Json) -> Str:
   q = a.get("query").and_then { |v| v.str }.or("")
   asked = "#{a.get("method").and_then { |v| v.str }.or("?")} #{a.get("path").and_then { |v| v.str }.or("?")}#{if q.empty?: "" else: "?#{q}"}"
   no_user = a.get("user_id").map { |v| v.null? }.or(true)
-  "  #{a.get("how").and_then { |v| v.str }.or("?")}: #{asked} -> #{a.get("status").and_then { |v| v.int }.or(0)}#{if no_user: ", no user" else: ""}"
+  from = a.get("address").and_then { |v| v.str }.or("nowhere")
+  "  #{a.get("how").and_then { |v| v.str }.or("?")}: #{asked} -> #{a.get("status").and_then { |v| v.int }.or(0)}#{if no_user: ", no user" else: ""}, from #{from}"
 
 # what a change to the audit came to: refused, as the table refuses one
 def changed(db: Db, sql: Str) -> Str:
@@ -230,9 +234,49 @@ async def guessed_at_once(login: Str, name: Str) -> Str:
   "#{got.count { |s| s == 401 }} wrong, #{got.count { |s| s == 429 }} told to wait"
 
 # A try at signing in: its status, and how long it was told to wait.
-def tried(login: Str, name: Str, password: Str) -> Str:
-  r = http.post_json(login, json.obj([("username", name.to_json), ("password", password.to_json)]))
+def tried(login: Str, name: Str, password: Str) -> Str = told_try(http.post_json(login, signing_in(name, password)))
+
+def signing_in(name: Str, password: Str) -> Json = json.obj([("username", name.to_json), ("password", password.to_json)])
+
+def told_try(r: http.Response or Error) -> Str =
   r.map { |x| "#{x.status}#{x.header("retry-after").map { |w| ", retry after #{if w.to_int.or(0) > 890 and w.to_int.or(0) <= 900: "a quarter of an hour" else: "#{w} s"}" }.or("")}" }.or("no answer")
+
+# The header the check's server believes a client's address from, as it
+# would a proxy's: so the check tries from addresses of its own.
+CHECK_HEADER = "X-Check-Client"
+
+# A try at signing in from `from`, as a proxy would say it.
+def from_(from: Str, login: Str, name: Str, password: Str) -> http.Response or Error =
+  http.request("POST", login).header(CHECK_HEADER, from).with_body(json.show(signing_in(name, password)), "application/json").send
+
+def tried_from(login: Str, from: Str, name: Str, password: Str) -> Str = told_try(from_(from, login, name, password))
+
+# A refusal's status and why, without the seconds it says to wait, which a
+# slow machine makes fewer.
+def refusal(r: http.Response or Error) -> Str =
+  r.map { |x| "#{x.status} #{x.body.split(": try again in ").first.or(x.body)}" }.or("no answer")
+
+# Wrong passwords from `from`, each for a name of its own: how many were
+# checked and found wrong.
+def sprayed(login: Str, from: Str, n: Int) -> Str:
+  got = (1..n).map { |i| tried_from(login, from, "check-spray-#{i}", "a guess") }.to_list
+  "#{got.count { |s| s == "401" }} of #{n} wrong"
+
+# The oldest wrong try kept from an address, made `secs` seconds older.
+def aged_from(db: Db, from: Str, secs: Int) -> () or Error:
+  _ = db.execute("""
+    UPDATE mdm_auth.login_failure SET at = at - make_interval(secs => $2)
+    WHERE address = $1 AND at = (SELECT min(at) FROM mdm_auth.login_failure WHERE address = $1)
+    """, [from.sql, secs.sql])?
+  ()
+
+# What the audit holds of `name`'s tries at signing in since `since` from
+# the addresses the check made up: the status and where each came from.
+def tries_kept(db: Db, name: Str, since: Int) -> Str or Error =
+  db.query("""
+    SELECT status, address FROM mdm_auth.audit
+    WHERE id > $1 AND username = $2 AND how = 'sign-in' AND address LIKE '198.51.100.%' ORDER BY id
+    """, [since.sql, name.sql])?.try_map { |r| Ok("#{r.int("status")?} from #{r.str("address")?}") }.map { |xs| xs.join(", ") }
 
 # The wrong tries kept for a name, made `secs` seconds older: all of them,
 # or only the oldest.
@@ -264,6 +308,20 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   aged(db, "check-guessed", auth.TRIES_SECONDS, false)?
   seen.push("POST /api/login, check-guessed, the right password once all are a quarter of an hour old\n  -> #{tried(login, "check-guessed", guessed_pw)}, and its count cleared: #{tried(login, "check-guessed", "a guess")}")
   seen.push("POST /api/login, check-raced, ten wrong passwords at the same moment\n  -> #{await guessed_at_once(login, "check-raced")}")
+  # where tries come from: thirty wrong passwords from one address, each
+  # for a name of its own, and the next from there is refused, whatever
+  # the name, the right password too; from another address it is not
+  spray = "198.51.100.20"
+  seen.push("POST /api/login from #{spray}, thirty names, a wrong password for each\n  -> #{sprayed(login, spray, auth.MOST_TRIES_FROM)}")
+  seen.push("POST /api/login from #{spray}, a thirty-first name, then check-admin's right password\n  -> #{tried_from(login, spray, "check-spray-31", "a guess")}, #{tried_from(login, spray, "check-admin", admin_pw)}")
+  seen.push("  its answer\n  -> #{refusal(from_(spray, login, "check-admin", admin_pw))}")
+  seen.push("POST /api/login from 198.51.100.21, check-admin's right password\n  -> #{tried_from(login, "198.51.100.21", "check-admin", admin_pw)}")
+  # a header the server was not told to believe changes nothing: the try
+  # is from the connection's own address
+  seen.push("POST /api/login, check-admin's right password, saying X-Forwarded-For: #{spray}\n  -> #{told_try(http.request("POST", login).header("X-Forwarded-For", spray).with_body(json.show(signing_in("check-admin", admin_pw)), "application/json").send)}")
+  aged_from(db, spray, auth.TRIES_SECONDS)?
+  seen.push("POST /api/login from #{spray}, once the first of the thirty is a quarter of an hour old, a wrong password, then another\n  -> #{tried_from(login, spray, "check-spray-32", "a guess")}, #{tried_from(login, spray, "check-spray-33", "a guess")}")
+  seen.push("the audit, check-admin's tries from the made-up addresses\n  -> #{tries_kept(db, "check-admin", since)?}")
   viewer_in = http.post_json("#{api_}/login", json.obj([("username", "check-viewer".to_json), ("password", viewer_pw.to_json)]))
   viewer = session_of(viewer_in)
   seen.push("POST /api/login, the viewer\n  -> #{viewer_in.map { |r| r.status }.or(0)}, a session cookie: #{viewer.len == 43}, #{viewer_in.ok.and_then { |r| r.header("set-cookie") }.map { |c| c.contains?("HttpOnly") and c.contains?("SameSite=Lax") }.or(false)}")
@@ -570,9 +628,11 @@ async def main -> () or Error:
       return Error("serving on #{address}, beyond this machine, wants a salt of its own for SSNs: set MDM_SSN_SALT") if not local and Env.get("MDM_SSN_SALT") == None
       log.info("a new database: its tables made, empty", []) if store.ready(db)?
       server = http.listen(address)?.whole_bodies(WHOLE).close_on_signal
-      log.info("serving", [("address", "http://#{server.address}")])
+      # behind a proxy, the header it says a client's address in
+      header: Str? = Env.get("VERITY_CLIENT_HEADER").map { |h| h.trim }.and_then { |h| if h.empty?: None else: Some(h) }
+      log.info("serving", [("address", "http://#{server.address}"), ("client address", header.map { |h| "the #{h} header" }.or("the connection's"))])
       log.warning("no web app built yet: npm run build in frontend/", []) if not Dir.exists?(APP)
-      await serve(server, db, url)?
+      await serve(server, db, url, header)?
       log.info("stopped", [])
     ["check"] ->
       may_load(db, url, "check", false)?
@@ -594,7 +654,7 @@ async def main -> () or Error:
       start = feed.newest(db)?
       watching = spawn: await watch("http://#{server.address}", admin_pw, start)
       asking = spawn: await client("http://#{server.address}", server, db, admin_pw, viewer_pw, guessed_pw, since)
-      await serve(server, db, url)?
+      await serve(server, db, url, Some(CHECK_HEADER))?
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("check-")
       _ = db.execute("DELETE FROM mdm_auth.login_failure WHERE username LIKE 'check-%'", [])?
@@ -615,7 +675,7 @@ async def main -> () or Error:
       auth.add_user(db, "race-steward", password, "admin")?
       server = http.listen("127.0.0.1:0")?.whole_bodies(WHOLE)
       asking = spawn: await race.run(db, "http://#{server.address}", server, password)
-      await serve(server, db, url)?
+      await serve(server, db, url, None)?
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("race-")
       for l in (await asking)?:

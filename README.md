@@ -21,7 +21,7 @@ waits for a steward, who decides it in the browser.
 
 It needs Lume 1.10 or later (the live feed's tickets are signed with
 `crypto.sign_until`, new in 1.10; 1.11 loads a file quicker), Node.js, and
-PostgreSQL. `lume.toml` takes Lume's packages from its release `v1.11.5`,
+PostgreSQL. `lume.toml` takes Lume's packages from its release `v1.12.0`,
 at the commit `lume.lock` keeps; Lume's repository is public, so git
 fetches it with no sign-in. Building it compiles jemalloc, the
 allocator it uses, which wants a C compiler and `make`, as Rust's own
@@ -277,6 +277,20 @@ who has an account. The count is kept in the database
 (`mdm_auth.login_failure`), so every instance keeps the same one, and tries
 for one name sent at once are counted one after another.
 
+Tries are counted by where they come from too, so one machine cannot try a
+common password for every name: once thirty wrong passwords have come
+from one address in a quarter of an hour, whatever names they were for,
+tries from there are refused the same way, the right password too, until
+the first of the thirty is a quarter of an hour old. Thirty, not five, as
+many people may sign in from behind one address, an office's. Where a try
+comes from is the address its connection came from; behind a proxy that is
+the proxy's, so set `VERITY_CLIENT_HEADER` to the header the proxy says the
+client's address in — `Fly-Client-IP` on Fly.io, as `fly.toml` does, or
+`X-Forwarded-For` behind one proxy that adds to it (its last address is
+the one taken). Set it only where the service is reached through that
+proxy alone: any client can send the header, and it is believed whenever
+it is named.
+
 A program uses an **API key**, which an admin makes in the app and sees
 once, sent as `X-API-Key: vl_...`; or a session's token as
 `Authorization: Bearer ...`. Users, sessions and keys are in the schema
@@ -286,9 +300,10 @@ once, sent as `X-API-Key: vl_...`; or a session's token as
 
 Every request to the API by someone signed in, and every try at signing
 in, is a row in `mdm_auth.audit`: who asked, how they were known (`session`,
-`key`, `ticket`, or `sign-in`), the method, path and query, the status they
-were answered with, and when. A try that failed names the name tried, with
-no user. A ticket's own text is left out of the query kept.
+`key`, `ticket`, or `sign-in`), where from (the client's address, as the
+limit on signing in takes it), the method, path and query, the status
+they were answered with, and when. A try that failed names the name tried,
+with no user. A ticket's own text is left out of the query kept.
 
 The row is written before the answer is sent, and an answer whose row
 cannot be written is not sent: the request is answered `503`, so no one
@@ -304,7 +319,7 @@ An admin reads it: `GET /api/audit`, the latest first, a hundred at a time
 `user=`. The web app shows the same on its Audit page, under Access, to an
 admin only: a name there shows only that user's rows, and a request for a
 master record or a batch links to it. Each request's log line names who
-asked, as `user`.
+asked, as `user`, and where from, as `from`.
 
 ## Running it in earnest
 

@@ -132,9 +132,10 @@ pub enum SignedIn:
   In(token: Str, user: User)
   # the name and password do not match
   Wrong
-  # the name's password was got wrong too often of late: refused, not
-  # checked, for this many seconds more
-  Wait(seconds: Int)
+  # the name's password was got wrong too often of late, or too many
+  # passwords from where the try came from: refused, not checked, for this
+  # many seconds more. `from_here` when it is where it came from
+  Wait(seconds: Int, from_here: Bool)
 
 # How often a name's password may be got wrong, and in how long, before the
 # name is refused for a while: five in a quarter of an hour. A refusal lasts
@@ -143,14 +144,22 @@ pub enum SignedIn:
 pub MOST_TRIES = 5
 pub TRIES_SECONDS = 15 * 60
 
+# How many wrong passwords may come from one address in the same quarter of
+# an hour, whatever names they were tried for, before tries from there are
+# refused for a while: so one machine cannot try a common password for
+# every name. More than a name's five, as many people may sign in from
+# behind one address, an office's or a hospital's.
+pub MOST_TRIES_FROM = 30
+
 # A password checked, and a session begun. A wrong name and a wrong password
 # say the same, take the same time, and are counted the same, so nothing
-# tells whether a name has an account.
-pub def log_in(db: Db, username: Str, password: Str) -> SignedIn or Error:
+# tells whether a name has an account. `from` is where the try came from
+# (api.address), "" if that is not known: then only the name is counted.
+pub def log_in(db: Db, username: Str, password: Str, from: Str) -> SignedIn or Error:
   name = username.trim.downcase
-  (found, wait) = db.transaction { |tx| check(tx, name, password) }?
+  (found, wait, here) = db.transaction { |tx| check(tx, name, from, password) }?
   if wait > 0:
-    return Ok(SignedIn.Wait(seconds: wait))
+    return Ok(SignedIn.Wait(seconds: wait, from_here: here))
   user = match found:
     Some(u) -> u
     None -> return Ok(SignedIn.Wrong)
@@ -161,27 +170,43 @@ pub def log_in(db: Db, username: Str, password: Str) -> SignedIn or Error:
   db.execute("DELETE FROM mdm_auth.session WHERE expires_at < now()", [])?
   Ok(SignedIn.In(token: token, user: user))
 
-# A name's password checked, unless it was got wrong too often of late: the
-# user, if it was right, and the seconds still to wait, if it was not
-# checked. Tries for one name take turns (`pg_advisory_xact_lock`), so tries
-# sent at once are each counted before the next is checked.
-def check(tx: Db, name: Str, password: Str) -> (User?, Int) or Error:
+# A name's password checked, unless it was got wrong too often of late, or
+# too many came from where this try did: the user, if it was right, the
+# seconds still to wait, if it was not checked, and whether that is for
+# where it came from. Tries for one name take turns, and so do tries from
+# one address (`pg_advisory_xact_lock`), so tries sent at once are each
+# counted before the next is checked. An address's turn is always taken
+# before a name's, so no two tries each wait for the other.
+def check(tx: Db, name: Str, from: Str, password: Str) -> (User?, Int, Bool) or Error:
+  _ = tx.execute("SELECT pg_advisory_xact_lock(1650172, hashtext($1))", [from.sql])? if not from.empty?
   _ = tx.execute("SELECT pg_advisory_xact_lock(1650171, hashtext($1))", [name.sql])?
-  # how long each recent wrong try has still to count, the oldest first
-  left = tx.query("""
-    SELECT ceil(extract(epoch FROM at + make_interval(secs => $2) - now()))::int AS left
-    FROM mdm_auth.login_failure WHERE username = $1 AND at > now() - make_interval(secs => $2) ORDER BY at
-    """, [name.sql, TRIES_SECONDS.sql])?.try_map { |r| r.int("left") }?
-  if left.len >= MOST_TRIES:
-    return Ok((None, left.at(left.len - MOST_TRIES).max(1)))
+  for_name = refused_for(tx, false, name, MOST_TRIES)?
+  for_from = if from.empty?: 0 else: refused_for(tx, true, from, MOST_TRIES_FROM)?
+  if for_name > 0 or for_from > 0:
+    return Ok((None, for_name.max(for_from), for_from > for_name))
   row = tx.query_opt("SELECT id, username, role, password_hash FROM mdm_auth.app_user WHERE username = $1", [name.sql])?
   # with no such user, a hash is still checked, so the time tells nothing
   stored = row.and_then { |r| r.str("password_hash").ok }.or(DECOY)
   if not crypto.verify_password(password, stored) or row == None:
-    _ = tx.execute("INSERT INTO mdm_auth.login_failure (username) VALUES ($1)", [name.sql])?
-    return Ok((None, 0))
+    _ = tx.execute("INSERT INTO mdm_auth.login_failure (username, address) VALUES ($1, NULLIF($2, ''))", [name.sql, from.sql])?
+    return Ok((None, 0, false))
   _ = tx.execute("DELETE FROM mdm_auth.login_failure WHERE username = $1 OR at < now() - make_interval(secs => $2)", [name.sql, TRIES_SECONDS.sql])?
-  Ok((Some(user_of(row.or_error("?")?)?), 0))
+  Ok((Some(user_of(row.or_error("?")?)?), 0, false))
+
+# The seconds a name, or an address (`by_address`), is still refused for:
+# 0 if fewer than `most` wrong passwords came for it of late. A refusal
+# lasts until the first of the last `most` is a quarter of an hour old.
+def refused_for(tx: Db, by_address: Bool, value: Str, most: Int) -> Int or Error:
+  # how long each recent wrong try has still to count, the oldest first
+  sql = if by_address: """
+    SELECT ceil(extract(epoch FROM at + make_interval(secs => $2) - now()))::int AS left
+    FROM mdm_auth.login_failure WHERE address = $1 AND at > now() - make_interval(secs => $2) ORDER BY at
+    """ else: """
+    SELECT ceil(extract(epoch FROM at + make_interval(secs => $2) - now()))::int AS left
+    FROM mdm_auth.login_failure WHERE username = $1 AND at > now() - make_interval(secs => $2) ORDER BY at
+    """
+  left = tx.query(sql, [value.sql, TRIES_SECONDS.sql])?.try_map { |r| r.int("left") }?
+  Ok(if left.len >= most: left.at(left.len - most).max(1) else: 0)
 
 # A hash of no one's password, checked when the name is unknown.
 # It is a real one, made by `crypto.hash_password` from a random token, so

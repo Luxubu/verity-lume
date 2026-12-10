@@ -13,6 +13,7 @@ What it needs, wherever it runs:
 |---|---|
 | `LUME_PG_URL` | the PostgreSQL database: `postgresql://user:password@host:5432/name` |
 | `MDM_SSN_SALT` | a salt for hashing SSNs, the deployment's own, kept secret. Served beyond its own machine, the service will not start without it: SSNs hashed with a salt everyone can read are found again by hashing every SSN there is. Change it, and the SSNs already kept no longer match new ones |
+| `VERITY_CLIENT_HEADER` | behind a proxy, the header it says a client's address in: `Fly-Client-IP` on Fly.io (`fly.toml` sets it), `X-Forwarded-For` behind one proxy that adds to it. Sign-in tries are counted by that address, and the audit keeps it. Unset, the connection's own address is taken. Set it only where the service is reached through that proxy alone: any client can send the header |
 | `LUME_LOG_FORMAT=json` | set in the image: a JSON line for each request and batch |
 | `LUME_LOG` | `info` unless it says otherwise; `debug` adds the web app's files |
 
@@ -39,7 +40,7 @@ container is.
 
 ## Building the image
 
-The image builds Lume's compiler from its release, `v1.11.5`, and fetches
+The image builds Lume's compiler from its release, `v1.12.0`, and fetches
 Lume's packages at the commit `lume.lock` keeps. Lume's repository is
 public, so the build needs no token:
 
