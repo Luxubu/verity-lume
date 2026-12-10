@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { NavLink } from 'react-router-dom'
-import { Copy, Eye, EyeOff, KeyRound, Pencil, Trash2, UserPlus, Wand2 } from 'lucide-react'
+import { Copy, Eye, EyeOff, KeyRound, Link2Off, Pencil, Trash2, UserPlus, Wand2 } from 'lucide-react'
 import { api, type Member } from '../api/client'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input'
@@ -105,10 +105,12 @@ function AddUserModal({ onClose }: { onClose: () => void }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [role, setRole] = useState<Role>('steward')
+  const sso = useQuery({ queryKey: ['sso'], queryFn: api.sso, staleTime: Infinity })
+  const [ssoOnly, setSsoOnly] = useState(false)
   const add = useMutation({
-    mutationFn: () => api.addUser({ username, password, role }),
+    mutationFn: () => api.addUser(ssoOnly ? { username, role } : { username, password, role }),
     onSuccess: (u) => {
-      toast({ title: `Added ${u.username}`, description: `as ${u.role}: hand them their password` })
+      toast({ title: `Added ${u.username}`, description: ssoOnly ? `as ${u.role}: they sign in with ${sso.data?.label ?? 'single sign-on'}` : `as ${u.role}: hand them their password` })
       client.invalidateQueries({ queryKey: ['users'] })
       onClose()
     },
@@ -126,10 +128,19 @@ function AddUserModal({ onClose }: { onClose: () => void }) {
       <form id="add-user" className="space-y-4" onSubmit={(e) => { e.preventDefault(); add.mutate() }}>
         <label className="block">
           <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Username</span>
-          <Input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="e.g. jsmith" autoComplete="off" autoFocus required />
-          <span className="mt-1 block text-[11px] text-ink-muted">Two or more letters, digits, <code>.</code>, <code>_</code> or <code>-</code>; kept in small letters</span>
+          <Input value={username} onChange={(e) => setUsername(e.target.value)} placeholder={ssoOnly ? 'e.g. jsmith@example.com' : 'e.g. jsmith'} autoComplete="off" autoFocus required />
+          <span className="mt-1 block text-[11px] text-ink-muted">
+            Two or more letters, digits, <code>.</code>, <code>_</code>, <code>-</code>, <code>@</code> or <code>+</code>; kept in small letters.
+            {sso.data?.enabled && ' For single sign-on, their work email: it finds this account the first time they sign in.'}
+          </span>
         </label>
-        <PasswordField label="First password, ten characters or more" value={password} onChange={setPassword} canMake />
+        {sso.data?.enabled && (
+          <label className="flex items-start gap-2 text-sm text-ink">
+            <input type="checkbox" className="mt-0.5" checked={ssoOnly} onChange={(e) => setSsoOnly(e.target.checked)} />
+            <span>Signs in with {sso.data.label} only<span className="block text-xs text-ink-muted">No password here: one can be given later.</span></span>
+          </label>
+        )}
+        {!ssoOnly && <PasswordField label="First password, ten characters or more" value={password} onChange={setPassword} canMake />}
         <div>
           <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Role</span>
           <RolePicker value={role} onChange={setRole} />
@@ -162,6 +173,10 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
     mutationFn: () => api.removeUser(user.id),
     onSuccess: () => { toast({ title: `Removed ${user.username}` }); done(); onClose() },
   })
+  const unlink = useMutation({
+    mutationFn: () => api.unlinkSso(user.id),
+    onSuccess: () => { toast({ title: `${user.username} is no longer linked`, description: 'Their sessions are ended. The next to sign in with their email is linked instead.' }); done(); onClose() },
+  })
   return (
     <Modal
       title={`Edit ${user.username}`}
@@ -183,8 +198,16 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
         {itsMe && <p className="mt-2 text-xs text-ink-muted">This is you: an admin cannot change their own role, so another admin does.</p>}
         {saveRole.error && <div className="mt-2"><Failed error={saveRole.error} /></div>}
       </div>
+      {user.sso && (
+        <div className="border-t border-border pt-4">
+          <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Single sign-on</span>
+          <p className="mb-2 text-sm text-ink-secondary">Linked to someone at the identity provider: they sign in there. Unlink when their account there was made anew.</p>
+          <Button variant="secondary" size="sm" onClick={() => unlink.mutate()} disabled={unlink.isPending}><Link2Off className="h-3.5 w-3.5" /> {unlink.isPending ? 'Unlinking…' : 'Unlink'}</Button>
+          {unlink.error && <div className="mt-2"><Failed error={unlink.error} /></div>}
+        </div>
+      )}
       <div className="border-t border-border pt-4">
-        <span className="mb-1.5 block text-xs font-medium text-ink-secondary">A new password</span>
+        <span className="mb-1.5 block text-xs font-medium text-ink-secondary">{user.password ? 'A new password' : 'A password (they have none: they sign in through single sign-on)'}</span>
         {itsMe ? (
           <p className="text-sm text-ink-secondary">Your own is changed on <NavLink to="/change-password" className="font-medium text-brand-700 hover:underline" onClick={onClose}>Change password</NavLink>, with the one you have now.</p>
         ) : (
@@ -198,7 +221,7 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
                 </div>
               </div>
             )}
-            <PasswordField label="For a password forgotten: ten characters or more" value={password} onChange={setPassword} canMake />
+            <PasswordField label={user.password ? 'For a password forgotten: ten characters or more' : 'To let them sign in with a password too: ten characters or more'} value={password} onChange={setPassword} canMake />
             {reset.error && <Failed error={reset.error} />}
             <Button type="submit" variant="secondary" size="sm" disabled={!password || reset.isPending}><KeyRound className="h-3.5 w-3.5" /> {reset.isPending ? 'Setting…' : 'Set this password'}</Button>
           </form>
@@ -244,6 +267,8 @@ export function UsersPage() {
                         <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-brand-50 text-xs font-bold text-brand-700">{u.username[0]?.toUpperCase()}</div>
                         <span className="font-medium text-ink">{u.username}</span>
                         {u.id === me.id && <span className="text-xs text-ink-muted">you</span>}
+                        {u.sso && <span className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200" title="Linked to someone at the identity provider">SSO</span>}
+                        {!u.password && <span className="text-xs text-ink-muted" title="Signs in through single sign-on alone">no password</span>}
                       </div>
                     </TableCell>
                     <TableCell><RoleChip role={u.role} /></TableCell>

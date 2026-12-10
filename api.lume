@@ -24,6 +24,11 @@
 #   GET  /api/history?limit=          a steward's decisions, the latest first
 #   POST /api/login                   {"username", "password"}: a session, in a cookie
 #   POST /api/logout                  ends it
+#   GET  /api/sso                     {"enabled", "label"}: whether single sign-on is set up
+#   GET  /api/sso/start               to the identity provider, to sign in there (sso.lume);
+#                                     asked for as JSON, {"url"} to send the browser to
+#   GET  /api/sso/callback?code=&state=   back from it: a session, in a cookie, and on to the
+#                                     web app; or the web app, told why not (`?sso=`)
 #   GET  /api/me                      who is asking
 #   POST /api/me/password             {"current_password", "new_password"}: one's own, changed;
 #                                     one's other sessions ended
@@ -41,14 +46,16 @@
 #                                     as a stream, `?ticket=` in place of signing in
 #   POST /api/events/ticket           {"ticket", "until"}: a minute's leave to open the stream,
 #                                     for an `EventSource`, which sends no header of its own
-#   GET  /api/users, POST /api/users, DELETE /api/users/<id>      an admin's;
+#   GET  /api/users, POST /api/users, DELETE /api/users/<id>      an admin's; a user
+#                                     added with no password signs in through single sign-on;
 #   PUT  /api/users/<id> {"role"}, POST /api/users/<id>/password {"password"}   also,
-#                                     the password one that ends the user's sessions
+#                                     the password one that ends the user's sessions;
+#   DELETE /api/users/<id>/sso        also: the user no longer linked to anyone at the provider
 #   GET  /api/keys,  POST /api/keys,  DELETE /api/keys/<id>       an admin's
 #   GET  /api/audit?user=&before=&limit=   an admin's: who asked for what, the latest
 #                                     first; `user`'s alone, and before the row `before`
 #
-# Every route but health and login wants a user: a session's cookie or
+# Every route but health, login and single sign-on's wants a user: a session's cookie or
 # `Authorization: Bearer`, or an `X-API-Key`; the stream of events, a
 # ticket instead. A viewer reads; deciding a
 # review, adding a record and loading a file want a steward; users, keys
@@ -77,6 +84,9 @@ import log
 import feed
 import feed.Feed
 import audit
+import crypto
+import sso
+import sso.Sso
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -87,9 +97,17 @@ struct SignIn:
   username: Str
   password: Str
 
+# a user added: with a password, or, with none, to sign in through single
+# sign-on alone
+def added(db: Db, n: NewUser) -> User or Error:
+  match n.password:
+    Some(pw) if not pw.empty? -> auth.add_user(db, n.username, pw, n.role.name)
+    _ -> auth.add_sso_user(db, n.username, n.role.name)
+
 struct NewUser:
   username: Str
-  password: Str
+  # none, or "", for one who signs in through single sign-on alone
+  password: Str?
   role: auth.Role
 
 struct NewKey:
@@ -281,14 +299,104 @@ def noted(db: Db, from: Str, user: Int?, name: Str, how: Str, req: http.Incoming
       problem(503, "who asked could not be noted in the audit, so nothing is answered: try again")
 
 # Logging in, and what wants no user: each with who it was, if anyone.
-def open_routes(db: Db, from: Str, req: http.Incoming, parts: [Str]) -> (http.Reply, Str)?:
+def open_routes(db: Db, from: Str, single: Sso?, req: http.Incoming, parts: [Str]) -> (http.Reply, Str)?:
   match (req.method, parts):
     ("GET", ["health"]) -> Some((http.reply(200, "ok"), ""))
     ("POST", ["login"]) -> Some(login(db, from, req))
+    ("GET", ["sso"]) ->
+      Some((ok_json(Ok(json.obj([("enabled", (single != None).to_json), ("label", single.map { |s| s.label }.or("").to_json)]))), ""))
+    ("GET", ["sso", "start"]) -> Some((sso_start(db, single, req), ""))
+    ("GET", ["sso", "callback"]) -> Some(sso_callback(db, from, single, req))
     ("POST", ["logout"]) ->
       _ = auth.log_out(db, req.cookie(auth.SESSION_COOKIE).or(""))
       Some((http.reply(204, "").clear_cookie(auth.SESSION_COOKIE), ""))
     _ -> None
+
+# ---- single sign-on (sso.lume) ----------------------------------------------------
+
+# A sign-in begun: the browser sent to the provider, with the cookie that
+# keeps the sign-in while it is there; asked for as JSON, where to send it.
+def sso_start(db: Db, single: Sso?, req: http.Incoming) -> http.Reply:
+  s = match single:
+    Some(s) -> s
+    None -> return sso_refused(req, "off", 404)
+  begun = sso.discover(s).and_then { |p| auth.secret(db).map { |key| sso.begin(s, p, key) } }
+  match begun:
+    Ok(b) ->
+      r = if wants_json(req): ok_json(Ok(json.obj([("url", b.url.to_json)]))) else: http.reply(302, "").header("Location", b.url)
+      r.set_cookie(sso.STATE_COOKIE, b.cookie, sso.STATE_SECONDS)
+    Error(e) ->
+      log.error("single sign-on could not begin", [("why", e.message)])
+      sso_refused(req, "failed", 502)
+
+# What came of coming back from the provider.
+enum Came:
+  In(token: Str, user: User)
+  # `reason` for the sign-in page; `name`, the email, if one was known, for
+  # the audit; `why` for the log
+  Refused(reason: Str, name: Str, why: Str)
+
+# Back from the provider: a session, and on to the web app; or the sign-in
+# page, told why not. Noted in the audit either way.
+def sso_callback(db: Db, from: Str, single: Sso?, req: http.Incoming) -> (http.Reply, Str):
+  came = match single:
+    Some(s) -> came_back(db, s, req)
+    None -> Came.Refused(reason: "off", name: "", why: "single sign-on is not set up")
+  match came:
+    In(token, u) ->
+      r = if wants_json(req): http.reply_json(200, u.to_json) else: http.reply(302, "").header("Location", "/")
+      signed = r.set_cookie(auth.SESSION_COOKIE, token, auth.SESSION_SECONDS).clear_cookie(sso.STATE_COOKIE)
+      (noted(db, from, Some(u.id), u.username, "sso", req, signed), u.username)
+    Refused(reason, name, why) ->
+      log.warning("single sign-on refused", [("reason", reason), ("why", why), ("email", name), ("from", from)])
+      (noted(db, from, None, name, "sso", req, sso_refused(req, reason, if reason == "failed": 502 else: 403).clear_cookie(sso.STATE_COOKIE)), name)
+
+def came_back(db: Db, s: Sso, req: http.Incoming) -> Came:
+  params = req.params.or([])
+  said = http.value(params, "error")
+  if said != None:
+    return Came.Refused(reason: "refused", name: "", why: "the provider said #{said.or("")}: #{http.value(params, "error_description").or("")}")
+  secret = match auth.secret(db):
+    Ok(k) -> k
+    Error(e) -> return Came.Refused(reason: "failed", name: "", why: e.message)
+  kept = match sso.pending(secret, req.cookie(sso.STATE_COOKIE).or("")):
+    Ok(k) -> k
+    Error(e) -> return Came.Refused(reason: "expired", name: "", why: "no sign-in of this browser's in the last ten minutes: #{e.message}")
+  if not crypto.equal(http.value(params, "state").or(""), kept.state):
+    return Came.Refused(reason: "expired", name: "", why: "the state the provider sent back is not this browser's sign-in's")
+  got = sso.discover(s).and_then { |p| sso.trade(s, p, http.value(params, "code").or(""), kept.verifier) }.and_then { |t| sso.identity(s, t, kept.nonce, Time.now) }
+  who = match got:
+    Ok(i) -> i
+    Error(e) -> return Came.Refused(reason: "failed", name: "", why: e.message)
+  linked = match auth.linked(db, s.issuer, who.subject, who.email, who.verified):
+    Ok(l) -> l
+    Error(e) -> return Came.Refused(reason: "failed", name: who.email, why: e.message)
+  match linked:
+    Found(u) ->
+      match auth.session(db, u):
+        Ok(token) -> Came.In(token: token, user: u)
+        Error(e) -> Came.Refused(reason: "failed", name: u.username, why: e.message)
+    NoAccount -> Came.Refused(reason: "no-account", name: who.email, why: "no account has #{who.email} for its username")
+    Unconfirmed -> Came.Refused(reason: "unconfirmed", name: who.email, why: "the provider has not confirmed #{if who.email.empty?: "an email" else: who.email} is theirs")
+    Elsewhere -> Came.Refused(reason: "elsewhere", name: who.email, why: "#{who.email}'s account is linked to someone else at the provider")
+
+# Single sign-on refused: the sign-in page, told why in a word it knows
+# (`?sso=`), and nothing the provider said; asked for as JSON, the word.
+def sso_refused(req: http.Incoming, reason: Str, status: Int) -> http.Reply =
+  if wants_json(req): http.reply_json(status, json.obj([("error", SSO_REASONS.find { |k, _| k == reason }.map { |kv| kv.1 }.or(reason).to_json), ("reason", reason.to_json)]))
+  else: http.reply(302, "").header("Location", "/?sso=#{reason}")
+
+SSO_REASONS = [
+  ("off", "single sign-on is not set up"),
+  ("refused", "the sign-in was cancelled or refused at the provider"),
+  ("expired", "that sign-in was begun too long ago, or in another browser"),
+  ("no-account", "no account has that email for its username"),
+  ("unconfirmed", "the provider has not confirmed that email is theirs"),
+  ("elsewhere", "that email's account is linked to someone else at the provider"),
+  ("failed", "single sign-on did not work"),
+]
+
+def wants_json(req: http.Incoming) -> Bool = req.header("accept").or("").contains?("application/json")
 
 # What an admin keeps: the users and the keys.
 def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
@@ -297,7 +405,7 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
   match (req.method, parts):
     ("GET", ["users"]) -> ok_json(auth.members(db).map { |us| us.to_json })
     ("POST", ["users"]) ->
-      made = req.json.and_then { |d| NewUser.from_json(d) }.and_then { |n| auth.add_user(db, n.username, n.password, n.role.name) }
+      made = req.json.and_then { |d| NewUser.from_json(d) }.and_then { |n| added(db, n) }
       match made:
         Ok(nu) -> http.reply_json(201, nu.to_json)
         Error(e) -> problem(if e.message.contains?("already"): 409 else: 400, e.message)
@@ -318,6 +426,10 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
           match auth.reset_password(db, n, p.password):
             Ok(_) -> http.reply(204, "")
             Error(e) -> problem(if e.message.starts_with?("no user"): 404 else: 400, e.message)
+    ("DELETE", ["users", id, "sso"]) ->
+      match id.to_int:
+        Ok(n) -> if auth.unlink(db, n).or(false): http.reply(204, "") else: problem(404, "no user #{id}")
+        Error(_) -> problem(404, "no user #{id}")
     ("DELETE", ["users", id]) ->
       match id.to_int:
         Ok(n) if n == u.id -> problem(400, "an admin cannot remove themselves")
@@ -341,7 +453,7 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
 def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
   match (req.method, parts):
     ("GET", ["me"]) -> http.reply_json(200, u.to_json)
-    (_, ["users"] | ["users", _] | ["users", _, "password"] | ["keys"] | ["keys", _] | ["audit"]) -> admin_routes(db, req, parts, u)
+    (_, ["users"] | ["users", _] | ["users", _, "password"] | ["users", _, "sso"] | ["keys"] | ["keys", _] | ["audit"]) -> admin_routes(db, req, parts, u)
     ("POST", ["me", "password"]) ->
       match req.json.and_then { |d| PasswordChange.from_json(d) }:
         Error(e) -> problem(400, e.message)
@@ -539,11 +651,11 @@ MOST_STREAMS = 16
 # `header` is the one a proxy in front says the client's address in, if
 # the service is reached only through one (VERITY_CLIENT_HEADER); `None`
 # for the connection's own.
-pub def handle(db: Db, app: Str, f: Feed, header: Str?, req: http.Incoming) -> () or Error:
+pub def handle(db: Db, app: Str, f: Feed, header: Str?, single: Sso?, req: http.Incoming) -> () or Error:
   t = Time.now_ms
   from = address(req, header)
   streamed = req.method == "GET" and req.path == "/api/events" and req.header("accept").or("").contains?("text/event-stream")
-  (status, asker, sent) = if req.method == "GET" and req.path == "/api/export/masters.csv": export(db, from, req) elif streamed: events(db, f, from, req) else: plain(db, app, from, req)
+  (status, asker, sent) = if req.method == "GET" and req.path == "/api/export/masters.csv": export(db, from, req) elif streamed: events(db, f, from, req) else: plain(db, app, from, single, req)
   said: [(Str, json.ToJson)] = [("method", req.method), ("path", req.path), ("status", status), ("ms", Time.now_ms - t), ("from", from)]
   fields = if asker.empty?: said else: said + [("user", asker)]
   if req.path.starts_with?("/api/"):
@@ -552,8 +664,8 @@ pub def handle(db: Db, app: Str, f: Feed, header: Str?, req: http.Incoming) -> (
     log.debug("answered", fields)
   sent
 
-def plain(db: Db, app: Str, from: Str, req: http.Incoming) -> (Int, Str, () or Error):
-  (r, asker) = answer(db, app, from, req)
+def plain(db: Db, app: Str, from: Str, single: Sso?, req: http.Incoming) -> (Int, Str, () or Error):
+  (r, asker) = answer(db, app, from, single, req)
   by(send(req, r), asker)
 
 # what `send` gave, with who asked
@@ -654,10 +766,10 @@ def changes(db: Db, req: http.Incoming) -> Json or Error:
 # The answer to a request, and who asked: "" for no one. A request to the
 # API by someone signed in is noted in the audit before it is answered,
 # with `from`, where it came from.
-pub def answer(db: Db, app: Str, from: Str, req: http.Incoming) -> (http.Reply, Str):
+pub def answer(db: Db, app: Str, from: Str, single: Sso?, req: http.Incoming) -> (http.Reply, Str):
   match req.path.split("/").reject(_.empty?).to_list:
     ["api", ..rest] ->
-      match open_routes(db, from, req, rest):
+      match open_routes(db, from, single, req, rest):
         Some(r) -> r
         None ->
           match auth.asker(db, req):

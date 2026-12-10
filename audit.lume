@@ -21,9 +21,17 @@ pub def note(db: Db, user: Int?, name: Str, how: Str, from: Str, req: http.Incom
   ()
 
 # The query as it is kept: a ticket, which opens the stream of events for a
-# minute, is left out, and the rest kept as it was sent.
+# minute, is left out, and so are the code and the state an identity
+# provider sends back with a browser (sso.lume), which no one is to see
+# again; the rest is kept as it was sent.
 pub def kept_query(query: Str) -> Str =
-  query.split("&").map { |p| if p.starts_with?("ticket="): "ticket=..." else: p }.to_list.join("&")
+  query.split("&").map { |p| hidden(p) }.to_list.join("&")
+
+LEFT_OUT = ["ticket", "code", "state"]
+
+def hidden(p: Str) -> Str:
+  name = p.split("=").first.or(p)
+  if LEFT_OUT.contains?(name) and p.contains?("="): "#{name}=..." else: p
 
 pub struct Row:
   id: Int
@@ -55,3 +63,9 @@ test "a ticket is left out of the query kept, and the rest kept as it was":
   assert kept_query("after=5&ticket=abc.def&limit=3") == "after=5&ticket=...&limit=3"
   assert kept_query("q=ryan&limit=3") == "q=ryan&limit=3"
   assert kept_query("") == ""
+
+test "a sign-in's code and state are left out too":
+  assert kept_query("code=abc.def&state=xyz") == "code=...&state=..."
+  assert kept_query("error=access_denied&error_description=no&state=x") == "error=access_denied&error_description=no&state=..."
+  # a name that only starts with one is kept
+  assert kept_query("codes=1&stated=2") == "codes=1&stated=2"

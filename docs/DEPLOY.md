@@ -14,6 +14,7 @@ What it needs, wherever it runs:
 | `LUME_PG_URL` | the PostgreSQL database: `postgresql://user:password@host:5432/name` |
 | `MDM_SSN_SALT` | a salt for hashing SSNs, the deployment's own, kept secret. Served beyond its own machine, the service will not start without it: SSNs hashed with a salt everyone can read are found again by hashing every SSN there is. Change it, and the SSNs already kept no longer match new ones |
 | `VERITY_CLIENT_HEADER` | behind a proxy, the header it says a client's address in: `Fly-Client-IP` on Fly.io (`fly.toml` sets it), `X-Forwarded-For` behind one proxy that adds to it. Sign-in tries are counted by that address, and the audit keeps it. Unset, the connection's own address is taken. Set it only where the service is reached through that proxy alone: any client can send the header |
+| `VERITY_OIDC_ISSUER`, `VERITY_OIDC_CLIENT_ID`, `VERITY_OIDC_CLIENT_SECRET`, `VERITY_OIDC_REDIRECT_URL` | for single sign-on, if it is wanted: the identity provider's issuer, the client it gave the service and that client's secret, and where people are sent back — `https://<host>/api/sso/callback`, registered at the provider too. All four or none. `VERITY_OIDC_LABEL` names the button, and `VERITY_OIDC_CLIENT_AUTH=post` sends the secret in the form, for a provider that wants it so. The README's *Single sign-on* says what is checked, and who may sign in |
 | `LUME_LOG_FORMAT=json` | set in the image: a JSON line for each request and batch |
 | `LUME_LOG` | `info` unless it says otherwise; `debug` adds the web app's files |
 
@@ -113,6 +114,22 @@ and the first user, from a console on the machine:
 
 ```sh
 fly ssh console -a <name> -C "env VERITY_PASSWORD='…' verity-lume user add admin admin"
+```
+
+For single sign-on, register `https://<name>.fly.dev/api/sso/callback` with
+the identity provider as where it sends people back, then give the service
+its settings — the client's secret only ever as a Fly secret:
+
+```sh
+fly secrets set -a <name> VERITY_OIDC_ISSUER=https://… VERITY_OIDC_CLIENT_ID=… \
+  VERITY_OIDC_CLIENT_SECRET='…' VERITY_OIDC_REDIRECT_URL=https://<name>.fly.dev/api/sso/callback
+```
+
+and add the people who sign in that way, each with their work email, on the
+app's *Users* page or from a console:
+
+```sh
+fly ssh console -a <name> -C "verity-lume user add jsmith@example.com viewer --sso"
 ```
 
 Each deploy after is the build, the push and `fly deploy`, with a new tag.
