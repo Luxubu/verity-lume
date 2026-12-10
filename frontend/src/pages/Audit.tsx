@@ -107,6 +107,7 @@ function AuditRows() {
                 <TableHeader>When</TableHeader>
                 <TableHeader>Who</TableHeader>
                 <TableHeader className="hidden md:table-cell">How</TableHeader>
+                <TableHeader className="hidden lg:table-cell">From</TableHeader>
                 <TableHeader>Asked for</TableHeader>
                 <TableHeader className="text-right">Answer</TableHeader>
               </TableRow>
@@ -119,9 +120,10 @@ function AuditRows() {
                     <button type="button" className="font-medium text-ink hover:text-brand-700 hover:underline" onClick={() => show(r.username)} title={`Only ${r.username}'s`}>
                       {r.username}
                     </button>
-                    {r.user_id === null && <span className="ml-1.5 text-[11px] text-ink-muted">no such user</span>}
+                    {r.user_id === null && <span className="ml-1.5 text-[11px] text-ink-muted">not signed in</span>}
                   </TableCell>
                   <TableCell className="hidden md:table-cell"><Badge variant="outline">{HOW[r.how] ?? r.how}</Badge></TableCell>
+                  <TableCell className="hidden lg:table-cell font-mono text-xs text-ink-secondary">{r.address ?? '—'}</TableCell>
                   <TableCell><Asked row={r} /></TableCell>
                   <TableCell className="text-right"><StatusChip status={r.status} /></TableCell>
                 </TableRow>

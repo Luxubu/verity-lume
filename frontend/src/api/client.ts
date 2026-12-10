@@ -218,6 +218,8 @@ export interface AuditRow {
   path: string
   query: string
   status: number
+  // where it came from; null for a row kept before addresses were
+  address: string | null
 }
 
 export const FIELDS = ['source_object_id', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const

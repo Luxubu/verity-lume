@@ -32,6 +32,20 @@ POST /api/login, check-guessed, the right password once all are a quarter of an 
   -> 200, and its count cleared: 401
 POST /api/login, check-raced, ten wrong passwords at the same moment
   -> 5 wrong, 5 told to wait
+POST /api/login from 198.51.100.20, thirty names, a wrong password for each
+  -> 30 of 30 wrong
+POST /api/login from 198.51.100.20, a thirty-first name, then check-admin's right password
+  -> 429, retry after a quarter of an hour, 429, retry after a quarter of an hour
+  its answer
+  -> 429 {"error":"30 wrong passwords came from where you are in 15 minutes
+POST /api/login from 198.51.100.21, check-admin's right password
+  -> 200
+POST /api/login, check-admin's right password, saying X-Forwarded-For: 198.51.100.20
+  -> 200
+POST /api/login from 198.51.100.20, once the first of the thirty is a quarter of an hour old, a wrong password, then another
+  -> 401, 429, retry after a quarter of an hour
+the audit, check-admin's tries from the made-up addresses
+  -> 429 from 198.51.100.20, 429 from 198.51.100.20, 200 from 198.51.100.21
 POST /api/login, the viewer
   -> 200, a session cookie: true, true
 GET /api/me, the viewer
@@ -280,28 +294,28 @@ POST /api/login, the viewer, through TLS, its headers
   strict-transport-security: max-age=31536000; includeSubDomains
   its cookie sent back only through TLS: true
 GET /api/audit?user=check-viewer
-  sign-in: POST /api/login -> 200
-  session: GET /api/me -> 200
-  session: POST /api/reviews/1 -> 403
-  session: GET /api/users -> 403
-  sign-in: POST /api/login -> 200
-  session: POST /api/uploads -> 403
-  session: POST /api/merges/1051/undo -> 403
-  session: PUT /api/survivorship -> 403
-  session: PUT /api/dq-rules/check_member_format -> 403
-  session: POST /api/masters/372/unmerge -> 403
-  sign-in: POST /api/login -> 200
+  sign-in: POST /api/login -> 200, from 127.0.0.1
+  session: GET /api/me -> 200, from 127.0.0.1
+  session: POST /api/reviews/1 -> 403, from 127.0.0.1
+  session: GET /api/users -> 403, from 127.0.0.1
+  sign-in: POST /api/login -> 200, from 127.0.0.1
+  session: POST /api/uploads -> 403, from 127.0.0.1
+  session: POST /api/merges/1051/undo -> 403, from 127.0.0.1
+  session: PUT /api/survivorship -> 403, from 127.0.0.1
+  session: PUT /api/dq-rules/check_member_format -> 403, from 127.0.0.1
+  session: POST /api/masters/372/unmerge -> 403, from 127.0.0.1
+  sign-in: POST /api/login -> 200, from 127.0.0.1
 GET /api/audit?user=check-nobody
-  sign-in: POST /api/login -> 401, no user
-  sign-in: POST /api/login -> 401, no user
-  sign-in: POST /api/login -> 401, no user
-  sign-in: POST /api/login -> 401, no user
-  sign-in: POST /api/login -> 401, no user
-  sign-in: POST /api/login -> 429, no user
+  sign-in: POST /api/login -> 401, no user, from 127.0.0.1
+  sign-in: POST /api/login -> 401, no user, from 127.0.0.1
+  sign-in: POST /api/login -> 401, no user, from 127.0.0.1
+  sign-in: POST /api/login -> 401, no user, from 127.0.0.1
+  sign-in: POST /api/login -> 401, no user, from 127.0.0.1
+  sign-in: POST /api/login -> 429, no user, from 127.0.0.1
 GET /api/audit?user=Check-Admin, by its key and by a ticket
-  key: GET /api/me -> 200
-  key: POST /api/events/ticket -> 201
-  ticket: GET /api/events?ticket=... -> 200
+  key: GET /api/me -> 200, from 127.0.0.1
+  key: POST /api/events/ticket -> 201, from 127.0.0.1
+  ticket: GET /api/events?ticket=... -> 200, from 127.0.0.1
 GET /api/audit, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only an admin keeps the users and keys"}
 DELETE, the audit

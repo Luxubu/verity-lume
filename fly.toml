@@ -19,6 +19,9 @@ kill_timeout = "30s"
 
 [env]
   LUME_LOG_FORMAT = "json"
+  # Fly's proxy says each client's address in this header, and the service
+  # is reached only through it: sign-in tries are counted by that address
+  VERITY_CLIENT_HEADER = "Fly-Client-IP"
   # `fly postgres attach` sets DATABASE_URL; the service reads LUME_PG_URL
   # (set it as a secret with the same value)
 

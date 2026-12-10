@@ -1,6 +1,7 @@
 # audit.lume — who asked for what. Each request to the API by someone
 # signed in, and each try at signing in, is a row in `mdm_auth.audit`: who,
-# how they were known, what they asked for, and what they were answered.
+# how they were known, where from, what they asked for, and what they were
+# answered.
 # The row is written before the answer is sent, and an answer whose row
 # cannot be written is not sent: what a member's record held is never shown
 # to anyone the audit does not name. Rows are only added; the table refuses
@@ -12,10 +13,11 @@ import json.Json
 import postgres.Db
 
 # A request noted: `user` is the user's number, or `None` for a try at
-# signing in that did not; `name`, who asked, or the name tried.
-pub def note(db: Db, user: Int?, name: Str, how: Str, req: http.Incoming, status: Int) -> () or Error:
-  _ = db.execute("INSERT INTO mdm_auth.audit (user_id, username, how, method, path, query, status) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    [user.sql, name.sql, how.sql, req.method.sql, req.path.sql, kept_query(req.query).sql, status.sql])?
+# signing in that did not; `name`, who asked, or the name tried; `from`,
+# where it came from (api.address), "" if that is not known.
+pub def note(db: Db, user: Int?, name: Str, how: Str, from: Str, req: http.Incoming, status: Int) -> () or Error:
+  _ = db.execute("INSERT INTO mdm_auth.audit (user_id, username, how, method, path, query, status, address) VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))",
+    [user.sql, name.sql, how.sql, req.method.sql, req.path.sql, kept_query(req.query).sql, status.sql, from.sql])?
   ()
 
 # The query as it is kept: a ticket, which opens the stream of events for a
@@ -33,17 +35,19 @@ pub struct Row:
   path: Str
   query: Str
   status: Int
+  # where it came from; `None` for a row from before that was kept
+  address: Str?
 
 # The rows, the latest first: `limit` of them, before the row `before` (0
 # for the latest), and only `username`'s when it is given.
 pub def rows(db: Db, username: Str?, before: Int, limit: Int) -> [Row] or Error =
   db.query("""
-    SELECT id, at, user_id, username, how, method, path, query, status FROM mdm_auth.audit
+    SELECT id, at, user_id, username, how, method, path, query, status, address FROM mdm_auth.audit
     WHERE ($1::text IS NULL OR username = $1) AND ($2 = 0 OR id < $2)
     ORDER BY id DESC LIMIT $3
     """, [username.map { |u| u.trim.downcase }.sql, before.sql, limit.sql])?.try_map { |r|
     Ok(Row(id: r.int("id")?, at_ms: r.time_ms("at")?, user_id: r.opt_int("user_id")?, username: r.str("username")?, how: r.str("how")?,
-      method: r.str("method")?, path: r.str("path")?, query: r.str("query")?, status: r.int("status")?))
+      method: r.str("method")?, path: r.str("path")?, query: r.str("query")?, status: r.int("status")?, address: r.opt_str("address")?))
   }
 
 test "a ticket is left out of the query kept, and the rest kept as it was":
