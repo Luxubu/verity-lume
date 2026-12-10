@@ -192,12 +192,14 @@ export interface User {
 }
 
 // A user as an admin's list shows them: added when, and last signed in when;
-// whether they have a password, and are linked to someone at the identity
-// provider (single sign-on).
+// whether they have a password; whether single sign-on may link them by their
+// email (made for it, or allowed it since: `for_sso`); and whether they are
+// linked to someone at the identity provider (`sso`).
 export interface Member extends User {
   created_ms: number
   last_login_ms: number | null
   password: boolean
+  for_sso: boolean
   sso: boolean
 }
 
@@ -391,6 +393,8 @@ export const api = {
   users: () => call<Member[]>('/users'),
   // with no password, the user signs in through single sign-on alone
   addUser: (u: { username: string; password?: string; role: string }) => post<User>('/users', u),
+  // a user made with a password, linked by their email the next time they sign in through single sign-on
+  allowSso: (id: number) => put<null>(`/users/${id}/sso`, {}),
   unlinkSso: (id: number) => del(`/users/${id}/sso`),
   sso: () => call<SsoSetup>('/sso'),
   setRole: (id: number, role: string) => put<User>(`/users/${id}`, { role }),

@@ -35,6 +35,8 @@ const SSO_REFUSED: Record<string, string> = {
   'no-account': 'There is no account for that email address here: ask an admin to add you, with your email as the username.',
   unconfirmed: 'The identity provider has not confirmed that email address is yours.',
   elsewhere: 'The account for that email is linked to someone else at the identity provider: ask an admin.',
+  password: 'The account for that email signs in with its password here: sign in with it, or ask an admin to allow single sign-on for it.',
+  outside: 'That account at the identity provider is not one of the organisation\'s: sign in with your work account.',
   failed: 'Single sign-on did not work: try again, or ask an admin to look at the service\'s log.',
 }
 

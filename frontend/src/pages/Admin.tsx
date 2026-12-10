@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { NavLink } from 'react-router-dom'
-import { Copy, Eye, EyeOff, KeyRound, Link2Off, Pencil, Trash2, UserPlus, Wand2 } from 'lucide-react'
+import { Copy, Eye, EyeOff, KeyRound, Link2, Link2Off, Pencil, Trash2, UserPlus, Wand2 } from 'lucide-react'
 import { api, type Member } from '../api/client'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input'
@@ -131,7 +131,7 @@ function AddUserModal({ onClose }: { onClose: () => void }) {
           <Input value={username} onChange={(e) => setUsername(e.target.value)} placeholder={ssoOnly ? 'e.g. jsmith@example.com' : 'e.g. jsmith'} autoComplete="off" autoFocus required />
           <span className="mt-1 block text-[11px] text-ink-muted">
             Two or more letters, digits, <code>.</code>, <code>_</code>, <code>-</code>, <code>@</code> or <code>+</code>; kept in small letters.
-            {sso.data?.enabled && ' For single sign-on, their work email: it finds this account the first time they sign in.'}
+            {ssoOnly && ' Their work email: it finds this account the first time they sign in.'}
           </span>
         </label>
         {sso.data?.enabled && (
@@ -177,6 +177,11 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
     mutationFn: () => api.unlinkSso(user.id),
     onSuccess: () => { toast({ title: `${user.username} is no longer linked`, description: 'Their sessions are ended. The next to sign in with their email is linked instead.' }); done(); onClose() },
   })
+  const sso = useQuery({ queryKey: ['sso'], queryFn: api.sso, staleTime: Infinity })
+  const allow = useMutation({
+    mutationFn: () => api.allowSso(user.id),
+    onSuccess: () => { toast({ title: `Single sign-on allowed for ${user.username}`, description: 'Their email links them the next time they sign in through it. Their password still works.' }); done(); onClose() },
+  })
   return (
     <Modal
       title={`Edit ${user.username}`}
@@ -198,12 +203,26 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
         {itsMe && <p className="mt-2 text-xs text-ink-muted">This is you: an admin cannot change their own role, so another admin does.</p>}
         {saveRole.error && <div className="mt-2"><Failed error={saveRole.error} /></div>}
       </div>
-      {user.sso && (
+      {(user.sso || sso.data?.enabled) && (
         <div className="border-t border-border pt-4">
           <span className="mb-1.5 block text-xs font-medium text-ink-secondary">Single sign-on</span>
-          <p className="mb-2 text-sm text-ink-secondary">Linked to someone at the identity provider: they sign in there. Unlink when their account there was made anew.</p>
-          <Button variant="secondary" size="sm" onClick={() => unlink.mutate()} disabled={unlink.isPending}><Link2Off className="h-3.5 w-3.5" /> {unlink.isPending ? 'Unlinking…' : 'Unlink'}</Button>
-          {unlink.error && <div className="mt-2"><Failed error={unlink.error} /></div>}
+          {user.sso ? (
+            <>
+              <p className="mb-2 text-sm text-ink-secondary">Linked to someone at the identity provider: they sign in there. Unlink when their account there was made anew.</p>
+              <Button variant="secondary" size="sm" onClick={() => unlink.mutate()} disabled={unlink.isPending}><Link2Off className="h-3.5 w-3.5" /> {unlink.isPending ? 'Unlinking…' : 'Unlink'}</Button>
+              {unlink.error && <div className="mt-2"><Failed error={unlink.error} /></div>}
+            </>
+          ) : user.for_sso ? (
+            <p className="text-sm text-ink-secondary">Not linked yet: the first to sign in at the identity provider with the confirmed email {user.username} is linked to this account.</p>
+          ) : !user.username.includes('@') ? (
+            <p className="text-sm text-ink-secondary">They sign in with their password. Single sign-on finds an account by its username, an email, and theirs is not one.</p>
+          ) : (
+            <>
+              <p className="mb-2 text-sm text-ink-secondary">They sign in with their password: single sign-on links only an account made for it, or allowed it. Allow it once you know {user.username} is their email at the identity provider; the first to sign in there with it is linked to this account.</p>
+              <Button variant="secondary" size="sm" onClick={() => allow.mutate()} disabled={allow.isPending}><Link2 className="h-3.5 w-3.5" /> {allow.isPending ? 'Allowing…' : 'Allow single sign-on'}</Button>
+              {allow.error && <div className="mt-2"><Failed error={allow.error} /></div>}
+            </>
+          )}
         </div>
       )}
       <div className="border-t border-border pt-4">
@@ -235,6 +254,7 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
 export function UsersPage() {
   const { user: me } = useSession()
   const { data, error, isLoading } = useQuery({ queryKey: ['users'], queryFn: api.users })
+  const sso = useQuery({ queryKey: ['sso'], queryFn: api.sso, staleTime: Infinity })
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<Member | null>(null)
   return (
@@ -268,6 +288,7 @@ export function UsersPage() {
                         <span className="font-medium text-ink">{u.username}</span>
                         {u.id === me.id && <span className="text-xs text-ink-muted">you</span>}
                         {u.sso && <span className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200" title="Linked to someone at the identity provider">SSO</span>}
+                        {!u.sso && u.for_sso && sso.data?.enabled && <span className="rounded-md border border-dashed border-sky-300 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700" title="Not linked yet: their email links them the first time they sign in through single sign-on">SSO</span>}
                         {!u.password && <span className="text-xs text-ink-muted" title="Signs in through single sign-on alone">no password</span>}
                       </div>
                     </TableCell>

@@ -52,30 +52,32 @@ pub struct User:
 def user_of(r: Row) -> User or Error = Ok(User(id: r.int("id")?, username: r.str("username")?, role: role(r.str("role")?)?))
 
 # A new user; the password is kept only as its hash. A username may be an
-# email address, as one for single sign-on is: the provider's confirmed
-# email finds the account the first time (`linked`).
+# email address; an account made with a password is linked by it at single
+# sign-on (`linked`) only once an admin allows it (`allow_sso`): until then
+# it signs in with its password.
 pub def add_user(db: Db, username: Str, password: Str, role_name: Str) -> User or Error:
   if password.len < 10:
     return Error("a password has ten characters or more")
-  made(db, username, crypto.hash_password(password)?, role_name)
+  made(db, username, crypto.hash_password(password)?, role_name, false)
 
-# A new user who signs in through single sign-on alone: no password, so
-# none can be guessed; an admin can give them one later.
-pub def add_sso_user(db: Db, username: Str, role_name: Str) -> User or Error = made(db, username, NO_PASSWORD, role_name)
+# A new user who signs in through single sign-on: no password, so none can
+# be guessed; an admin can give them one later. Their username is their
+# email, which the provider's confirmed email finds the first time.
+pub def add_sso_user(db: Db, username: Str, role_name: Str) -> User or Error = made(db, username, NO_PASSWORD, role_name, true)
 
 # What `password_hash` holds for an account with no password: no hash, so
 # no password matches it.
 pub NO_PASSWORD = "!"
 
-def made(db: Db, username: Str, hashed: Str, role_name: Str) -> User or Error:
+def made(db: Db, username: Str, hashed: Str, role_name: Str, for_sso: Bool) -> User or Error:
   name = username.trim.downcase
   if name.len < 2 or not name.chars.all? { |c| c.alnum? or c == "." or c == "_" or c == "-" or c == "@" or c == "+" }:
     return Error("a username is two or more letters, digits, `.`, `_`, `-`, `@` or `+`: a name, or an email address")
   r = role(role_name)?
   row = db.query_opt("""
-    INSERT INTO mdm_auth.app_user (username, password_hash, role) VALUES ($1, $2, $3)
+    INSERT INTO mdm_auth.app_user (username, password_hash, role, for_sso) VALUES ($1, $2, $3, $4)
     ON CONFLICT (username) DO NOTHING RETURNING id, username, role
-    """, [name.sql, hashed.sql, r.name.sql])?
+    """, [name.sql, hashed.sql, r.name.sql, for_sso.sql])?
   user_of(row.or_error("there is a user `#{name}` already")?)
 
 # A user's password made anew: kept only as its hash, as at first, and
@@ -94,8 +96,10 @@ pub def users(db: Db) -> [User] or Error =
   db.query("SELECT id, username, role FROM mdm_auth.app_user ORDER BY username", [])?.try_map(user_of)
 
 # A user as an admin's list shows them, as Verity's does: when they were
-# added, and when they last signed in; and whether they have a password,
-# and are linked to someone at the identity provider (`linked`).
+# added, and when they last signed in; whether they have a password; whether
+# they were made for single sign-on, or allowed it since, and so may be
+# linked by their email; and whether they are linked to someone at the
+# identity provider (`linked`).
 pub struct Member:
   id: Int
   username: Str
@@ -103,15 +107,16 @@ pub struct Member:
   created_ms: Int
   last_login_ms: Int?
   password: Bool
+  for_sso: Bool
   sso: Bool
 
 pub def members(db: Db) -> [Member] or Error =
   db.query("""
-    SELECT id, username, role, created_at, last_login, password_hash <> $1 AS password, sso_subject IS NOT NULL AS sso
+    SELECT id, username, role, created_at, last_login, password_hash <> $1 AS password, for_sso, sso_subject IS NOT NULL AS sso
     FROM mdm_auth.app_user ORDER BY username
     """, [NO_PASSWORD.sql])?.try_map { |r|
     Ok(Member(id: r.int("id")?, username: r.str("username")?, role: role(r.str("role")?)?, created_ms: r.time_ms("created_at")?,
-      last_login_ms: r.opt_time_ms("last_login")?, password: r.bool("password")?, sso: r.bool("sso")?))
+      last_login_ms: r.opt_time_ms("last_login")?, password: r.bool("password")?, for_sso: r.bool("for_sso")?, sso: r.bool("sso")?))
   }
 
 # An admin's: another role for user `id`.
@@ -207,10 +212,15 @@ pub enum Linked:
   Unconfirmed
   # the account with that email is linked to someone else at a provider
   Elsewhere
+  # the account with that email was made with a password, and no admin has
+  # allowed single sign-on for it: it signs in with its password
+  PasswordOnly
 
 # The account linked to `subject` at `issuer`; or, the first time, the one
-# whose username is the email the provider confirmed, linked to them now.
-# Linked, it is theirs whatever their email becomes, and no one else's.
+# made for single sign-on whose username is the email the provider
+# confirmed, linked to them now. Linked, it is theirs whatever their email
+# becomes, and no one else's. An account made with a password is linked by
+# its name only once an admin allows it (`allow_sso`).
 pub def linked(db: Db, issuer: Str, subject: Str, email: Str, confirmed: Bool) -> Linked or Error:
   by_subject = db.query_opt("SELECT id, username, role FROM mdm_auth.app_user WHERE sso_issuer = $1 AND sso_subject = $2", [issuer.sql, subject.sql])?
   match by_subject:
@@ -220,13 +230,27 @@ pub def linked(db: Db, issuer: Str, subject: Str, email: Str, confirmed: Bool) -
     return Ok(Linked.Unconfirmed)
   row = db.query_opt("""
     UPDATE mdm_auth.app_user SET sso_issuer = $1, sso_subject = $2
-    WHERE username = $3 AND sso_subject IS NULL RETURNING id, username, role
+    WHERE username = $3 AND for_sso AND sso_subject IS NULL RETURNING id, username, role
     """, [issuer.sql, subject.sql, email.trim.downcase.sql])?
   match row:
     Some(r) -> Ok(Linked.Found(user_of(r)?))
     None ->
-      there = db.query_opt("SELECT 1 FROM mdm_auth.app_user WHERE username = $1", [email.trim.downcase.sql])?
-      Ok(if there == None: Linked.NoAccount else: Linked.Elsewhere)
+      there = db.query_opt("SELECT for_sso, sso_subject IS NOT NULL AS taken FROM mdm_auth.app_user WHERE username = $1", [email.trim.downcase.sql])?
+      match there:
+        None -> Ok(Linked.NoAccount)
+        Some(t) ->
+          # made for it, and not linked a moment ago: linked since, by another
+          made_for = t.bool("for_sso")?
+          taken = t.bool("taken")?
+          Ok(if made_for or taken: Linked.Elsewhere else: Linked.PasswordOnly)
+
+# An admin's: user `id` may be linked by their email the next time they
+# sign in through single sign-on, as an account made for it is: for one
+# made with a password, once the admin knows that email at the provider is
+# theirs. A password they have still signs them in.
+pub def allow_sso(db: Db, id: Int) -> Bool or Error:
+  n = db.execute("UPDATE mdm_auth.app_user SET for_sso = true WHERE id = $1", [id.sql])?
+  Ok(n > 0)
 
 # An admin's: user `id` no longer linked to anyone at the provider, so the
 # next to sign in there with the account's email is linked to it instead:

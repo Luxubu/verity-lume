@@ -28,6 +28,9 @@
 #                                        their email
 #   lume run -- user password <name>     a user's password made anew, as for
 #                                        `add`; their sessions are ended
+#   lume run -- user sso <name>          a user made with a password, linked
+#                                        by their email the next time they
+#                                        sign in through single sign-on
 #   lume run -- user list                the users
 #
 # The database is LUME_PG_URL's; everything goes in its schema `mdm`. SSNs
@@ -157,10 +160,11 @@ def provided(s: Sso, req: http.Incoming) -> http.Reply:
     _ -> http.reply(404, "")
 
 # What the check's provider's token says of someone: from it, for the
-# check's service, good for five minutes.
+# check's service, good for five minutes; of the organisation's Workspace,
+# as Google's would say.
 def claims_for(s: Sso, sub: Str, email: Str, confirmed: Bool) -> [(Str, Json)] =
   [("iss", s.issuer.to_json), ("aud", CHECK_CLIENT.to_json), ("sub", sub.to_json), ("email", email.to_json),
-   ("email_verified", confirmed.to_json), ("iat", Time.now.to_json), ("exp", (Time.now + 300).to_json)]
+   ("email_verified", confirmed.to_json), ("hd", s.hosted_domains[0].or("").to_json), ("iat", Time.now.to_json), ("exp", (Time.now + 300).to_json)]
 
 def claimed(claims: [(Str, Json)], key: Str, value: Json) -> [(Str, Json)] = claims.reject { |k, _| k == key }.to_list + [(key, value)]
 
@@ -206,11 +210,17 @@ def sso_answer(r: http.Response or Error) -> Str:
       kept = cookie_set(r, sso.STATE_COOKIE).map { |c| if c.contains?("Max-Age=0"): ", the sign-in's cookie cleared" else: ", the sign-in's cookie kept" }.or("")
       "#{x.status} #{said}#{role}#{if cookie_value(r, auth.SESSION_COOKIE).empty?: "" else: ", a session"}#{kept}"
 
-# What an admin's list says of a user: a password, and linked to someone
-# at the provider.
+# What an admin's list says of a user: a password; whether single sign-on
+# may link them by their email; and whether they are linked to someone at
+# the provider.
 def member_line(r: http.Response or Error, name: Str) -> Str =
   r.ok.and_then { |x| x.json.ok }.and_then { |j| j.items.find { |m| m.get("username").and_then { |v| v.str } == Some(name) } }
-    .map { |m| "#{name}: a password #{shown_part(m, "password")}, linked #{shown_part(m, "sso")}" }.or("#{name}: not listed")
+    .map { |m| "#{name}: a password #{shown_part(m, "password")}, for single sign-on #{shown_part(m, "for_sso")}, linked #{shown_part(m, "sso")}" }.or("#{name}: not listed")
+
+# A user's id in an admin's list, by name: 0 if they are not in it.
+def member_id(r: http.Response or Error, name: Str) -> Int =
+  r.ok.and_then { |x| x.json.ok }.and_then { |j| j.items.find { |m| m.get("username").and_then { |v| v.str } == Some(name) } }
+    .and_then { |m| m.get("id") }.and_then { |v| v.int }.or(0)
 
 # --- the check's client ------------------------------------------------------
 
@@ -633,7 +643,7 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   (to, _) = sso_begun(api_)
   q = http.parse_form(to.split("?").to_list[1].or("")).or([])
   # the way back named without the port, which differs from run to run
-  asked = ["response_type", "client_id", "redirect_uri", "scope", "code_challenge_method"]
+  asked = ["response_type", "client_id", "redirect_uri", "scope", "code_challenge_method", "hd"]
     .map { |k| "#{k}=#{http.value(q, k).map { |v| if v == single.redirect: "<the service>/api/sso/callback" else: v }.or("none")}" }.join(", ")
   fresh = ["state", "nonce", "code_challenge"].map { |k| "#{k} #{http.value(q, k).map { |v| v.len >= 32 }.or(false)}" }.join(", ")
   seen.push("GET /api/sso/start, as JSON\n  -> #{begun.map { |r| r.status }.or(0)}, to the provider's #{if to.starts_with?("#{single.issuer}/authorize?"): "/authorize" else: to}: #{asked}; made afresh, long enough: #{fresh}\n  the sign-in's cookie: #{cookie_set(begun, sso.STATE_COOKIE).map { |c| c.split("; ").skip(1).join("; ") }.or("none")}")
@@ -647,7 +657,9 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push("GET /api/sso/callback, someone else at the provider with check-sso@example.com's email\n  -> #{sso_tried(api_, claims_for(single, "check-sub-2", "check-sso@example.com", true), "").0}")
   seen.push("GET /api/sso/callback, an email no account has\n  -> #{sso_tried(api_, claims_for(single, "check-sub-3", "check-nobody@example.com", true), "").0}")
   seen.push("GET /api/sso/callback, check-pw@example.com, the email not confirmed\n  -> #{sso_tried(api_, claims_for(single, "check-sub-4", "check-pw@example.com", false), "").0}")
-  seen.push("GET /api/sso/callback, check-pw@example.com, confirmed\n  -> #{sso_tried(api_, claims_for(single, "check-sub-4", "check-pw@example.com", true), "").0}")
+  seen.push("GET /api/sso/callback, check-pw@example.com, an account made with a password, confirmed\n  -> #{sso_tried(api_, claims_for(single, "check-sub-4", "check-pw@example.com", true), "").0}")
+  seen.push("GET /api/sso/callback, check-sso@example.com, linked, whose account at the provider is of another Workspace now\n  -> #{sso_tried(api_, claimed(ada, "hd", "elsewhere.example".to_json), "").0}")
+  seen.push("GET /api/sso/callback, an email of another domain than the organisation's, confirmed\n  -> #{sso_tried(api_, claims_for(single, "check-sub-5", "check-sso@elsewhere.example", true), "").0}")
   seen.push("GET /api/sso/callback, a token with another sign-in's nonce\n  -> #{sso_tried(api_, ada, "nonce").0}")
   seen.push("GET /api/sso/callback, a token for another service\n  -> #{sso_tried(api_, claimed(ada, "aud", "another-client".to_json), "").0}")
   seen.push("GET /api/sso/callback, a token from another issuer\n  -> #{sso_tried(api_, claimed(ada, "iss", "https://another.example".to_json), "").0}")
@@ -662,11 +674,16 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push("POST /api/login, check-sso@example.com, who has no password, with one\n  -> #{tried(login, "check-sso@example.com", "any password at all")}")
   listed = as_(session, "GET", "#{api_}/users").send
   seen.push("GET /api/users\n  -> #{member_line(listed, "check-sso@example.com")}\n  -> #{member_line(listed, "check-pw@example.com")}")
-  sso_id = listed.ok.and_then { |x| x.json.ok }.and_then { |j| j.items.find { |m| m.get("username").and_then { |v| v.str } == Some("check-sso@example.com") } }.and_then { |m| m.get("id") }.and_then { |v| v.int }.or(0)
+  sso_id = member_id(listed, "check-sso@example.com")
   seen.push(line("DELETE /api/users/<check-sso@example.com>/sso", as_(session, "DELETE", "#{api_}/users/#{sso_id}/sso").send))
   seen.push(me_line("GET /api/me, in the session single sign-on began, after", as_(sso_session, "GET", "#{api_}/me").send))
   seen.push("GET /api/sso/callback, the one with check-sso@example.com's email who was refused before\n  -> #{sso_tried(api_, claims_for(single, "check-sub-2", "check-sso@example.com", true), "").0}")
   seen.push("GET /api/sso/callback, the first, now\n  -> #{sso_tried(api_, ada, "").0}")
+  # an account made with a password, which an admin lets single sign-on link
+  seen.push(line("PUT /api/users/<check-pw@example.com>/sso, single sign-on allowed", as_(session, "PUT", "#{api_}/users/#{member_id(listed, "check-pw@example.com")}/sso").send))
+  seen.push(line("PUT /api/users/<no one>/sso", as_(session, "PUT", "#{api_}/users/987654321/sso").send))
+  seen.push("GET /api/sso/callback, check-pw@example.com, single sign-on allowed now\n  -> #{sso_tried(api_, claims_for(single, "check-sub-4", "check-pw@example.com", true), "").0}")
+  seen.push("GET /api/users, after\n  -> #{member_line(as_(session, "GET", "#{api_}/users").send, "check-pw@example.com")}")
   seen.push(me_line("POST /api/users, a user with no password", post_as(session, "#{api_}/users", json.obj([("username", "check-new@example.com".to_json), ("role", "viewer".to_json)]))))
   seen.push(audit_lines("GET /api/audit, single sign-on's rows", as_(session, "GET", "#{api_}/audit?limit=500").send, since, ["sso"]))
   idp.close
@@ -690,11 +707,16 @@ def users(db: Db, args: [Str]) -> () or Error:
       password = given.or(crypto.token(12))
       u = auth.set_password(db, name, password)?
       puts "a new password for #{u.username}#{if given == None: ": #{password} (shown this once)" else: ""}; their sessions are ended"
+    ["sso", name] ->
+      wanted = name.trim.downcase
+      m = auth.members(db)?.find { |x| x.username == wanted }.or_error("there is no user `#{wanted}`")?
+      _ = auth.allow_sso(db, m.id)?
+      puts(if m.sso: "#{m.username} is linked already: they sign in through single sign-on" else: "#{m.username} is linked by their email the next time they sign in through single sign-on")
     ["list"] ->
       for u in auth.users(db)?:
         puts "#{u.username.pad_right(20)} #{u.role.name}"
     _ ->
-      warn "usage: verity-lume user add <name> <role> [--sso]  |  user password <name>  |  user list"
+      warn "usage: verity-lume user add <name> <role> [--sso]  |  user password <name>  |  user sso <name>  |  user list"
       Env.exit(2)
   ()
 
@@ -811,7 +833,8 @@ async def main -> () or Error:
       # the check's identity provider, on a port of its own
       idp = http.listen("127.0.0.1:0")?.whole_bodies(WHOLE)
       single = Sso(issuer: "http://#{idp.address}", client_id: CHECK_CLIENT, client_secret: CHECK_CLIENT_SECRET,
-        redirect: "http://#{server.address}/api/sso/callback", label: "the check's provider", post: false)
+        redirect: "http://#{server.address}/api/sso/callback", label: "the check's provider", post: false,
+        email_domains: ["example.com"], hosted_domains: ["example.com"])
       providing = spawn: await provider(idp, single)
       start = feed.newest(db)?
       watching = spawn: await watch("http://#{server.address}", admin_pw, start)
