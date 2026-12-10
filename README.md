@@ -296,14 +296,72 @@ once, sent as `X-API-Key: vl_...`; or a session's token as
 `Authorization: Bearer ...`. Users, sessions and keys are in the schema
 `mdm_auth`, which loading the records leaves alone.
 
+## Single sign-on
+
+People can sign in through their organisation's identity provider — any
+that speaks OpenID Connect: Okta, Google, Keycloak, Auth0 — as well as with
+a password here, or instead of one. These settings turn it on:
+
+| | |
+|---|---|
+| `VERITY_OIDC_ISSUER` | the provider's issuer, as its `/.well-known/openid-configuration` names it: `https://accounts.google.com`, `https://<org>.okta.com`, `https://<host>/realms/<realm>` |
+| `VERITY_OIDC_CLIENT_ID` | the client id the provider gave the service |
+| `VERITY_OIDC_CLIENT_SECRET` | the client's secret: a secret, so `fly secrets set`, never `fly.toml` |
+| `VERITY_OIDC_REDIRECT_URL` | where the provider sends people back, registered there too: the service's own address and `/api/sso/callback` |
+| `VERITY_OIDC_LABEL` | the button's words, *Sign in with …*; `single sign-on` unless set |
+| `VERITY_OIDC_CLIENT_AUTH` | `post` for a provider that wants the secret in the form; unset, it goes in a Basic header, where the provider takes one |
+
+The first four all, or none: given some, the service will not start. The
+issuer and the address sent back to are `https`, but for the machine's own
+(`localhost`, `127.0.0.1`), to try it. The provider is asked for its
+settings at each sign-in, so a change there needs no restart.
+
+**Who may sign in** is still an admin's to say: someone an admin has
+added, with their work email for the username — on the app's *Users* page,
+ticking *Signs in with … only* for an account with no password here, or
+`lume run -- user add jsmith@example.com viewer --sso`. The first time they
+sign in, the account named by the email the provider has confirmed is
+theirs is linked to them: to the provider's own id for them, not the email,
+so from then on it is theirs whatever their email becomes, and no one
+else's — someone given that email later is refused. Someone with no
+account is refused, and none is made for them. An account can have a
+password too; one with none can be given one later, and one with none
+cannot sign in with a password. Someone whose account at the provider was
+made anew is unlinked by an admin (*Edit*, *Unlink*, or
+`DELETE /api/users/<id>/sso`), which ends their sessions; the next to sign
+in with the account's email is linked to it instead.
+
+**What is checked**: the sign-in is OpenID Connect's code flow, with PKCE
+(S256), a `state` tied to the browser by a signed cookie good for ten
+minutes, and a `nonce`. The ID token comes straight from the provider's
+token endpoint, over TLS, for the client's secret, so — as OpenID Connect
+allows — its signature is not checked again; its issuer, audience (`aud`,
+and `azp`), expiry, time of issue and nonce are, with a minute's leeway for
+clocks. Its email must be confirmed, `email_verified` true: a provider that
+does not say so is refused at the first sign-in — Microsoft Entra ID among
+them, as it sends `xms_edov`, a domain's owner confirmed, instead.
+
+A sign-in refused is told why on the sign-in page, in a word — no account,
+not confirmed, linked to someone else, cancelled at the provider, too slow,
+or failed — and nothing more; it is logged as a warning with the reason,
+and kept in the audit, naming the email the provider gave.
+
+**To try it** with a provider for nothing: Google — in the Google Cloud
+console, an OAuth client of the type *Web application*, with the address
+sent back to among its redirect URIs; the issuer is
+`https://accounts.google.com`. Or Keycloak, run on a machine of your own:
+a client with *Client authentication* on, and its users' emails marked
+verified.
+
 ## Who asked for what: the audit
 
 Every request to the API by someone signed in, and every try at signing
 in, is a row in `mdm_auth.audit`: who asked, how they were known (`session`,
-`key`, `ticket`, or `sign-in`), where from (the client's address, as the
-limit on signing in takes it), the method, path and query, the status
-they were answered with, and when. A try that failed names the name tried,
-with no user. A ticket's own text is left out of the query kept.
+`key`, `ticket`, `sign-in`, or `sso` for single sign-on), where from (the
+client's address, as the limit on signing in takes it), the method, path
+and query, the status they were answered with, and when. A try that failed names the name tried,
+with no user. A ticket's own text is left out of the query kept, and so
+are a single sign-on's `code` and `state`.
 
 The row is written before the answer is sent, and an answer whose row
 cannot be written is not sent: the request is answered `503`, so no one

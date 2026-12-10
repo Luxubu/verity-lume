@@ -191,10 +191,20 @@ export interface User {
   role: 'admin' | 'steward' | 'viewer'
 }
 
-// A user as an admin's list shows them: added when, and last signed in when.
+// A user as an admin's list shows them: added when, and last signed in when;
+// whether they have a password, and are linked to someone at the identity
+// provider (single sign-on).
 export interface Member extends User {
   created_ms: number
   last_login_ms: number | null
+  password: boolean
+  sso: boolean
+}
+
+// Whether single sign-on is set up, and the words for its button.
+export interface SsoSetup {
+  enabled: boolean
+  label: string
 }
 
 export interface ApiKey {
@@ -379,7 +389,10 @@ export const api = {
   login: (username: string, password: string) => post<User>('/login', { username, password }),
   logout: () => call<null>('/logout', { method: 'POST' }),
   users: () => call<Member[]>('/users'),
-  addUser: (u: { username: string; password: string; role: string }) => post<User>('/users', u),
+  // with no password, the user signs in through single sign-on alone
+  addUser: (u: { username: string; password?: string; role: string }) => post<User>('/users', u),
+  unlinkSso: (id: number) => del(`/users/${id}/sso`),
+  sso: () => call<SsoSetup>('/sso'),
   setRole: (id: number, role: string) => put<User>(`/users/${id}`, { role }),
   resetPassword: (id: number, password: string) => post<null>(`/users/${id}/password`, { password }),
   removeUser: (id: number) => del(`/users/${id}`),

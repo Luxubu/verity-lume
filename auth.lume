@@ -51,15 +51,27 @@ pub struct User:
 
 def user_of(r: Row) -> User or Error = Ok(User(id: r.int("id")?, username: r.str("username")?, role: role(r.str("role")?)?))
 
-# A new user; the password is kept only as its hash.
+# A new user; the password is kept only as its hash. A username may be an
+# email address, as one for single sign-on is: the provider's confirmed
+# email finds the account the first time (`linked`).
 pub def add_user(db: Db, username: Str, password: Str, role_name: Str) -> User or Error:
-  name = username.trim.downcase
-  if name.len < 2 or not name.chars.all? { |c| c.alnum? or c == "." or c == "_" or c == "-" }:
-    return Error("a username is two or more letters, digits, `.`, `_` or `-`")
   if password.len < 10:
     return Error("a password has ten characters or more")
+  made(db, username, crypto.hash_password(password)?, role_name)
+
+# A new user who signs in through single sign-on alone: no password, so
+# none can be guessed; an admin can give them one later.
+pub def add_sso_user(db: Db, username: Str, role_name: Str) -> User or Error = made(db, username, NO_PASSWORD, role_name)
+
+# What `password_hash` holds for an account with no password: no hash, so
+# no password matches it.
+pub NO_PASSWORD = "!"
+
+def made(db: Db, username: Str, hashed: Str, role_name: Str) -> User or Error:
+  name = username.trim.downcase
+  if name.len < 2 or not name.chars.all? { |c| c.alnum? or c == "." or c == "_" or c == "-" or c == "@" or c == "+" }:
+    return Error("a username is two or more letters, digits, `.`, `_`, `-`, `@` or `+`: a name, or an email address")
   r = role(role_name)?
-  hashed = crypto.hash_password(password)?
   row = db.query_opt("""
     INSERT INTO mdm_auth.app_user (username, password_hash, role) VALUES ($1, $2, $3)
     ON CONFLICT (username) DO NOTHING RETURNING id, username, role
@@ -82,17 +94,24 @@ pub def users(db: Db) -> [User] or Error =
   db.query("SELECT id, username, role FROM mdm_auth.app_user ORDER BY username", [])?.try_map(user_of)
 
 # A user as an admin's list shows them, as Verity's does: when they were
-# added, and when they last signed in.
+# added, and when they last signed in; and whether they have a password,
+# and are linked to someone at the identity provider (`linked`).
 pub struct Member:
   id: Int
   username: Str
   role: Role
   created_ms: Int
   last_login_ms: Int?
+  password: Bool
+  sso: Bool
 
 pub def members(db: Db) -> [Member] or Error =
-  db.query("SELECT id, username, role, created_at, last_login FROM mdm_auth.app_user ORDER BY username", [])?.try_map { |r|
-    Ok(Member(id: r.int("id")?, username: r.str("username")?, role: role(r.str("role")?)?, created_ms: r.time_ms("created_at")?, last_login_ms: r.opt_time_ms("last_login")?))
+  db.query("""
+    SELECT id, username, role, created_at, last_login, password_hash <> $1 AS password, sso_subject IS NOT NULL AS sso
+    FROM mdm_auth.app_user ORDER BY username
+    """, [NO_PASSWORD.sql])?.try_map { |r|
+    Ok(Member(id: r.int("id")?, username: r.str("username")?, role: role(r.str("role")?)?, created_ms: r.time_ms("created_at")?,
+      last_login_ms: r.opt_time_ms("last_login")?, password: r.bool("password")?, sso: r.bool("sso")?))
   }
 
 # An admin's: another role for user `id`.
@@ -113,7 +132,10 @@ pub def reset_password(db: Db, id: Int, password: Str) -> User or Error:
 # theirs is ended; `keep`, the session the change was made in, stays.
 pub def change_password(db: Db, u: User, current: Str, new: Str, keep: Str?) -> () or Error:
   row = db.query_one("SELECT password_hash FROM mdm_auth.app_user WHERE id = $1", [u.id.sql])?
-  if not crypto.verify_password(current, row.str("password_hash")?):
+  stored = row.str("password_hash")?
+  if stored == NO_PASSWORD:
+    return Error("you sign in through single sign-on and have no password here: an admin can give you one")
+  if not crypto.verify_password(current, stored):
     return Error("the current password is not right")
   if new.len < 10:
     return Error("a password has ten characters or more")
@@ -163,12 +185,57 @@ pub def log_in(db: Db, username: Str, password: Str, from: Str) -> SignedIn or E
   user = match found:
     Some(u) -> u
     None -> return Ok(SignedIn.Wrong)
+  Ok(SignedIn.In(token: session(db, user)?, user: user))
+
+# A session begun for a user who has shown who they are, by a password or
+# through single sign-on: the token to hand the browser, kept only as its
+# hash.
+pub def session(db: Db, user: User) -> Str or Error:
   _ = db.execute("UPDATE mdm_auth.app_user SET last_login = now() WHERE id = $1", [user.id.sql])?
   token = crypto.token(32)
   db.execute("INSERT INTO mdm_auth.session (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))",
     [crypto.sha256(token).sql, user.id.sql, SESSION_SECONDS.sql])?
   db.execute("DELETE FROM mdm_auth.session WHERE expires_at < now()", [])?
-  Ok(SignedIn.In(token: token, user: user))
+  Ok(token)
+
+# Who someone signed in at the identity provider is here (sso.lume).
+pub enum Linked:
+  Found(user: User)
+  # no account has that email for its username: an admin makes one first
+  NoAccount
+  # the provider has not confirmed the email is theirs, or gave none
+  Unconfirmed
+  # the account with that email is linked to someone else at a provider
+  Elsewhere
+
+# The account linked to `subject` at `issuer`; or, the first time, the one
+# whose username is the email the provider confirmed, linked to them now.
+# Linked, it is theirs whatever their email becomes, and no one else's.
+pub def linked(db: Db, issuer: Str, subject: Str, email: Str, confirmed: Bool) -> Linked or Error:
+  by_subject = db.query_opt("SELECT id, username, role FROM mdm_auth.app_user WHERE sso_issuer = $1 AND sso_subject = $2", [issuer.sql, subject.sql])?
+  match by_subject:
+    Some(r) -> return Ok(Linked.Found(user_of(r)?))
+    None -> ()
+  if email.empty? or not confirmed:
+    return Ok(Linked.Unconfirmed)
+  row = db.query_opt("""
+    UPDATE mdm_auth.app_user SET sso_issuer = $1, sso_subject = $2
+    WHERE username = $3 AND sso_subject IS NULL RETURNING id, username, role
+    """, [issuer.sql, subject.sql, email.trim.downcase.sql])?
+  match row:
+    Some(r) -> Ok(Linked.Found(user_of(r)?))
+    None ->
+      there = db.query_opt("SELECT 1 FROM mdm_auth.app_user WHERE username = $1", [email.trim.downcase.sql])?
+      Ok(if there == None: Linked.NoAccount else: Linked.Elsewhere)
+
+# An admin's: user `id` no longer linked to anyone at the provider, so the
+# next to sign in there with the account's email is linked to it instead:
+# for someone whose account at the provider was made anew. Their sessions
+# are ended.
+pub def unlink(db: Db, id: Int) -> Bool or Error:
+  n = db.execute("UPDATE mdm_auth.app_user SET sso_issuer = NULL, sso_subject = NULL WHERE id = $1", [id.sql])?
+  _ = db.execute("DELETE FROM mdm_auth.session WHERE user_id = $1", [id.sql])? if n > 0
+  Ok(n > 0)
 
 # A name's password checked, unless it was got wrong too often of late, or
 # too many came from where this try did: the user, if it was right, the
@@ -185,9 +252,11 @@ def check(tx: Db, name: Str, from: Str, password: Str) -> (User?, Int, Bool) or 
   if for_name > 0 or for_from > 0:
     return Ok((None, for_name.max(for_from), for_from > for_name))
   row = tx.query_opt("SELECT id, username, role, password_hash FROM mdm_auth.app_user WHERE username = $1", [name.sql])?
-  # with no such user, a hash is still checked, so the time tells nothing
-  stored = row.and_then { |r| r.str("password_hash").ok }.or(DECOY)
-  if not crypto.verify_password(password, stored) or row == None:
+  # with no such user, or one with no password, a hash is still checked,
+  # so the time tells nothing
+  kept = row.and_then { |r| r.str("password_hash").ok }.or(NO_PASSWORD)
+  stored = if kept == NO_PASSWORD: DECOY else: kept
+  if not crypto.verify_password(password, stored) or kept == NO_PASSWORD:
     _ = tx.execute("INSERT INTO mdm_auth.login_failure (username, address) VALUES ($1, NULLIF($2, ''))", [name.sql, from.sql])?
     return Ok((None, 0, false))
   _ = tx.execute("DELETE FROM mdm_auth.login_failure WHERE username = $1 OR at < now() - make_interval(secs => $2)", [name.sql, TRIES_SECONDS.sql])?

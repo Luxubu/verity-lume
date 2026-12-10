@@ -1,0 +1,373 @@
+# sso.lume — signing in through an identity provider, by OpenID Connect:
+# Google, Okta, Keycloak, Auth0 and the like. The service is a confidential
+# client of the provider, with a secret of its own, and uses the
+# authorization code flow with PKCE.
+#
+# 1. `GET /api/sso/start` asks the provider where to send the browser
+#    (its discovery document), and sends it there with a `state`, a
+#    `nonce` and a PKCE challenge made afresh. The three, and the PKCE
+#    verifier, are kept in a cookie signed with the service's secret, for
+#    ten minutes: nothing is stored for a sign-in that is never finished.
+# 2. The person signs in at the provider, which sends the browser back to
+#    `GET /api/sso/callback` with a code and the `state`.
+# 3. The callback checks the `state` against the cookie's, trades the code,
+#    with the verifier and the service's secret, for an ID token straight
+#    from the provider's token endpoint, and checks the token: who issued
+#    it, that it is for this service, that it has not expired, and that its
+#    `nonce` is the one sent. The token comes over TLS from the provider
+#    itself, not through the browser, so its signature need not be checked
+#    (OpenID Connect Core 3.1.3.7).
+#
+# Who the person is: an account an admin has made, never one made here. The
+# first time, the account whose username is the email the provider has
+# confirmed (auth.linked); after that, the provider's own name for them,
+# `sub`, which stays when their email changes.
+
+import http
+import json
+import json.Json
+import crypto
+
+# The provider and this service's place with it, from the settings
+# VERITY_OIDC_ISSUER, _CLIENT_ID, _CLIENT_SECRET and _REDIRECT_URL;
+# VERITY_OIDC_LABEL for the sign-in page's button, and
+# VERITY_OIDC_CLIENT_AUTH=post for a provider that takes the secret in the
+# form, not in a header.
+pub struct Sso:
+  # the provider's issuer, exactly as its discovery document says it:
+  # `https://accounts.google.com`
+  issuer: Str
+  client_id: Str
+  client_secret: Str
+  # where the provider sends the browser back: this service's
+  # `/api/sso/callback`, as the provider was told it
+  redirect: Str
+  # the button's words: "Sign in with <label>"
+  label: Str
+  # the secret shown in the form (`client_secret_post`), not in an
+  # `Authorization: Basic` header, as the provider was told for this
+  # service: Okta, say, takes it only the one way it was set up with
+  post: Bool
+
+# The cookie a sign-in is kept in while the person is at the provider, and
+# for how long.
+pub STATE_COOKIE = "verity_sso"
+pub STATE_SECONDS = 10 * 60
+
+# How far a token's times may be from this machine's clock.
+pub SKEW_SECONDS = 60
+
+# What a sign-in asks the provider for: who the person is, and their email.
+pub SCOPE = "openid email profile"
+
+# The settings, all four or none: `None` with none, and single sign-on off;
+# an `Error` that names what is missing with some, or with a provider or a
+# way back reached without TLS but on this machine.
+pub def from_settings(issuer: Str?, client_id: Str?, secret: Str?, redirect: Str?, label: Str?, auth: Str?) -> Sso? or Error:
+  given = [("VERITY_OIDC_ISSUER", issuer), ("VERITY_OIDC_CLIENT_ID", client_id), ("VERITY_OIDC_CLIENT_SECRET", secret), ("VERITY_OIDC_REDIRECT_URL", redirect)]
+    .map { |n, v| (n, v.map { |x| x.trim }.or("")) }.to_list
+  missing = given.filter { |_, v| v.empty? }.map { |n, _| n }.to_list
+  if missing.len == given.len:
+    return Ok(None)
+  if not missing.empty?:
+    return Error("single sign-on wants all four of VERITY_OIDC_ISSUER, _CLIENT_ID, _CLIENT_SECRET and _REDIRECT_URL: #{missing.join(", ")} not set")
+  iss = given[0].map { |p| p.1 }.or("")
+  back = given[3].map { |p| p.1 }.or("")
+  if not safe?(iss):
+    return Error("VERITY_OIDC_ISSUER, #{iss}, is not https: a provider is reached only by TLS, but on this machine")
+  if not safe?(back):
+    return Error("VERITY_OIDC_REDIRECT_URL, #{back}, is not https: the browser comes back with its code only by TLS, but on this machine")
+  if not back.ends_with?("/api/sso/callback"):
+    return Error("VERITY_OIDC_REDIRECT_URL, #{back}, is not this service's /api/sso/callback")
+  name = label.map { |l| l.trim }.or("")
+  way = auth.map { |a| a.trim.downcase }.or("")
+  if not ["", "basic", "client_secret_basic", "post", "client_secret_post"].contains?(way):
+    return Error("VERITY_OIDC_CLIENT_AUTH is `basic` or `post`, not #{way}")
+  Ok(Some(Sso(issuer: iss, client_id: given[1].map { |p| p.1 }.or(""), client_secret: given[2].map { |p| p.1 }.or(""), redirect: back,
+    label: if name.empty?: "single sign-on" else: name, post: way.ends_with?("post"))))
+
+pub def from_env -> Sso? or Error =
+  from_settings(Env.get("VERITY_OIDC_ISSUER"), Env.get("VERITY_OIDC_CLIENT_ID"), Env.get("VERITY_OIDC_CLIENT_SECRET"),
+    Env.get("VERITY_OIDC_REDIRECT_URL"), Env.get("VERITY_OIDC_LABEL"), Env.get("VERITY_OIDC_CLIENT_AUTH"))
+
+# A URL reached by TLS, or on this machine, where there is none to listen in.
+pub def safe?(url: Str) -> Bool:
+  if url.starts_with?("https://"):
+    return true
+  if not url.starts_with?("http://"):
+    return false
+  # the host, and its port, run to the path, the query or the fragment; and
+  # the whole of it is compared, as what is before an `@` is a user's name,
+  # `http://localhost:@evil.example` evil.example's
+  rest = url.slice(7, url.len - 7)
+  var cut = rest.len
+  for mark in ["/", "?", "#"]:
+    match rest.index_of(mark):
+      Some(i) -> cut = i if i < cut
+      None -> ()
+  host = rest.slice(0, cut)
+  ["localhost", "127.0.0.1", "[::1]"].any? { |own| host == own or (host.starts_with?("#{own}:") and host.slice(own.len + 1, host.len - own.len - 1).digit?) }
+
+# ---- the provider -------------------------------------------------------------
+
+# Where the provider signs people in and trades codes for tokens, from its
+# discovery document, and how the service's secret is shown to it: in an
+# `Authorization: Basic` header, the default, or in the form, where the
+# settings say so or the provider takes it no other way.
+pub struct Provider:
+  authorization: Str
+  token: Str
+  basic: Bool
+
+pub def discover(s: Sso) -> Provider or Error:
+  base = if s.issuer.ends_with?("/"): s.issuer.slice(0, s.issuer.len - 1) else: s.issuer
+  url = "#{base}/.well-known/openid-configuration"
+  r = http.request("GET", url).timeout(10000).send.map_error { |e| Error("the provider's discovery document, #{url}: #{e.message}") }?
+  if not r.ok?:
+    return Error("the provider's discovery document, #{url}, answered #{r.status}")
+  provider_of(s, r.json?)
+
+pub def provider_of(s: Sso, d: Json) -> Provider or Error:
+  said = d.need_str("issuer")?
+  if said != s.issuer:
+    return Error("the provider calls itself #{said}, not #{s.issuer}: set VERITY_OIDC_ISSUER to what it says")
+  authorization = d.need_str("authorization_endpoint")?
+  token = d.need_str("token_endpoint")?
+  for e in [authorization, token]:
+    return Error("the provider's #{e} is not https") if not safe?(e)
+  ways = d.get("token_endpoint_auth_methods_supported").map { |m| m.items.map { |x| x.str.or("") }.to_list }.or(["client_secret_basic"])
+  if not ways.contains?("client_secret_basic") and not ways.contains?("client_secret_post"):
+    return Error("the provider takes a client's secret neither in a header nor in the form: #{ways.join(", ")}")
+  Ok(Provider(authorization: authorization, token: token, basic: not s.post and ways.contains?("client_secret_basic")))
+
+# ---- the way there ----------------------------------------------------------
+
+# A sign-in begun: where to send the browser, and the cookie to keep while
+# it is away.
+pub struct Begun:
+  url: Str
+  cookie: Str
+
+# What the cookie keeps: the `state` the provider sends back, the `nonce`
+# its token must hold, and the PKCE verifier the code is traded with.
+pub struct Pending:
+  state: Str
+  nonce: Str
+  verifier: Str
+
+pub def begin(s: Sso, p: Provider, secret: Str) -> Begun:
+  kept = Pending(state: crypto.token(24), nonce: crypto.token(24), verifier: crypto.token(32))
+  url = http.request("GET", p.authorization).with_query([
+    ("response_type", "code"), ("client_id", s.client_id), ("redirect_uri", s.redirect), ("scope", SCOPE),
+    ("state", kept.state), ("nonce", kept.nonce), ("code_challenge", challenge(kept.verifier)), ("code_challenge_method", "S256"),
+  ]).url
+  # each is URL-safe base64, which holds no `:`
+  Begun(url: url, cookie: crypto.sign_until(secret, "sso:#{kept.state}:#{kept.nonce}:#{kept.verifier}", Time.now + STATE_SECONDS))
+
+# The sign-in a cookie keeps, if it is the service's, and not ten minutes old.
+pub def pending(secret: Str, cookie: Str) -> Pending or Error:
+  parts = crypto.unsign(secret, cookie)?.split(":").to_list
+  match parts:
+    ["sso", state, nonce, verifier] -> Ok(Pending(state: state, nonce: nonce, verifier: verifier))
+    _ -> Error("not a sign-in's cookie")
+
+# PKCE's S256: the verifier's SHA-256, in URL-safe base64.
+pub def challenge(verifier: Str) -> Str = base64url_of_hex(crypto.sha256(verifier))
+
+B64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+# The bytes hex digits spell, in URL-safe base64 without padding.
+pub def base64url_of_hex(hex: Str) -> Str:
+  bytes = (0...(hex.len / 2)).map { |i| digit(hex.slice(2 * i, 1)) * 16 + digit(hex.slice(2 * i + 1, 1)) }.to_list
+  var out = ""
+  var i = 0
+  while i < bytes.len:
+    left = bytes.len - i
+    n = bytes[i].or(0) * 65536 + bytes[i + 1].or(0) * 256 + bytes[i + 2].or(0)
+    count = if left >= 3: 4 else: left + 1
+    for k in 0...count:
+      out += B64URL.slice((n / [262144, 4096, 64, 1][k].or(1)) % 64, 1)
+    i += 3
+  out
+
+def digit(c: Str) -> Int = "0123456789abcdef".index_of(c.downcase).or(0)
+
+# ---- the way back -------------------------------------------------------------
+
+# A code traded for the provider's ID token, at its token endpoint.
+pub def trade(s: Sso, p: Provider, code: Str, verifier: Str) -> Str or Error:
+  form = [("grant_type", "authorization_code"), ("code", code), ("redirect_uri", s.redirect), ("code_verifier", verifier)]
+  asked = http.request("POST", p.token).timeout(10000).header("Accept", "application/json")
+  req = if p.basic:
+    # RFC 6749 2.3.1: each form-encoded, then the pair in base64
+    asked.header("Authorization", "Basic #{crypto.base64("#{form_value(s.client_id)}:#{form_value(s.client_secret)}")}").with_form(form)
+  else:
+    asked.with_form(form + [("client_id", s.client_id), ("client_secret", s.client_secret)])
+  r = req.send.map_error { |e| Error("the provider's token endpoint: #{e.message}") }?
+  said = r.json.ok
+  if not r.ok?:
+    why = said.and_then { |d| d.get("error") }.and_then { |e| e.str }.or("")
+    return Error("the provider's token endpoint answered #{r.status}#{if why.empty?: "" else: ": #{why}"}")
+  said.or_error("the provider's token endpoint did not answer JSON")?.need_str("id_token")
+
+# A value as a form sends it: `a b` as `a+b`.
+def form_value(v: Str) -> Str = http.form([("v", v)]).slice(2, http.form([("v", v)]).len - 2)
+
+# Who an ID token says the person is, as the provider knows them.
+pub struct Identity:
+  # the provider's own name for them: never reused, kept when the email changes
+  subject: Str
+  # in lower case; "" if the provider gave none
+  email: Str
+  # whether the provider has confirmed the email is theirs
+  verified: Bool
+
+# An ID token's claims checked (OpenID Connect Core 3.1.3.7): from this
+# provider, for this service, not expired, and with the `nonce` this
+# sign-in sent. `now` is a time as `Time.now` gives one.
+pub def identity(s: Sso, id_token: Str, nonce: Str, now: Int) -> Identity or Error:
+  parts = id_token.split(".").to_list
+  if parts.len != 3:
+    return Error("the ID token is not three parts")
+  head = json.parse(crypto.from_base64(parts[0].or(""))?)?
+  alg = head.opt_str("alg")?.or("")
+  if alg.empty? or alg.downcase == "none":
+    return Error("the ID token is not signed")
+  c = json.parse(crypto.from_base64(parts[1].or(""))?)?
+  iss = c.need_str("iss")?
+  if iss != s.issuer:
+    return Error("the ID token is from #{iss}, not #{s.issuer}")
+  auds = match c.need("aud")?:
+    Json.Str(a) -> [a]
+    Json.Arr(items) -> items.map { |x| x.str.or("") }.to_list
+    _ -> []
+  if not auds.contains?(s.client_id):
+    return Error("the ID token is not for this service: its audience is #{auds.join(", ")}")
+  azp = c.opt_str("azp")?
+  if (auds.len > 1 or azp != None) and azp != Some(s.client_id):
+    return Error("the ID token was given to #{azp.or("no one named")}, not this service")
+  exp = c.need_int("exp")?
+  if exp + SKEW_SECONDS < now:
+    return Error("the ID token expired at #{Time.format(exp, "%Y-%m-%d %H:%M:%S")} UTC")
+  iat = c.opt_int("iat")?.or(now)
+  if iat > now + SKEW_SECONDS:
+    return Error("the ID token was issued at #{Time.format(iat, "%Y-%m-%d %H:%M:%S")} UTC, after now: is a clock wrong?")
+  if not crypto.equal(c.opt_str("nonce")?.or(""), nonce):
+    return Error("the ID token's nonce is not this sign-in's")
+  sub = c.need_str("sub")?
+  if sub.empty?:
+    return Error("the ID token names no one")
+  verified = match c.get("email_verified"):
+    Some(Json.Bool(b)) -> b
+    # some providers say it as text
+    Some(Json.Str(t)) -> t == "true"
+    _ -> false
+  Ok(Identity(subject: sub, email: c.opt_str("email")?.or("").trim.downcase, verified: verified))
+
+# ---- tests ---------------------------------------------------------------------
+
+def check_sso -> Sso = Sso(issuer: "https://idp.example", client_id: "verity", client_secret: "s3cret", redirect: "https://verity.example/api/sso/callback", label: "Example", post: false)
+
+def token_of(claims: [(Str, Json)]) -> Str =
+  "#{crypto.base64url(json.show(json.obj([("alg", "RS256".to_json)])))}.#{crypto.base64url(json.show(json.obj(claims)))}.c2ln"
+
+def good(now: Int) -> [(Str, Json)] =
+  [("iss", "https://idp.example".to_json), ("aud", "verity".to_json), ("sub", "u-1".to_json), ("exp", (now + 300).to_json),
+   ("iat", now.to_json), ("nonce", "n-1".to_json), ("email", "Ada@Example.com".to_json), ("email_verified", true.to_json)]
+
+def with_(claims: [(Str, Json)], key: Str, value: Json) -> [(Str, Json)] =
+  claims.reject { |k, _| k == key }.to_list + [(key, value)]
+
+def why(r: Identity or Error) -> Str =
+  match r:
+    Ok(i) -> "#{i.subject} #{i.email} #{i.verified}"
+    Error(e) -> e.message
+
+test "PKCE's challenge, as Python's hashlib and base64 make it":
+  assert challenge("dBjftJeZ4CVP-mJ92K1r6gFRbP3kVq3QHMzmA8MvfWg") == "ARt2AKuxkTgdkrlTe89PBCnzoS9IEoonxzIUSSGTnlw"
+  # one byte, and two, past a whole three
+  assert base64url_of_hex("ff") == "_w"
+  assert base64url_of_hex("fbff") == "-_8"
+  assert base64url_of_hex("000000") == "AAAA"
+
+test "the settings: all four, or none":
+  assert from_settings(None, None, None, None, None, None) == Ok(None)
+  assert from_settings(Some(" "), None, Some(""), None, None, None) == Ok(None)
+  some = from_settings(Some("https://idp.example"), Some("verity"), None, Some("https://v.example/api/sso/callback"), None, None)
+  assert some.error.map { |e| e.message } == Some("single sign-on wants all four of VERITY_OIDC_ISSUER, _CLIENT_ID, _CLIENT_SECRET and _REDIRECT_URL: VERITY_OIDC_CLIENT_SECRET not set")
+  made = from_settings(Some("https://idp.example"), Some("verity"), Some("s"), Some("https://v.example/api/sso/callback"), None, None)!
+  assert made.map { |s| (s.label, s.post) } == Some(("single sign-on", false))
+  # TLS, but on this machine
+  assert from_settings(Some("http://idp.example"), Some("v"), Some("s"), Some("https://v.example/api/sso/callback"), None, None).ok == None
+  assert from_settings(Some("https://idp.example"), Some("v"), Some("s"), Some("http://v.example/api/sso/callback"), None, None).ok == None
+  assert from_settings(Some("http://localhost:8180/realms/x"), Some("v"), Some("s"), Some("http://127.0.0.1:8080/api/sso/callback"), Some("Keycloak"), None).ok.and_then { |s| s }.map { |s| s.label } == Some("Keycloak")
+  # the way back is this service's callback
+  assert from_settings(Some("https://idp.example"), Some("v"), Some("s"), Some("https://v.example/"), None, None).ok == None
+  # the secret in the form, where the provider was told so
+  assert from_settings(Some("https://idp.example"), Some("v"), Some("s"), Some("https://v.example/api/sso/callback"), None, Some("post")).ok.and_then { |s| s }.map { |s| s.post } == Some(true)
+  assert from_settings(Some("https://idp.example"), Some("v"), Some("s"), Some("https://v.example/api/sso/callback"), None, Some("jwt")).ok == None
+
+test "an address safe to send a code or a secret to: https, or this machine's own":
+  assert safe?("https://idp.example")
+  assert safe?("http://localhost")
+  assert safe?("http://localhost:3011")
+  assert safe?("http://127.0.0.1:8099/api/sso/callback")
+  assert safe?("http://[::1]:8080/realms/x?y=1")
+  assert not safe?("http://idp.example")
+  assert not safe?("ftp://localhost/")
+  assert not safe?("http://localhost.example/")
+  assert not safe?("http://localhost:/")
+  # what is before an `@` is a user's name: the host is after it
+  assert not safe?("http://localhost:@evil.example/")
+  assert not safe?("http://127.0.0.1:8099@evil.example/api/sso/callback")
+  # in the path, an `@` is the path's
+  assert safe?("http://localhost/@evil.example")
+
+test "a provider's discovery document":
+  d = json.parse("""{"issuer": "https://idp.example", "authorization_endpoint": "https://idp.example/auth", "token_endpoint": "https://idp.example/token"}""")!
+  p = provider_of(check_sso(), d)!
+  assert (p.authorization, p.token, p.basic) == ("https://idp.example/auth", "https://idp.example/token", true)
+  posted = json.parse("""{"issuer": "https://idp.example", "authorization_endpoint": "https://idp.example/auth", "token_endpoint": "https://idp.example/token", "token_endpoint_auth_methods_supported": ["client_secret_post"]}""")!
+  assert provider_of(check_sso(), posted).map { |q| q.basic } == Ok(false)
+  told = Sso(issuer: "https://idp.example", client_id: "verity", client_secret: "s3cret", redirect: "https://verity.example/api/sso/callback", label: "Example", post: true)
+  assert provider_of(told, d).map { |q| q.basic } == Ok(false)
+  other = json.parse("""{"issuer": "https://other.example", "authorization_endpoint": "https://idp.example/auth", "token_endpoint": "https://idp.example/token"}""")!
+  assert provider_of(check_sso(), other).ok == None
+  plain = json.parse("""{"issuer": "https://idp.example", "authorization_endpoint": "https://idp.example/auth", "token_endpoint": "http://idp.example/token"}""")!
+  assert provider_of(check_sso(), plain).ok == None
+
+test "a sign-in begun: where the browser goes, and the cookie that comes back with it":
+  p = Provider(authorization: "https://idp.example/auth", token: "https://idp.example/token", basic: true)
+  b = begin(check_sso(), p, "the secret")
+  query = http.parse_form(b.url.split("?").to_list[1].or(""))!
+  kept = pending("the secret", b.cookie)!
+  assert http.value(query, "state") == Some(kept.state)
+  assert http.value(query, "nonce") == Some(kept.nonce)
+  assert http.value(query, "code_challenge") == Some(challenge(kept.verifier))
+  assert http.value(query, "code_challenge_method") == Some("S256")
+  assert http.value(query, "redirect_uri") == Some("https://verity.example/api/sso/callback")
+  assert http.value(query, "scope") == Some("openid email profile")
+  assert b.url.starts_with?("https://idp.example/auth?response_type=code&client_id=verity&")
+  # another secret's cookie, or a changed one, keeps no sign-in
+  assert pending("another secret", b.cookie).ok == None
+  assert pending("the secret", b.cookie + "x").ok == None
+
+test "an ID token's claims, checked":
+  now = 1800000000
+  s = check_sso()
+  assert why(identity(s, token_of(good(now)), "n-1", now)) == "u-1 ada@example.com true"
+  assert why(identity(s, token_of(with_(good(now), "aud", Json.Arr(["other".to_json, "verity".to_json]))), "n-1", now)) == "the ID token was given to no one named, not this service"
+  assert why(identity(s, token_of(with_(with_(good(now), "aud", Json.Arr(["other".to_json, "verity".to_json])), "azp", "verity".to_json)), "n-1", now)) == "u-1 ada@example.com true"
+  assert why(identity(s, token_of(with_(good(now), "aud", "other".to_json)), "n-1", now)) == "the ID token is not for this service: its audience is other"
+  assert why(identity(s, token_of(with_(good(now), "iss", "https://evil.example".to_json)), "n-1", now)) == "the ID token is from https://evil.example, not https://idp.example"
+  assert why(identity(s, token_of(good(now)), "n-2", now)) == "the ID token's nonce is not this sign-in's"
+  assert why(identity(s, token_of(with_(good(now), "exp", (now - 120).to_json)), "n-1", now)).starts_with?("the ID token expired at ")
+  # within the clocks' minute
+  assert why(identity(s, token_of(with_(good(now), "exp", (now - 30).to_json)), "n-1", now)) == "u-1 ada@example.com true"
+  assert why(identity(s, token_of(with_(good(now), "iat", (now + 600).to_json)), "n-1", now)).ends_with?("after now: is a clock wrong?")
+  assert why(identity(s, token_of(with_(good(now), "email_verified", "true".to_json)), "n-1", now)) == "u-1 ada@example.com true"
+  assert why(identity(s, token_of(with_(good(now), "email_verified", false.to_json)), "n-1", now)) == "u-1 ada@example.com false"
+  assert why(identity(s, token_of(good(now).reject { |k, _| k == "email_verified" }.to_list), "n-1", now)) == "u-1 ada@example.com false"
+  unsigned = "#{crypto.base64url("{\"alg\":\"none\"}")}.#{crypto.base64url(json.show(json.obj(good(now))))}."
+  assert why(identity(s, unsigned, "n-1", now)) == "the ID token is not signed"
+  assert why(identity(s, "not.a-token", "n-1", now)) == "the ID token is not three parts"
