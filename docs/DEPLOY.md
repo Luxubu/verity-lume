@@ -96,10 +96,25 @@ uses it. Name the app your own in it, then, once:
 
 ```sh
 fly apps create <name>
-fly postgres create --name <name>-db
+fly postgres create --name <name>-db --region iad --initial-cluster-size 1 \
+  --vm-size shared-cpu-1x --vm-memory 512 --volume-size 1
 fly postgres attach <name>-db -a <name>      # prints the database's URL
 fly secrets set -a <name> LUME_PG_URL='<that URL>' MDM_SSN_SALT=$(openssl rand -hex 16)
 ```
+
+**The database wants 512 MB.** With 256, the smallest, it ran out once
+the service was using it: Fly's check of it said it had "hit resource
+limits", and the service, waiting on it, answered nothing. A database made
+smaller is given more with `fly machine update <its machine> --vm-memory
+512 -a <name>-db`, which restarts it (`fly machine list -a <name>-db` names
+the machine); restart the service's machine after it, too.
+
+**Keep the URL whole**, `?sslmode=disable` and all, as attach prints it.
+The service asks for TLS where the database offers it, and through Fly's
+private address, `<name>-db.flycast`, the handshake fails: without it the
+service will not start, `error performing TLS handshake: unexpected EOF`.
+A `.flycast` address is on the Fly organisation's private network, not the
+internet.
 
 The image is built here and pushed:
 
@@ -115,6 +130,10 @@ and the first user, from a console on the machine:
 ```sh
 fly ssh console -a <name> -C "env VERITY_PASSWORD='…' verity-lume user add admin admin"
 ```
+
+A console wants the machine started, and it stops when no one uses it:
+`fly ssh console` then says the app "has no started VMs". Open
+`https://<name>.fly.dev` first, and it starts.
 
 For single sign-on, register `https://<name>.fly.dev/api/sso/callback` with
 the identity provider as where it sends people back, then give the service
@@ -147,9 +166,28 @@ Each deploy after is the build, the push and `fly deploy`, with a new tag.
 Milestone 165 built the image and ran it with `compose.yaml` on a Mac (an
 arm64 image): a new database made ready, a user added, the records loaded,
 the pages used in a browser through it, a file loaded, and `docker compose
-stop` with a request being answered — finished, then stopped, exit 0. The
-Fly steps are as Fly documents them; they were not run, as they make an
-app on an account.
+stop` with a request being answered — finished, then stopped, exit 0.
+
+On 11 December 2026 it was deployed to Fly.io, as `verity-lume.fly.dev`,
+from a cloud session with no Docker, with flyctl 0.5.31. The steps were the
+ones above, but for these:
+
+- the image was not the Dockerfile's: the same program, compiled with
+  Lume 1.12.0, was put in an image with Ubuntu's libraries, and pushed
+  with crane;
+- the database's user was made with psql on its machine, owning its
+  database and no superuser, in place of `fly postgres attach`, and
+  `LUME_PG_URL` was set by hand;
+- `fly deploy` was given `--ha=false`, for one machine;
+- the first user was added with `fly machine exec`, its password a secret
+  for that while, unset after;
+- single sign-on was left off.
+
+Two things went wrong, and are in the steps now: the first deploy would
+not start until the URL had `?sslmode=disable`, and the database, made
+with 256 MB, ran out until it had 512. Then the service made the new
+database ready, and through Fly's HTTPS the health check answered, a user
+signed in, and Chromium showed the dashboard, empty.
 
 Milestone 166 sent the service SIGTERM, outside a container, with the
 dashboard's event stream open: the stream ended, and the service with it,

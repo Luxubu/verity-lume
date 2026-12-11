@@ -3,7 +3,9 @@
 # says each step:
 #
 #   fly apps create <name>
-#   fly postgres create --name <name>-db && fly postgres attach <name>-db -a <name>
+#   fly postgres create --name <name>-db --region iad --initial-cluster-size 1 \
+#     --vm-size shared-cpu-1x --vm-memory 512 --volume-size 1
+#   fly postgres attach <name>-db -a <name>
 #   fly secrets set MDM_SSN_SALT=$(openssl rand -hex 16) -a <name>
 #   docker build --platform linux/amd64 -t registry.fly.io/<name>:v1 .
 #   fly auth docker && docker push registry.fly.io/<name>:v1
@@ -23,7 +25,7 @@ kill_timeout = "30s"
   # is reached only through it: sign-in tries are counted by that address
   VERITY_CLIENT_HEADER = "Fly-Client-IP"
   # `fly postgres attach` sets DATABASE_URL; the service reads LUME_PG_URL
-  # (set it as a secret with the same value)
+  # (set it as a secret with the same value, `?sslmode=disable` and all)
 
 [http_service]
   internal_port = 8080
