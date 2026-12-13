@@ -255,12 +255,14 @@ pub def best(a: Person, b: Person) -> Pass? = best_compared(compare(a, b))
 # Whether a rule joins two records as Verity's bulk clustering has it
 # (cluster.rs): every field there on both sides and close enough, and a fuzzy
 # one in the same phonetic bucket too (for `Conservative`, with the same
-# first letter, which it has passed with). No score is asked for.
+# first letter, which it has passed with), or the same value: a name with no
+# sound, as an initial has none, is in a bucket of its own spelling. No score
+# is asked for.
 def joins(c: Comparison, rule: Rule) -> Bool:
   for p in rule.parts:
     s = c.of(p.field)
     return false if not s.there or not fuzzy.passes_at(s.distance, s.first_same, p.matcher)
-    return false if p.matcher != Matcher.Exact and not s.sounds_same
+    return false if p.matcher != Matcher.Exact and not s.sounds_same and s.distance != 0
   true
 
 # The verdict on a pair of many records, as a load or a batch asks it: the
@@ -397,6 +399,17 @@ test "in bulk, another phonetic bucket is a steward's":
   assert best(a, b).map { |p| p.auto_merge } == Some(true)
   p = bulk(a, b).or_error("no score")!
   assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN" and p.matched and not p.auto_merge
+
+# An initial, or a name in Chinese characters, has no phonetic bucket. Two
+# that are the same still join under a fuzzy rule, as they join under an
+# exact one; two that differ do not.
+test "in bulk, the same first name joins a fuzzy rule though it has no sound":
+  (a, b) = (johnny("123-45-6789", "H"), johnny("123-45-6789", "H"))
+  assert sound(a).first_name == None
+  assert joins(compare(a, b), rule("SOW_03"))
+  c = johnny("123-45-6789", "李")
+  assert sound(c).first_name == None and c.first_name != None
+  assert not joins(compare(a, c), rule("SOW_03"))
 
 test "in bulk, a name too far, or another SSN, is no merge":
   assert bulk(johnny("123-45-6789", "Alex"), johnny("123-45-6789", "Alexander")).map { |p| p.auto_merge } == Some(false)
