@@ -228,17 +228,24 @@ def near_miss(c: Comparison) -> Pass?:
         _ -> ()
   None
 
-# The verdict on a pair: the first rule, in SOW order, that it matches; or
-# else a near miss, for a steward; or else the best score any rule gave it;
-# `None` if no rule could judge it.
+# The verdict on a pair: the first rule, in SOW order, that may merge and
+# matches it; or else the first steward's rule that matches it; or else a
+# near miss, for a steward; or else the best score any rule gave it; `None`
+# if no rule could judge it. A rule that merges comes first because the
+# address rules, which a steward decides, come before the carrier and HICN
+# rules in SOW order: a pair both match is merged, alone as in bulk.
 pub def best_compared(c: Comparison) -> Pass?:
   var passes: [Pass] = []
+  var steward: Pass? = None
   for r in RULES:
     match score_compared(c, r):
       Some(p) ->
-        return Some(p) if p.matched
+        return Some(p) if p.auto_merge
+        if p.matched and steward == None:
+          steward = Some(p)
         passes.push(p)
       None -> ()
+  return steward if steward != None
   match near_miss(c):
     Some(p) -> Some(p)
     None -> passes.max_by { |p| p.score }
@@ -395,11 +402,19 @@ test "in bulk, a name too far, or another SSN, is no merge":
   assert bulk(johnny("123-45-6789", "Alex"), johnny("123-45-6789", "Alexander")).map { |p| p.auto_merge } == Some(false)
   assert bulk(johnny("123-45-6789", "John"), johnny("123-45-6780", "John")).map { |p| p.auto_merge } == Some(false)
 
-test "in bulk, a rule that merges is not held up by a steward's rule before it":
+# The address rules come before the carrier and HICN rules in SOW order,
+# and only a steward decides them: a pair both match is merged, alone as in
+# bulk, by the rule that may merge.
+test "a rule that merges is not held up by a steward's rule before it, alone or in bulk":
   ids = person.ids_of("", "", "aetna", "acc1", "grp1", "m001")
   (a, b) = (person.with_ids(john("02134"), ids), person.with_ids(john("02134"), ids))
-  assert best(a, b).map { |p| p.rule } == Some("SOW_05_FIRST_LAST_DOB_ADDR")
+  assert best(a, b).map { |p| (p.rule, p.auto_merge) } == Some(("SOW_08_FIRST_LAST_DOB_CAGM", true))
   assert bulk(a, b).map { |p| (p.rule, p.auto_merge) } == Some(("SOW_08_FIRST_LAST_DOB_CAGM", true))
+
+test "alone, a HICN merges though an address rule matches first":
+  ids = person.ids_of("", "123456789A", "", "", "", "")
+  (a, b) = (person.with_ids(john("02134"), ids), person.with_ids(john("02134"), ids))
+  assert best(a, b).map { |p| (p.rule, p.auto_merge) } == Some(("SOW_11_FIRST_DOB_HICN", true))
 
 test "another SSN is no merge, but the address still goes to a steward":
   p = best(johnny("123-45-6789", "John"), johnny("123-45-6780", "John")).or_error("no score")!
