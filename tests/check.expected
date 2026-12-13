@@ -1,11 +1,9 @@
 loaded 2000 records, under 7256 block keys
 1929 pairs share a key, of 1999000 pairs in all:
-   1583  SOW_01_FIRST_LAST_DOB_SSN (merge)
-     60  SOW_03_FUZZY_FIRST_DOB_SSN (merge)
+   1643  SOW_03_FUZZY_FIRST_DOB_SSN (merge)
      13  SOW_03_FUZZY_FIRST_DOB_SSN (review)
       9  SOW_03_FUZZY_FIRST_DOB_SSN_NEAR (review)
-    164  SOW_05_FIRST_LAST_DOB_ADDR (review)
-     76  SOW_06_FIRST_DOB_FUZZY_ADDR_CITY (review)
+    240  SOW_06_FIRST_DOB_FUZZY_ADDR_CITY (review)
      24  SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR (review)
 2000 records are 952 master records; 137 pairs wait for a steward
 GET /api/health
@@ -67,7 +65,7 @@ GET /api/me, by a key no one made
 GET /api/me, by Bearer
   -> 200 check-admin, admin
 GET /api/summary
-  -> 200 {"records":2000,"masters":952,"open_reviews":137,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_01_FIRST_LAST_DOB_SSN","count":1013},{"name":"first of its master","count":952},{"name"
+  -> 200 {"records":2000,"masters":952,"open_reviews":137,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_03_FUZZY_FIRST_DOB_SSN","count":1048},{"name":"first of its master","count":952}],"by_s
 GET /api/masters?q=ryan&limit=3
   -> 200 {"total":6,"masters":[{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},{"id":272,"name":"Ryann Medhurst","dob":"1996-12-21","address":"035 jett mall","city_state":"BUCKRIDGE STAD|AZ","zip":"00540","records":3},{"id"
 GET /api/masters/<Conor>
@@ -75,7 +73,7 @@ GET /api/masters/<Conor>
 POST /api/match, Conor as another source writes him
   -> 200 {"record":{"id":"incoming","source":"incoming","has_ssn":false,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null}},"block_keys":3
 POST /api/records, Conor from a new source
-  -> 201 {"id":"PORTAL-new-0001","master":372,"how":"merged by SOW_01_FIRST_LAST_DOB_SSN with CLAIMS-937c7ae3edac1311"}
+  -> 201 {"id":"PORTAL-new-0001","master":372,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with CLAIMS-937c7ae3edac1311"}
 POST /api/records, again
   -> 409 {"error":"there is a record `PORTAL-new-0001` already"}
 POST /api/records, no id
@@ -146,12 +144,12 @@ POST /api/merges/<a join of Conor's>/undo, and why
 GET /api/masters/<Conor>, after
   -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":5},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"
 GET /api/masters/<Conor>/history
-  kind "unmerge", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "check-admin", reverses 27, reversed_by null, reason "another person"
-  kind "auto", kept 372, gone null, records ["HOSP-h-1"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "batch 1", reverses null, reversed_by null, reason null
-  kind "auto", kept 372, gone null, records ["PORTAL-new-0001"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
-  kind "auto", kept 372, gone null, records ["PORTAL-e3449b2c06f209c9"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
-  kind "auto", kept 372, gone null, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by 1054, reason null
-  kind "auto", kept 372, gone null, records ["EHR-841eebf5fc1a003c"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
+  kind "unmerge", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 27, reversed_by null, reason "another person"
+  kind "auto", kept 372, gone null, records ["HOSP-h-1"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "batch 1", reverses null, reversed_by null, reason null
+  kind "auto", kept 372, gone null, records ["PORTAL-new-0001"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
+  kind "auto", kept 372, gone null, records ["PORTAL-e3449b2c06f209c9"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
+  kind "auto", kept 372, gone null, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "the load", reverses null, reversed_by 1054, reason null
+  kind "auto", kept 372, gone null, records ["EHR-841eebf5fc1a003c"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
 POST /api/merges/999999/undo
   -> 404 {"error":"no merge event 999999"}
 GET /api/survivorship
@@ -217,12 +215,12 @@ POST /api/masters/<Conor>/unmerge, his first record, and why
   -> 201 {"event":1055,"master":958,"how":"CLAIMS-937c7ae3edac1311 in a master of its own, 958, for a steward to review"}
 GET /api/masters/<Conor>/history, with why
   kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule null, by "check-admin", reverses null, reversed_by null, reason "his father"
-  kind "unmerge", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "check-admin", reverses 27, reversed_by null, reason "another person"
-  kind "auto", kept 372, gone null, records ["HOSP-h-1"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "batch 1", reverses null, reversed_by null, reason null
-  kind "auto", kept 372, gone null, records ["PORTAL-new-0001"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
-  kind "auto", kept 372, gone null, records ["PORTAL-e3449b2c06f209c9"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
-  kind "auto", kept 372, gone null, records ["CRM-a443724eda438763"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by 1054, reason null
-  kind "auto", kept 372, gone null, records ["EHR-841eebf5fc1a003c"], rule "SOW_01_FIRST_LAST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
+  kind "unmerge", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 27, reversed_by null, reason "another person"
+  kind "auto", kept 372, gone null, records ["HOSP-h-1"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "batch 1", reverses null, reversed_by null, reason null
+  kind "auto", kept 372, gone null, records ["PORTAL-new-0001"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
+  kind "auto", kept 372, gone null, records ["PORTAL-e3449b2c06f209c9"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
+  kind "auto", kept 372, gone null, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "the load", reverses null, reversed_by 1054, reason null
+  kind "auto", kept 372, gone null, records ["EHR-841eebf5fc1a003c"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
 POST /api/masters/<Conor>/unmerge, again
   -> 409 {"error":"`CLAIMS-937c7ae3edac1311` is not in master 372"}
 POST /api/reviews/<a record's that went>, merge
@@ -423,11 +421,11 @@ GET /api/audit, single sign-on's rows
   sso: GET /api/sso/callback?code=...&state=... -> 200, from 127.0.0.1
 GET /api/events, as a stream, while the client works
   -> 200 text/event-stream, no-store, the policy: true
-  record.added {"by":"check-admin","kind":"merged","rule":"SOW_01_FIRST_LAST_DOB_SSN","master":372,"record":"PORTAL-new-0001"}
+  record.added {"by":"check-admin","kind":"merged","rule":"SOW_03_FUZZY_FIRST_DOB_SSN","master":372,"record":"PORTAL-new-0001"}
   record.added {"by":"check-admin","kind":"new","rule":null,"master":953,"record":"CIL-0001"}
   record.added {"by":"check-admin","kind":"merged","rule":"SOW_04_FUZZY_FIRST_DOB_MBI","master":953,"record":"CIL-0002"}
   masters.merged {"by":"check-admin","gone":674,"kept":34,"event":1051,"review":11,"records":["EHR-005a337bdb4a52a9"]}
-  record.added {"by":"batch 1","kind":"merged","rule":"SOW_01_FIRST_LAST_DOB_SSN","master":372,"record":"HOSP-h-1"}
+  record.added {"by":"batch 1","kind":"merged","rule":"SOW_03_FUZZY_FIRST_DOB_SSN","master":372,"record":"HOSP-h-1"}
   record.added {"by":"batch 1","kind":"new","rule":null,"master":954,"record":"HOSP-h-2"}
   record.added {"by":"batch 1","kind":"review","rule":null,"master":955,"record":"HOSP-h-7"}
   batch.finished {"rows":7,"batch":1,"noted":1,"state":"done","merged":1,"source":"HOSP","for_review":1,"new_masters":1,"quarantined":4}

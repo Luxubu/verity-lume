@@ -82,20 +82,20 @@ def review(rule: Str, score: Float) -> Pass = Pass(rule: rule, score: score, mat
 
 test "merged pairs join, and the smallest id leads":
   # the records c, b, a and d
-  p = plan([2, 1, 0, 3], [Scored(a: 1, b: 0, pass: merge("SOW_01")), Scored(a: 2, b: 0, pass: merge("SOW_02"))])
+  p = plan([2, 1, 0, 3], [Scored(a: 1, b: 0, pass: merge("SOW_03")), Scored(a: 2, b: 0, pass: merge("SOW_04"))])
   assert p.masters == [[2, 1, 0], [3]]
-  assert p.joined_by == [Some("SOW_01"), None, None, None]
+  assert p.joined_by == [Some("SOW_03"), None, None, None]
 
 test "a steward sees one pair between two masters, the best":
   p = plan([0, 1, 2], [
-    Scored(a: 0, b: 1, pass: merge("SOW_01")),
-    Scored(a: 0, b: 2, pass: review("SOW_05", 0.96)),
+    Scored(a: 0, b: 1, pass: merge("SOW_03")),
+    Scored(a: 0, b: 2, pass: review("SOW_07", 0.96)),
     Scored(a: 1, b: 2, pass: review("SOW_06", 0.99)),
   ])
   assert p.reviews.map { |s| s.pass.rule }.to_list == ["SOW_06"]
 
 test "a review inside one master is no review":
-  p = plan([0, 1], [Scored(a: 0, b: 1, pass: merge("SOW_01")), Scored(a: 0, b: 1, pass: review("SOW_05", 0.96))])
+  p = plan([0, 1], [Scored(a: 0, b: 1, pass: merge("SOW_03")), Scored(a: 0, b: 1, pass: review("SOW_07", 0.96))])
   assert p.reviews.empty?
 
 test "the golden record is what most records say":

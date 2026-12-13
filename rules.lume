@@ -1,12 +1,27 @@
 # rules.lume — Verity's match rules and how a pair is scored under one
 # (crates/match-rules/src/score.rs, and the rules in sql/reference_data.sql).
 #
-# All sixteen SOW rules, in their order, which is the order they are tried
-# in: those an SSN anchors, an MBI or a HICN, or a carrier's ids, which
-# merge with no steward, and those an address anchors, and rule 15's
-# carrier and account, which a steward decides. As Verity does, a rule's
-# `city` and `state` weights are one `city_state` field, and an SSN is
-# compared by its hash.
+# Nine of the sixteen SOW rules, in their order: those an SSN anchors, an
+# MBI or a HICN, or a carrier's ids, which merge with no steward, and those
+# an address anchors, and rule 15's carrier and account, which a steward
+# decides. A pair is tried under the rules that merge first (`best`). As
+# Verity does, a rule's `city` and `state` weights are one `city_state`
+# field, and an SSN is compared by its hash.
+#
+# The other seven are retired. Each matched only pairs that a rule kept
+# matches too, and decides the same way:
+#
+#   rule  what it wanted                          whose pairs they are now
+#   1     first, last, birth date, SSN            3's: rule 2 and a last name
+#   2     first, birth date, SSN                  3's: the same name is near enough
+#   5     first, last, birth date, address, ZIP   6's: rule 14 and a last name
+#   8     first, last, birth date, carrier ids    9's: rule 9 and a last name
+#   12    first, birth date, MBI                  4's: the same name is near enough
+#   13    a close first, birth date, MBI          4's: the same fields and weights
+#   14    first, birth date, address, ZIP         6's: the same address is near enough
+#
+# In bulk, a fuzzy rule joins two names that are the same though they have
+# no sound, as rules 2 and 12 did (`joins`).
 
 import fuzzy
 import fuzzy.Matcher
@@ -28,21 +43,11 @@ pub struct Rule:
 def exact(f: Field, w: Float) -> Part = Part(field: f, matcher: Matcher.Exact, weight: w)
 
 pub RULES = [
-  Rule(code: "SOW_01_FIRST_LAST_DOB_SSN", auto_merge: true, min_score: 0.95, parts: [
-    exact(Field.FirstName, 0.25), exact(Field.LastName, 0.25), exact(Field.BirthDate, 0.25), exact(Field.SsnHash, 0.25),
-  ]),
-  Rule(code: "SOW_02_FIRST_DOB_SSN", auto_merge: true, min_score: 0.95, parts: [
-    exact(Field.FirstName, 0.34), exact(Field.BirthDate, 0.33), exact(Field.SsnHash, 0.33),
-  ]),
   Rule(code: "SOW_03_FUZZY_FIRST_DOB_SSN", auto_merge: true, min_score: 0.95, parts: [
     Part(field: Field.FirstName, matcher: Matcher.Typical, weight: 0.34), exact(Field.BirthDate, 0.33), exact(Field.SsnHash, 0.33),
   ]),
   Rule(code: "SOW_04_FUZZY_FIRST_DOB_MBI", auto_merge: true, min_score: 0.95, parts: [
     Part(field: Field.FirstName, matcher: Matcher.Typical, weight: 0.34), exact(Field.BirthDate, 0.33), exact(Field.Mbi, 0.33),
-  ]),
-  Rule(code: "SOW_05_FIRST_LAST_DOB_ADDR", auto_merge: false, min_score: 0.95, parts: [
-    exact(Field.FirstName, 0.17), exact(Field.LastName, 0.17), exact(Field.BirthDate, 0.17),
-    exact(Field.AddressLine, 0.17), exact(Field.CityState, 0.16), exact(Field.Zip, 0.16),
   ]),
   Rule(code: "SOW_06_FIRST_DOB_FUZZY_ADDR_CITY", auto_merge: false, min_score: 0.95, parts: [
     exact(Field.FirstName, 0.25), exact(Field.BirthDate, 0.25),
@@ -52,10 +57,6 @@ pub RULES = [
     exact(Field.FirstName, 0.20), exact(Field.BirthDate, 0.20),
     Part(field: Field.AddressLine, matcher: Matcher.Typical, weight: 0.20), exact(Field.CityState, 0.20),
     exact(Field.Zip, 0.20),
-  ]),
-  Rule(code: "SOW_08_FIRST_LAST_DOB_CAGM", auto_merge: true, min_score: 0.95, parts: [
-    exact(Field.FirstName, 0.15), exact(Field.LastName, 0.15), exact(Field.BirthDate, 0.14),
-    exact(Field.Carrier, 0.14), exact(Field.Account, 0.14), exact(Field.Group, 0.14), exact(Field.MemberId, 0.14),
   ]),
   Rule(code: "SOW_09_FIRST_DOB_CAGM", auto_merge: true, min_score: 0.95, parts: [
     exact(Field.FirstName, 0.17), exact(Field.BirthDate, 0.17),
@@ -67,16 +68,6 @@ pub RULES = [
   ]),
   Rule(code: "SOW_11_FIRST_DOB_HICN", auto_merge: true, min_score: 0.95, parts: [
     exact(Field.FirstName, 0.34), exact(Field.BirthDate, 0.33), exact(Field.Hicn, 0.33),
-  ]),
-  Rule(code: "SOW_12_FIRST_DOB_MBI", auto_merge: true, min_score: 0.95, parts: [
-    exact(Field.FirstName, 0.34), exact(Field.BirthDate, 0.33), exact(Field.Mbi, 0.33),
-  ]),
-  Rule(code: "SOW_13_FUZZY_FIRST_DOB_MBI", auto_merge: true, min_score: 0.95, parts: [
-    Part(field: Field.FirstName, matcher: Matcher.Typical, weight: 0.34), exact(Field.BirthDate, 0.33), exact(Field.Mbi, 0.33),
-  ]),
-  Rule(code: "SOW_14_FIRST_DOB_ADDR", auto_merge: false, min_score: 0.95, parts: [
-    exact(Field.FirstName, 0.20), exact(Field.BirthDate, 0.20), exact(Field.AddressLine, 0.20),
-    exact(Field.CityState, 0.20), exact(Field.Zip, 0.20),
   ]),
   Rule(code: "SOW_15_REVIEW_CONSERVATIVE_FIRST_DOB_ZIP_CARRIER_ACCT", auto_merge: false, min_score: 0.80, parts: [
     Part(field: Field.FirstName, matcher: Matcher.Conservative, weight: 0.20), exact(Field.BirthDate, 0.20), exact(Field.Zip, 0.20),
@@ -96,8 +87,8 @@ pub struct Pass:
   auto_merge: Bool   # and the rule may merge without a steward
 
 # How a pair compares in one field, worked out once for the pair and read by
-# every rule: before, a pair was compared field by field under each of the
-# sixteen rules, its names' edit distance and sound worked out each time.
+# every rule: before, a pair was compared field by field under each rule,
+# its names' edit distance and sound worked out each time.
 pub struct Seen:
   there: Bool        # both records have the field
   distance: Int      # 0 when the two are the same; for a fuzzy field its edit
@@ -290,8 +281,9 @@ def fuzzy_score(a: Person, b: Person, rule: Rule) -> Pass?:
 
 def john(zip: Str) -> Person = person.from_source("A", "John", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", zip)
 
-# a rule by the start of its code: `rule("SOW_05")`
-def rule(code: Str) -> Rule = RULES.find { |r| r.code.starts_with?(code) }.or(RULES.at(0))
+# a rule by the start of its code: `rule("SOW_06")!`; a code no rule has, as
+# a retired rule's, fails the test that asks for it
+def rule(code: Str) -> Rule or Error = RULES.find { |r| r.code.starts_with?(code) }.or_error("no rule #{code}")
 
 test "a comparison keeps each field where `of` looks for it":
   for i, f in FIELDS.enumerate:
@@ -316,8 +308,8 @@ test "a pair compared once is judged as each rule compared it alone":
 
 test "a field missing on either side gives no score":
   b = person.from_source("B", "John", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", "")
-  assert score(john("02134"), b, rule("SOW_05")) == None
-  assert score(john("02134"), b, rule("SOW_06")) != None
+  assert score(john("02134"), b, rule("SOW_07")!) == None
+  assert score(john("02134"), b, rule("SOW_06")!) != None
 
 def johnny(ssn: Str, first: Str) -> Person = person.with_ssn("S", ssn, first, "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", "02134")
 
@@ -330,13 +322,13 @@ test "the same person matches every rule; the anchored ones merge alone":
   for r in RULES:
     p = score(planned("John", all_ids()), planned("John", all_ids()), r).or_error("no score")!
     assert p.matched
-    # rules 1 to 4 and 8 to 13 have an SSN, a Medicare number or a carrier's
-    # ids to anchor them; the address rules, and 15, go to a steward
+    # rules 3, 4 and 9 to 11 have an SSN, a Medicare number or a carrier's
+    # ids to anchor them; the address rules, and 15 and 16, go to a steward
     n = r.code.slice(4, 2).to_int!
-    assert p.auto_merge == ((n >= 1 and n <= 4) or (n >= 8 and n <= 13))
+    assert p.auto_merge == [3, 4, 9, 10, 11].contains?(n)
 
 test "with no SSN, the SSN rules cannot judge":
-  assert score(john("02134"), john("02134"), rule("SOW_01")) == None
+  assert score(john("02134"), john("02134"), rule("SOW_03")!) == None
 
 test "an MBI and a birth date, with a typo in the first name, merge by rule 4":
   ids = person.ids_of(" 1eg4te5mk73 ", "", "", "", "", "")
@@ -352,11 +344,11 @@ test "a HICN, a first name and a birth date merge by rule 11":
   b = person.with_ids(person.from_source("B", "Walter", "Reyez", "1948-07-01", "", "", "", ""), person.ids_of("", "123456789a", "", "", "", ""))
   assert best(a, b).map { |p| p.rule } == Some("SOW_11_FIRST_DOB_HICN")
 
-test "a carrier's four ids merge by rule 8, its carrier and member by rule 10":
+test "a carrier's four ids merge by rule 9, its carrier and member by rule 10":
   four = person.ids_of("", "", "AETNA", "ACC1", "GRP1", "M001")
   a = person.with_ids(person.from_source("A", "Ana", "Silva", "1990-05-06", "", "", "", ""), four)
   b = person.with_ids(person.from_source("B", "Ana", "Silva", "1990-05-06", "", "", "", ""), four)
-  assert best(a, b).map { |p| p.rule } == Some("SOW_08_FIRST_LAST_DOB_CAGM")
+  assert best(a, b).map { |p| p.rule } == Some("SOW_09_FIRST_DOB_CAGM")
   assert a.block_keys.contains?("CARRIER_MEMBER:AETNA-M001")
   two = person.ids_of("", "", "AETNA", "", "", "M001")
   c = person.with_ids(person.from_source("C", "Ana", "Silva", "1990-05-06", "", "", "", ""), two)
@@ -406,10 +398,10 @@ test "in bulk, another phonetic bucket is a steward's":
 test "in bulk, the same first name joins a fuzzy rule though it has no sound":
   (a, b) = (johnny("123-45-6789", "H"), johnny("123-45-6789", "H"))
   assert sound(a).first_name == None
-  assert joins(compare(a, b), rule("SOW_03"))
+  assert joins(compare(a, b), rule("SOW_03")!)
   c = johnny("123-45-6789", "李")
   assert sound(c).first_name == None and c.first_name != None
-  assert not joins(compare(a, c), rule("SOW_03"))
+  assert not joins(compare(a, c), rule("SOW_03")!)
 
 test "in bulk, a name too far, or another SSN, is no merge":
   assert bulk(johnny("123-45-6789", "Alex"), johnny("123-45-6789", "Alexander")).map { |p| p.auto_merge } == Some(false)
@@ -421,8 +413,8 @@ test "in bulk, a name too far, or another SSN, is no merge":
 test "a rule that merges is not held up by a steward's rule before it, alone or in bulk":
   ids = person.ids_of("", "", "aetna", "acc1", "grp1", "m001")
   (a, b) = (person.with_ids(john("02134"), ids), person.with_ids(john("02134"), ids))
-  assert best(a, b).map { |p| (p.rule, p.auto_merge) } == Some(("SOW_08_FIRST_LAST_DOB_CAGM", true))
-  assert bulk(a, b).map { |p| (p.rule, p.auto_merge) } == Some(("SOW_08_FIRST_LAST_DOB_CAGM", true))
+  assert best(a, b).map { |p| (p.rule, p.auto_merge) } == Some(("SOW_09_FIRST_DOB_CAGM", true))
+  assert bulk(a, b).map { |p| (p.rule, p.auto_merge) } == Some(("SOW_09_FIRST_DOB_CAGM", true))
 
 test "alone, a HICN merges though an address rule matches first":
   ids = person.ids_of("", "123456789A", "", "", "", "")
@@ -431,14 +423,46 @@ test "alone, a HICN merges though an address rule matches first":
 
 test "another SSN is no merge, but the address still goes to a steward":
   p = best(johnny("123-45-6789", "John"), johnny("123-45-6780", "John")).or_error("no score")!
-  assert p.rule == "SOW_05_FIRST_LAST_DOB_ADDR" and p.matched and not p.auto_merge
+  assert p.rule == "SOW_06_FIRST_DOB_FUZZY_ADDR_CITY" and p.matched and not p.auto_merge
 
-test "a typo in the street is fuzzy for rule 6 and not for rule 5":
+test "a typo in the street is fuzzy for rule 6":
   b = person.from_source("B", "John", "Smith", "1980-01-15", "12 Elmm St", "Boston", "MA", "02134")
-  assert not score(john("02134"), b, rule("SOW_05")).or_error("no score")!.matched
-  six = score(john("02134"), b, rule("SOW_06")).or_error("no score")!
+  six = score(john("02134"), b, rule("SOW_06")!).or_error("no score")!
   assert six.score > 0.95 and six.score < 1.0
   assert best(john("02134"), b).map { |p| p.rule } == Some("SOW_06_FIRST_DOB_FUZZY_ADDR_CITY")
+
+# What a pair comes to: merged, put to a steward, or neither.
+def outcome(p: Pass?) -> Str:
+  match p:
+    Some(v) if v.auto_merge -> "merge"
+    Some(v) if v.matched -> "review"
+    _ -> "none"
+
+# one SSN and birth date, or one MBI and birth date, and the names
+def ssn_named(id: Str, first: Str, last: Str) -> Person = person.with_ssn(id, "123-45-6789", first, last, "1980-01-15", "", "", "", "")
+def mbi_named(id: Str, first: Str, last: Str) -> Person =
+  person.with_ids(person.from_source(id, first, last, "1950-03-04", "", "", "", ""), person.ids_of("1EG4TE5MK73", "", "", "", "", ""))
+
+# Each retired rule (at the top of this file) matched only pairs that a rule
+# kept matches too: a pair shaped for each comes to what it came to, alone
+# and in bulk, by the rule whose pairs they are now.
+test "a pair each retired rule matched comes to what it did, by the rule kept":
+  four = person.ids_of("", "", "AETNA", "ACC1", "GRP1", "M001")
+  lee = person.from_source("B", "John", "Lee", "1980-01-15", "12 Elm St", "Boston", "MA", "02134")
+  cases = [
+    ("1", johnny("123-45-6789", "John"), johnny("123-45-6789", "John"), "merge", "SOW_03"),
+    ("2", ssn_named("A", "John", "Smith"), ssn_named("B", "John", "Smyth"), "merge", "SOW_03"),
+    ("2, a name with no sound", ssn_named("A", "H", "Smith"), ssn_named("B", "H", "Lee"), "merge", "SOW_03"),
+    ("5", john("02134"), john("02134"), "review", "SOW_06"),
+    ("8", person.with_ids(john(""), four), person.with_ids(john(""), four), "merge", "SOW_09"),
+    ("12", mbi_named("A", "Margaret", "Okoro"), mbi_named("B", "Margaret", "Okafor"), "merge", "SOW_04"),
+    ("12, a name with no sound", mbi_named("A", "李", "Okoro"), mbi_named("B", "李", "Okafor"), "merge", "SOW_04"),
+    ("13", mbi_named("A", "Margaret", "Okoro"), mbi_named("B", "Margret", "Okafor"), "merge", "SOW_04"),
+    ("14", john("02134"), lee, "review", "SOW_06"),
+  ]
+  for was, a, b, comes_to, by in cases:
+    for how, p in [("alone", best(a, b)), ("in bulk", bulk(a, b))]:
+      assert (was, how, outcome(p), p.map { |v| v.rule.slice(0, 6) }) == (was, how, comes_to, Some(by))
 
 test "a nickname is only for the loose review rule":
   b = person.from_source("B", "Johnny", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", "02134")

@@ -70,29 +70,66 @@ member ids. Each is kept trimmed and in capitals, as Verity keeps them; a
 file's columns of them are found by their names (`MEDICARE_BENEFICIARY_IDENTIFIER`,
 `CARRIER_ID`, `MEMBER_ID`), and a record sent to the API may carry them.
 
-They are what eight of the sixteen SOW rules want, which are all here now,
-tried in their order:
+They are what five of the nine rules want (the next section says why
+nine):
 
 | rule | anchors | |
 |---|---|---|
-| 4, 12, 13 | an MBI, a birth date, and a first name the same or close | merge |
+| 4 | an MBI, a birth date, and a first name the same or close | merge |
 | 11 | a HICN, a birth date and a first name | merge |
-| 8, 9 | a carrier's four ids, a birth date, a first name, and a last name for 8 | merge |
+| 9 | a carrier's four ids, a birth date and a first name | merge |
 | 10 | a carrier and a member id, a birth date and both names | merge |
 | 15 | a carrier and an account, a ZIP, a birth date, and a first name close but not the same | a steward |
 
 Many records at once — a load, a batch, a row fixed in quarantine — are
 merged as Verity's bulk clustering merges them: a rule that may merge joins
-two when every exact field is the same and a fuzzy one sounds the same and
-is near enough, whatever the pair scores. A record sent alone to
-`POST /api/records` is merged by its score, as Verity's API does; so "Jon"
-and "John" with one SSN and birth date merge in a batch, and alone do not.
+two when every exact field is the same and a fuzzy one is the same, or
+sounds the same and is near enough, whatever the pair scores. A record sent
+alone to `POST /api/records` is merged by its score, as Verity's API does;
+so "Jon" and "John" with one SSN and birth date merge in a batch, and alone
+do not. Either way, the rules that may merge are tried before a steward's:
+a pair that an address rule and a carrier's or HICN rule both match is
+merged.
 
 A record is found by an `MBI`, a `HICN` and a `CARRIER_MEMBER` key, as
 Verity's server files one. Rule 15's pairs share none of those, nor a
 first name and birth date — that is what makes them close — so a carrier
 and an account are a key here too, `CARRIER_ACCOUNT`, which Verity's
 server has not; without it, rule 15 sees no pair.
+
+## Nine rules, and the seven retired
+
+Nine of the sixteen SOW rules are here, with their SOW numbers and codes
+(`rules.lume`):
+
+| rule | wants | |
+|---|---|---|
+| 3 | an SSN, a birth date, and a first name the same or close | merge |
+| 4 | an MBI, a birth date, and a first name the same or close | merge |
+| 9 | a carrier's four ids, a birth date and a first name | merge |
+| 10 | a carrier and a member id, a birth date and both names | merge |
+| 11 | a HICN, a birth date and a first name | merge |
+| 6 | a first name, a birth date, an address the same or close, and a city | a steward |
+| 7 | rule 6's, and a ZIP | a steward |
+| 15 | a carrier and an account, a ZIP, a birth date, and a first name close but not the same | a steward |
+| 16 | an address, a city and a ZIP, a birth date, and a first name loosely close | a steward |
+
+The other seven each matched only pairs that one of these matches too, and
+decided them the same way, so they are gone:
+
+| retired | wanted | whose pairs they are now |
+|---|---|---|
+| 1 | both names, a birth date and an SSN | 3's: it is rule 2 with a last name |
+| 2 | a first name, a birth date and an SSN | 3's: the same first name is near enough |
+| 5 | both names, a birth date, an address, a city and a ZIP | 6's: it is rule 14 with a last name |
+| 8 | both names, a birth date and a carrier's four ids | 9's: it is rule 9 with a last name |
+| 12 | a first name, a birth date and an MBI | 4's: the same first name is near enough |
+| 13 | a first name the same or close, a birth date and an MBI | 4's: the same fields and weights |
+| 14 | a first name, a birth date, an address, a city and a ZIP | 6's: the same address is near enough |
+
+For 2 and 12 to go, a fuzzy rule in bulk joins two first names that are
+the same though they have no sound, as an initial has none. Merges and
+reviews from before keep the codes of the rules that made them.
 
 ## Which review first
 
