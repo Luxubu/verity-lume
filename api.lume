@@ -22,6 +22,12 @@
 #                                     person first; `order=unlikeliest` the least likely first
 #   POST /api/reviews/<id>            {"decision": "merge"} or {"decision": "separate"}; a merge, {"reason"?}
 #   GET  /api/history?limit=          a steward's decisions, the latest first
+#   GET  /api/merges?q=&kind=&rule=&since=&limit=&offset=   every merge there has been, and every
+#                                     undoing, the latest first, and how many in all: `q` a name, a
+#                                     record's id, a number (an event's or a master's), who or why;
+#                                     `kind` auto, steward or unmerge; `rule` a rule's code; `since`
+#                                     a time in milliseconds
+#   GET  /api/merges/rules            the rules they were made by, and how many each made
 #   POST /api/login                   {"username", "password"}: a session, in a cookie
 #   POST /api/logout                  ends it
 #   GET  /api/sso                     {"enabled", "label"}: whether single sign-on is set up
@@ -249,6 +255,25 @@ def match_record(db: Db, r: RecordIn) -> Json or Error:
 
 def number(req: http.Incoming, name: Str, default: Int, most: Int) -> Int =
   http.value(req.params.or([]), name).and_then { |s| s.to_int.ok }.or(default).clamp(0, most)
+
+# a query's value, where it is given and is not blank
+def given(req: http.Incoming, name: Str) -> Str? =
+  http.value(req.params.or([]), name).map { |s| s.trim }.and_then { |s| if s.empty?: None else: Some(s) }
+
+# Every merge there has been that the query finds (store.merges), a page of
+# them, the latest first, and how many there are in all.
+def merges(db: Db, req: http.Incoming) -> http.Reply:
+  kind = given(req, "kind")
+  return problem(400, "`kind` is auto, steward or unmerge") if kind.map { |k| not ["auto", "steward", "unmerge"].contains?(k) }.or(false)
+  since: Int? = match given(req, "since"):
+    None -> None
+    Some(s) ->
+      match s.to_int:
+        Ok(ms) -> Some(ms)
+        Error(_) -> return problem(400, "`since` is a time in milliseconds since 1970")
+  find = store.Find(q: http.value(req.params.or([]), "q").or(""), kind: kind, rule: given(req, "rule"), since_ms: since)
+  page = store.merges(db, find, number(req, "limit", 50, 200).max(1), number(req, "offset", 0, 100000000))
+  ok_json(page.map { |found, total| json.obj([("total", total.to_json), ("merges", found.to_json)]) })
 
 def ok_json(r: Json or Error) -> http.Reply:
   match r:
@@ -584,7 +609,9 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
             Error(e) -> problem(500, e.message)
     ("GET", ["history"]) ->
       ok_json(store.history(db, number(req, "limit", 50, 500).max(1)).map { |ds| ds.to_json })
-    (_, ["masters"] | ["records"] | ["reviews"] | ["match"]) -> problem(405, "#{req.method} is not one of this path's methods")
+    ("GET", ["merges"]) -> merges(db, req)
+    ("GET", ["merges", "rules"]) -> ok_json(store.merge_rules(db).map { |rs| rs.to_json })
+    (_, ["masters"] | ["records"] | ["reviews"] | ["match"] | ["merges"] | ["merges", "rules"]) -> problem(405, "#{req.method} is not one of this path's methods")
     _ -> problem(404, "no such API: #{req.method} #{req.path}")
 
 # The policy set, and the sources there are to rank.
