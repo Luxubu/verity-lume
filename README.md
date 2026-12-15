@@ -160,8 +160,9 @@ the record, and the batch lists the row as *noted*, with what was found. A
 row in quarantine says which rule held it, and a fix is checked by the
 rules again. The rules begin as Verity's own whose fields are here — a birth
 date is needed and must be past 1900, a name and a ZIP's, an SSN's and an
-MBI's shape are warned of — from `migrations/003_dq_rules.sql`. What cannot
-be read at all is held whatever the rules say: no id, a birth date or a
+MBI's shape are warned of — from `migrations/003_dq_rules.sql`, with the
+MBI's letters as `migrations/015_mbi_letters.sql` puts them right. What
+cannot be read at all is held whatever the rules say: no id, a birth date or a
 state that is none, a row of the wrong length.
 
 ## A master's history, and undoing it

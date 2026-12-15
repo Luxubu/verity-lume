@@ -170,6 +170,16 @@ GET /api/dq-rules
   person_name_not_null: name required, warn
   person_ssn_format: ssn format, warn
   person_zip_format: zip format, warn
+person_mbi_format, as a batch checks an MBI
+  1EG4TE5MK73, CMS's example: an MBI
+  1DQ4TU5MK73, with D, Q and U: an MBI
+  2QU9DD0UQ12, with D, Q and U in each place: an MBI
+  1BG4TE5MK73, with a B: noted
+  1EL4TE5MK73, with an L: noted
+  1EG4SE5MK73, with an S: noted
+  1EG4TI5MK73, with an I: noted
+  1EG4TE5OK73, with an O: noted
+  1EG4TE5MZ73, with a Z: noted
 PUT /api/dq-rules/check_member_format, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only an admin keeps the data-quality rules"}
 PUT /api/dq-rules/check_member_format, a pattern that is none
