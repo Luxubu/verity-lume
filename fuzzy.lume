@@ -10,6 +10,7 @@
 # | `Loose`        | double metaphone                | ≤ 4                   |
 
 import rust.rphonetic
+import rust.unicode_normalization
 
 pub enum Matcher:
   Exact
@@ -25,9 +26,72 @@ pub enum Matcher:
       Loose        -> "fuzzy, loose"
 
 # The double metaphone code: "Jonathan" and "Johnathan" are both `JN0N`.
+#
+# rphonetic stops the program on some accented names — on "José", with
+# "end byte index 4 is not a char boundary; it is inside 'É'" — so, as
+# Verity's crates/match-rules/src/phonetic.rs does, it is given ASCII alone
+# (`fold`): an ASCII value as it is, keeping the code it has always had, and
+# any other as its plain spelling, "José" as "Jose". It is asked under
+# catch_unwind too: a value it stops on all the same has no code.
 pub def phonetic(s: Str) -> Str?:
-  code = rphonetic.DoubleMetaphone.new(None).double_metaphone(s.trim).primary
-  if code.empty?: None else: Some(code)
+  folded = fold(s.trim)
+  code: Str? = rust:
+    std::panic::catch_unwind(|| rphonetic::DoubleMetaphone::new(None).double_metaphone(&folded).primary()).ok()
+  code.and_then { |c| if c.empty?: None else: Some(c) }
+
+# What rphonetic is given for a value: the value itself when it is ASCII;
+# otherwise the ASCII part of each character's Unicode compatibility
+# decomposition (NFKD), so an accent goes — José is Jose, Zoë is Zoe — with
+# the Latin letters Unicode does not decompose spelled as ASCII spells them
+# (ø o, æ ae, ß ss, ł l, þ th), and anything still not ASCII, another
+# script, left out. Verity's `phonetic::fold`, letter for letter.
+pub def fold(s: Str) -> Str:
+  folded: Str = rust:
+    {
+      fn spelled(c: char) -> Option<&'static str> {
+        Some(match c {
+          'Æ' => "AE",
+          'æ' => "ae",
+          'Ð' | 'Đ' => "D",
+          'ð' | 'đ' => "d",
+          'Ħ' => "H",
+          'ħ' => "h",
+          'ı' => "i",
+          'ĸ' => "k",
+          'Ł' => "L",
+          'ł' => "l",
+          'Ŋ' => "NG",
+          'ŋ' => "ng",
+          'Ø' => "O",
+          'ø' => "o",
+          'Œ' => "OE",
+          'œ' => "oe",
+          'ß' => "ss",
+          'ẞ' => "SS",
+          'Þ' => "TH",
+          'þ' => "th",
+          'Ŧ' => "T",
+          'ŧ' => "t",
+          _ => return None,
+        })
+      }
+      if s.is_ascii() {
+        s.to_string()
+      } else {
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+          unicode_normalization::char::decompose_compatible(c, |d| {
+            if d.is_ascii() {
+              out.push(d);
+            } else if let Some(t) = spelled(d) {
+              out.push_str(t);
+            }
+          });
+        }
+        out
+      }
+    }
+  folded
 
 # The bucket a fuzzy field is in: two values in different buckets are never
 # merged in bulk.
@@ -176,3 +240,30 @@ test "similarity":
   assert similarity("john", "john", Exact) == 1.0
   s = similarity("john", "jon", Typical)
   assert s >= 0.5 and s < 1.0
+
+# rphonetic alone stops on every one of these: "end byte index 4 is not a
+# char boundary; it is inside 'É'".
+test "an accented name sounds as its plain spelling does":
+  for accented, plain in [("José", "Jose"), ("josé", "jose"), ("Zoë", "Zoe"), ("Ramón", "Ramon"), ("Gómez", "Gomez"), ("Jesús", "Jesus"),
+      ("Søren", "Soren"), ("Bjørn", "Bjorn"), ("Göran", "Goran"), ("Thérèse", "Therese"), ("Ana Sofía", "Ana Sofia")]:
+    assert phonetic(accented) != None
+    assert phonetic(accented) == phonetic(plain)
+    for m in [Conservative, Typical, Loose]:
+      assert bucket_key(accented, m) == bucket_key(plain, m)
+  assert phonetic("José") == Some("HS")
+  assert phonetic("Zoë") == Some("S")
+  assert phonetic("Öztürk") == Some("ASTRK")
+
+# The block keys a load keeps are made from these: an ASCII value keeps the
+# code rphonetic 3.0.6 gives it. Verity's fuzzy.rs pins the same.
+test "an ASCII value keeps its code":
+  for value, code in [("smith", "SM0"), ("schmidt", "XMT"), ("jonathan", "JN0N"), ("catherine", "K0RN"), ("wright", "RT"),
+      ("mccarthy", "MKR0"), ("o'brien", "APRN"), ("jose", "HS"), ("garcia", "KRS"), ("xavier", "SF"), ("tier", "TR"),
+      ("van buren", "FNPRN"), ("chester", "XSTR"), ("de la cruz", "TLKRS"), ("st. john", "STJN")]:
+    assert phonetic(value) == Some(code)
+  assert phonetic("123") == None
+  assert phonetic("") == None
+
+test "a value with nothing to sound has no code":
+  for v in ["H", "'-.", "李", "Иван"]:
+    assert phonetic(v) == None

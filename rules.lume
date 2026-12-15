@@ -403,6 +403,12 @@ test "in bulk, the same first name joins a fuzzy rule though it has no sound":
   assert sound(c).first_name == None and c.first_name != None
   assert not joins(compare(a, c), rule("SOW_03")!)
 
+# Sounding "José" stopped the load, or the request, it came in.
+test "in bulk, an accented first name merges with its plain spelling, as a typo does":
+  p = bulk(johnny("123-45-6789", "José"), johnny("123-45-6789", "Jose")).or_error("no score")!
+  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN" and p.matched and p.auto_merge
+  assert sound(johnny("", "Zoë")).first_name == sound(johnny("", "Zoe")).first_name
+
 test "in bulk, a name too far, or another SSN, is no merge":
   assert bulk(johnny("123-45-6789", "Alex"), johnny("123-45-6789", "Alexander")).map { |p| p.auto_merge } == Some(false)
   assert bulk(johnny("123-45-6789", "John"), johnny("123-45-6780", "John")).map { |p| p.auto_merge } == Some(false)
