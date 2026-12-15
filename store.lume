@@ -687,6 +687,128 @@ def event_of(r: Row) -> MergeEvent or Error =
 pub def history_of(db: Db, master: Int) -> [MergeEvent] or Error =
   db.query("SELECT * FROM mdm.merge_event WHERE kept = $1 OR gone = $1 ORDER BY id DESC", [master.sql])?.try_map(event_of)
 
+# What a search of every merge asks for: `q`, and what it is narrowed to,
+# each part left out being any.
+pub struct Find:
+  q: Str
+  # `auto`, `steward` or `unmerge`
+  kind: Str?
+  # a rule's code, as an event keeps it
+  rule: Str?
+  # made at this time or after it, in milliseconds since 1970
+  since_ms: Int?
+
+# A merge event found, with the names a page shows it by: the masters' it
+# went to and came from, where they are masters still (one a steward's
+# merge took in is not), and each record's, in the order of its records,
+# "" for one with none.
+pub struct Found:
+  event: MergeEvent
+  kept_name: Str?
+  gone_name: Str?
+  names: [Str]
+
+# What `q` is looked for as. A number, `23` or `#23` as the web app writes
+# one, is an event's, or a master's that records went to or came from.
+# Anything else is looked for in the names of the records and of the
+# masters, the records' ids, the rule, who made the event, and why, its case
+# aside, and its `%`, `_` and `\` taken as they are: as a LIKE pattern.
+pub def looked_for(q: Str) -> (Int?, Str?):
+  t = q.trim
+  return (None, None) if t.empty?
+  pattern = "%" + t.downcase.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+  digits = if t.starts_with?("#"): t.slice(1, t.len - 1) else: t
+  match digits.to_int:
+    Ok(n) -> (Some(n), None)
+    Error(_) -> (None, Some(pattern))
+
+# the masters and the records whose names hold the pattern, $2, each found
+# once for a search
+NAMED = """
+  WITH named AS MATERIALIZED (
+    SELECT id FROM mdm.master
+    WHERE $2::text IS NOT NULL AND coalesce(first_name, '') || ' ' || coalesce(last_name, '') LIKE $2
+  ), people AS MATERIALIZED (
+    SELECT id FROM mdm.person
+    WHERE $2::text IS NOT NULL AND coalesce(first_name, '') || ' ' || coalesce(last_name, '') LIKE $2
+  )
+  """
+
+# which events a search finds: the number, $1; the pattern, $2; the kind,
+# rule and time, $3 to $5
+FINDS = """
+  ($3::text IS NULL OR e.kind = $3)
+  AND ($4::text IS NULL OR e.rule = $4)
+  AND ($5::bigint IS NULL OR e.made_at >= to_timestamp($5::bigint / 1000.0))
+  AND ($1::bigint IS NULL OR e.id = $1 OR e.kept = $1 OR e.gone = $1)
+  AND ($2::text IS NULL
+    OR lower(e.made_by) LIKE $2 OR lower(coalesce(e.rule, '')) LIKE $2 OR lower(coalesce(e.reason, '')) LIKE $2
+    OR e.kept IN (SELECT id FROM named) OR e.gone IN (SELECT id FROM named)
+    OR EXISTS (SELECT 1 FROM unnest(e.records) AS r (id) WHERE lower(r.id) LIKE $2 OR r.id IN (SELECT id FROM people)))
+  """
+
+# a master's or a record's name, as one string, or none
+NAME_OF = "nullif(trim(coalesce(x.first_name, '') || ' ' || coalesce(x.last_name, '')), '')"
+
+# Every merge there has been that `find` finds, a page of them, the latest
+# first; and how many there are in all.
+pub def merges(db: Db, find: Find, limit: Int, offset: Int) -> ([Found], Int) or Error:
+  (n, pattern) = looked_for(find.q)
+  asked = [n.sql, pattern.sql, find.kind.sql, find.rule.sql, find.since_ms.sql]
+  rows = db.query("""
+    #{NAMED}, page AS (
+      SELECT e.* FROM mdm.merge_event e WHERE #{FINDS} ORDER BY e.id DESC LIMIT $6 OFFSET $7
+    )
+    SELECT page.*,
+      (SELECT #{NAME_OF} FROM mdm.master x WHERE x.id = page.kept) AS kept_name,
+      (SELECT #{NAME_OF} FROM mdm.master x WHERE x.id = page.gone) AS gone_name,
+      ARRAY(SELECT coalesce(#{NAME_OF}, '') FROM unnest(page.records) WITH ORDINALITY AS r (id, n)
+        LEFT JOIN mdm.person x ON x.id = r.id ORDER BY r.n) AS names
+    FROM page ORDER BY page.id DESC
+    """, asked + [limit.sql, offset.sql])?
+  found = rows.try_map { |r| Ok(Found(event: event_of(r)?, kept_name: r.opt_str("kept_name")?, gone_name: r.opt_str("gone_name")?, names: r.strs("names")?)) }?
+  # A page that is not full, and not past the end, says how many there are,
+  # so a search that finds few, which is the slowest, looks through the
+  # events once and not twice.
+  total = if pages_total?(found.len, limit, offset): offset + found.len else: db.query_one("#{NAMED} SELECT count(*)::int AS n FROM mdm.merge_event e WHERE #{FINDS}", asked)?.int("n")?
+  Ok((found, total))
+
+# Whether a page of `got` found, of `limit` asked for after `offset`, tells
+# how many are found in all: it is the last page, and not one past it.
+pub def pages_total?(got: Int, limit: Int, offset: Int) -> Bool =
+  got < limit and (offset == 0 or got > 0)
+
+# The rules the merges were made by, an undoing by the rule of what it
+# undid, and how many events each has, the most first.
+pub def merge_rules(db: Db) -> [Count] or Error =
+  db.query("SELECT rule, count(*)::int AS n FROM mdm.merge_event WHERE rule IS NOT NULL GROUP BY rule ORDER BY n DESC, rule", [])?
+    .try_map { |r| Ok(Count(name: r.str("rule")?, count: r.int("n")?)) }
+
+test "a number is an event's or a master's, as the web app writes it or not":
+  assert looked_for("23") == (Some(23), None)
+  assert looked_for(" #23 ") == (Some(23), None)
+  assert looked_for("") == (None, None)
+  assert looked_for("   ") == (None, None)
+
+test "anything else is looked for as it is written, its case aside":
+  assert looked_for("  Conor RYAN ") == (None, Some("%conor ryan%"))
+  assert looked_for("CLAIMS-080c2d") == (None, Some("%claims-080c2d%"))
+  assert looked_for("#") == (None, Some("%#%"))
+  assert looked_for("23 grant") == (None, Some("%23 grant%"))
+
+test "only a last page, and not one past the end, tells how many are found":
+  assert pages_total?(3, 50, 0)
+  assert pages_total?(0, 50, 0)
+  assert pages_total?(2, 4, 8)
+  assert not pages_total?(50, 50, 0)
+  assert not pages_total?(4, 4, 8)
+  assert not pages_total?(0, 50, 100)
+
+test "a pattern's own characters are looked for as they are":
+  assert looked_for("50%") == (None, Some("%50\\%%"))
+  assert looked_for("sow_03") == (None, Some("%sow\\_03%"))
+  assert looked_for("a\\b") == (None, Some("%a\\\\b%"))
+
 # What an undoing did: its own event, and the master the records went to.
 pub struct Undone:
   event: Int

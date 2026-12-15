@@ -261,6 +261,24 @@ def events_line(what: Str, r: http.Response or Error) -> Str:
 # a field of an object, as JSON
 def shown_part(o: Json, k: Str) -> Str = o.get(k).map { |v| json.show(v) }.or("?")
 
+# merges found, each without its time: how many there are in all, and each
+# event with the names it is shown with
+def found_line(what: Str, r: http.Response or Error) -> Str:
+  match r:
+    Error(e) -> "#{what}\n  -> #{e.message}"
+    Ok(x) if x.status != 200 -> "#{what}\n  -> #{x.status} #{x.body.slice(0, 300)}"
+    Ok(x) ->
+      match x.json:
+        Error(e) -> "#{what}\n  -> #{e.message}"
+        Ok(j) ->
+          each = j.get("merges").map { |v| v.items }.or([]).map { |f| "\n  #{found_one(f)}" }.to_list
+          "#{what}\n  -> #{shown_part(j, "total")} in all" + each.join("")
+
+def found_one(f: Json) -> Str:
+  e = f.get("event").or(Json.Null)
+  said = ["id", "kind", "kept", "gone", "records", "rule", "by", "reverses", "reversed_by", "reason"].map { |k| "#{k} #{shown_part(e, k)}" }.join(", ")
+  "#{said}\n    names #{shown_part(f, "names")}, kept #{shown_part(f, "kept_name")}, gone #{shown_part(f, "gone_name")}"
+
 # a master's tree, without its times: where each record is, and what went out
 def tree_line(what: Str, r: http.Response or Error) -> Str:
   match r.and_then { |x| x.json }:
@@ -605,7 +623,32 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(line("POST /api/masters/<Conor>/unmerge, the group again", post_as(session, "#{api_}/masters/#{conor}/unmerge", json.obj([("event", grp.to_json)]))))
   seen.push(tree_line("GET /api/masters/<Conor>/tree, after", as_(session, "GET", "#{api_}/masters/#{conor}/tree").send))
   seen.push(line("GET /api/masters/999999/tree", as_(session, "GET", "#{api_}/masters/999999/tree").send))
-  for path in ["/", "/masters/1", "/reviews", "/audit"]:
+  # every merge there has been, searched: by a name, a record, a number,
+  # who and why; by kind, rule and time; a page at a time; and the rules
+  # they were made by
+  merges: ([(Str, Str)]) -> http.Response or Error = { |query| as_(session, "GET", "#{api_}/merges").with_query(query).send }
+  seen.push(found_line("GET /api/merges?limit=3", merges([("limit", "3")])))
+  seen.push(found_line("GET /api/merges?limit=2&offset=1", merges([("limit", "2"), ("offset", "1")])))
+  seen.push(found_line("GET /api/merges?q=conor ryan&limit=4", merges([("q", "conor ryan"), ("limit", "4")])))
+  seen.push(found_line("GET /api/merges?q=conor ryan&limit=4&offset=8, the last page", merges([("q", "conor ryan"), ("limit", "4"), ("offset", "8")])))
+  seen.push(found_line("GET /api/merges?q=conor ryan&offset=100, past the end", merges([("q", "conor ryan"), ("offset", "100")])))
+  seen.push(found_line("GET /api/merges?q=  Conor  &limit=1, its case and spaces aside", merges([("q", "  Conor  "), ("limit", "1")])))
+  seen.push(found_line("GET /api/merges?q=hosp-h-1", merges([("q", "hosp-h-1")])))
+  seen.push(found_line("GET /api/merges?q=#<Conor>&kind=unmerge", merges([("q", "##{conor}"), ("kind", "unmerge")])))
+  seen.push(found_line("GET /api/merges?q=<Conor>&kind=steward", merges([("q", "#{conor}"), ("kind", "steward")])))
+  seen.push(found_line("GET /api/merges?q=HIS FATHER", merges([("q", "HIS FATHER")])))
+  seen.push(found_line("GET /api/merges?q=check-admin&kind=steward", merges([("q", "check-admin"), ("kind", "steward")])))
+  seen.push(found_line("GET /api/merges?q=50%_, a pattern's characters taken as they are", merges([("q", "50%_")])))
+  seen.push(found_line("GET /api/merges?rule=SOW_03_FUZZY_FIRST_DOB_SSN&limit=1", merges([("rule", "SOW_03_FUZZY_FIRST_DOB_SSN"), ("limit", "1")])))
+  seen.push(found_line("GET /api/merges?kind=auto&since=<a minute from now>", merges([("kind", "auto"), ("since", "#{(Time.now + 60) * 1000}")])))
+  seen.push(found_line("GET /api/merges?kind=unmerge&since=<a day ago>&limit=1", merges([("kind", "unmerge"), ("since", "#{(Time.now - 86400) * 1000}"), ("limit", "1")])))
+  seen.push(found_line("GET /api/merges?kind=nonsense", merges([("kind", "nonsense")])))
+  seen.push(found_line("GET /api/merges?since=yesterday", merges([("since", "yesterday")])))
+  seen.push(line("GET /api/merges/rules", as_(session, "GET", "#{api_}/merges/rules").send))
+  seen.push(found_line("GET /api/merges?q=conor&limit=1, the viewer", as_(viewer_again, "GET", "#{api_}/merges").with_query([("q", "conor"), ("limit", "1")]).send))
+  seen.push(line("GET /api/merges, signed in as no one", http.get("#{api_}/merges")))
+  seen.push(line("POST /api/merges", post_as(session, "#{api_}/merges", json.obj([]))))
+  for path in ["/", "/masters/1", "/reviews", "/audit", "/merges"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")
   # what every answer tells the browser: the API's, the web app's, a file's

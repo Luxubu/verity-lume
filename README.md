@@ -172,6 +172,19 @@ record sent — and a steward joining two masters by deciding a review, each
 with the rule, the score, who sent it or decided it, and when. A master's
 page shows its history, the latest first.
 
+The *Merge history* page shows them all, across every master, the latest
+first and fifty at a time: which records joined which master, by which rule
+and score or which steward, and why; and each undoing, and what it undid.
+Its search looks in the records' names and ids, the masters' names, the
+rule, who made the event and why, its case aside; a number, `23` or `#23`,
+finds event 23 and master 23's events. It narrows to a kind (by a rule, by
+a steward, undone), to one rule, and to today or the last 7 or 30 days,
+and keeps the search in the page's address, to share or come back to. In
+the API, for a viewer too: `GET /api/merges?q=&kind=&rule=&since=` (`since`
+in milliseconds since 1970), with `limit` (at most 200) and `offset`, gives
+a page of them and how many there are in all; `GET /api/merges/rules`
+gives each rule and how many events name it.
+
 A steward may undo either, as Verity's unmerge does:
 
 - **a steward's merge**, *Undo the merge*: the master it took in comes

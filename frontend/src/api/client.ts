@@ -100,6 +100,26 @@ export interface MergeEvent {
   reason: string | null
 }
 
+// A merge event found by a search of every merge, with the names a page
+// shows it by: the masters' it went to and came from, where they are
+// masters still (one a steward's merge took in is not), and each record's,
+// in the order of its records, "" for one with none.
+export interface FoundMerge {
+  event: MergeEvent
+  kept_name: string | null
+  gone_name: string | null
+  names: string[]
+}
+
+// What a search of every merge asks for; each part left blank is any.
+// `since` is a time in milliseconds.
+export interface MergeSearch {
+  q: string
+  kind: MergeEvent['kind'] | ''
+  rule: string
+  since: number | null
+}
+
 // A master's tree, flat: each record with the steward's merges it came
 // through, the one into its own first master first, and a rule's join.
 export interface MergeTree {
@@ -385,6 +405,15 @@ export const api = {
   merge: (review: number, reason: string) => post<{ result: string }>(`/reviews/${review}`, { decision: 'merge', reason }),
   keepApart: (review: number) => post<{ result: string }>(`/reviews/${review}`, { decision: 'separate' }),
   history: (limit = 100) => call<Decided[]>(`/history?limit=${limit}`),
+  merges: (s: MergeSearch, limit: number, offset: number) => {
+    const p = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+    if (s.q.trim()) p.set('q', s.q.trim())
+    if (s.kind) p.set('kind', s.kind)
+    if (s.rule) p.set('rule', s.rule)
+    if (s.since !== null) p.set('since', String(s.since))
+    return call<{ total: number; merges: FoundMerge[] }>(`/merges?${p}`)
+  },
+  mergeRules: () => call<Count[]>('/merges/rules'),
   match: (r: NewRecord) => post<MatchResult>('/match', r),
   add: (r: NewRecord) => post<Added>('/records', r),
   me: () => call<User>('/me'),

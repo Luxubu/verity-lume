@@ -6,6 +6,7 @@ import MasterDetail from './pages/MasterDetail'
 import MergeTree from './pages/MergeTree'
 import Reviews from './pages/Reviews'
 import History from './pages/History'
+import Merges from './pages/Merges'
 import { AddPage, MatchPage } from './pages/RecordForm'
 import { KeysPage, UsersPage } from './pages/Admin'
 import Audit from './pages/Audit'
@@ -28,6 +29,7 @@ export default function App() {
         <Route path="masters/:id/tree" element={<MergeTree />} />
         <Route path="reviews" element={<Reviews />} />
         <Route path="history" element={<History />} />
+        <Route path="merges" element={<Merges />} />
         <Route path="match" element={<MatchPage />} />
         <Route path="add" element={<AddPage />} />
         <Route path="load" element={<Load />} />

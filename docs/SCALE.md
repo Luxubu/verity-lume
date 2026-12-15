@@ -331,6 +331,33 @@ behind some look-alikes. SSNs are kept as hashes, so a swap cannot be told
 from another SSN. The model costs the load 2.5 to 3 seconds of 55: each
 pair's levels counted as it is judged, and 200,000 pairs picked at random.
 
+## Searching the merge history
+
+The *Merge history* page's search, `GET /api/merges`, over the 528,440
+merge events a load of the million records makes. Measured on another
+machine than the rest of this page, a cloud machine of 4 Xeon cores at
+2.3 GHz and 15 GB, with PostgreSQL 16 on it as it comes; each the best of
+three, a page of 50:
+
+| asked for | found | seconds |
+|---|---:|---:|
+| the latest | 528,440 | 0.014 |
+| from the 500,000th | 528,440 | 0.046 |
+| one kind, one rule, or since a day ago | | 0.02 to 0.03 |
+| a number, `#123456` | 4 | 0.003 |
+| a name found nowhere, `zzzzqq` | 0 | 0.75 |
+| `john smith` | 0 | 0.72 |
+| a record's id, `EHR-0` | 17,007 | 1.12 |
+| a name, `smith` | 2,534 | 1.13 |
+
+Words are looked for in every event, in its records' names and ids among
+the rest, so a search goes through all of them: to fill the page when it
+finds less than a page, about 0.75 s, and to count them when it finds more,
+about 1.1 s. Before a page that tells how many there are was left
+uncounted, a search that found nothing went through them twice, in 1.8 s.
+Faster would want an index on the events' records, which every load would
+pay for.
+
 ## Beside Verity
 
 Verity's numbers, from its `docs/09_benchmarks.md` on the same kind of

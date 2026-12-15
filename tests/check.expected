@@ -247,6 +247,98 @@ GET /api/masters/<Conor>/tree, after
   out: ["CLAIMS-937c7ae3edac1311"] in master 958 "Conor Ryan", to bring back: true
 GET /api/masters/999999/tree
   -> 404 {"error":"no master 999999"}
+GET /api/merges?limit=3
+  -> 1058 in all
+  id 1058, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 1056, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+  id 1057, kind "steward", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone null
+  id 1056, kind "steward", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1058, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+GET /api/merges?limit=2&offset=1
+  -> 1058 in all
+  id 1057, kind "steward", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone null
+  id 1056, kind "steward", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1058, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+GET /api/merges?q=conor ryan&limit=4
+  -> 10 in all
+  id 1058, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 1056, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+  id 1057, kind "steward", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone null
+  id 1056, kind "steward", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1058, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+  id 1055, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule null, by "check-admin", reverses null, reversed_by null, reason "his father"
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+GET /api/merges?q=conor ryan&limit=4&offset=8, the last page
+  -> 10 in all
+  id 27, kind "auto", kept 372, gone null, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "the load", reverses null, reversed_by 1054, reason null
+    names ["conor ryan"], kept "conor ryan", gone null
+  id 26, kind "auto", kept 372, gone null, records ["EHR-841eebf5fc1a003c"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "the load", reverses null, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone null
+GET /api/merges?q=conor ryan&offset=100, past the end
+  -> 10 in all
+GET /api/merges?q=  Conor  &limit=1, its case and spaces aside
+  -> 10 in all
+  id 1058, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 1056, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+GET /api/merges?q=hosp-h-1
+  -> 1 in all
+  id 1052, kind "auto", kept 372, gone null, records ["HOSP-h-1"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "batch 1", reverses null, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone null
+GET /api/merges?q=#<Conor>&kind=unmerge
+  -> 3 in all
+  id 1058, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 1056, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+  id 1055, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule null, by "check-admin", reverses null, reversed_by null, reason "his father"
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+  id 1054, kind "unmerge", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 27, reversed_by null, reason "another person"
+    names ["conor ryan"], kept "conor ryan", gone null
+GET /api/merges?q=<Conor>&kind=steward
+  -> 2 in all
+  id 1057, kind "steward", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone null
+  id 1056, kind "steward", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1058, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+GET /api/merges?q=HIS FATHER
+  -> 1 in all
+  id 1055, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule null, by "check-admin", reverses null, reversed_by null, reason "his father"
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+GET /api/merges?q=check-admin&kind=steward
+  -> 3 in all
+  id 1057, kind "steward", kept 372, gone 957, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone null
+  id 1056, kind "steward", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1058, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+  id 1051, kind "steward", kept 34, gone 674, records ["EHR-005a337bdb4a52a9"], rule "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR", by "check-admin", reverses null, reversed_by 1053, reason "the same person"
+    names ["parke aufderhar"], kept "parker aufderhar", gone "parke aufderhar"
+GET /api/merges?q=50%_, a pattern's characters taken as they are
+  -> 0 in all
+GET /api/merges?rule=SOW_03_FUZZY_FIRST_DOB_SSN&limit=1
+  -> 1054 in all
+  id 1058, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 1056, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+GET /api/merges?kind=auto&since=<a minute from now>
+  -> 0 in all
+GET /api/merges?kind=unmerge&since=<a day ago>&limit=1
+  -> 4 in all
+  id 1058, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 1056, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+GET /api/merges?kind=nonsense
+  -> 400 {"error":"`kind` is auto, steward or unmerge"}
+GET /api/merges?since=yesterday
+  -> 400 {"error":"`since` is a time in milliseconds since 1970"}
+GET /api/merges/rules
+  -> 200 [{"name":"SOW_03_FUZZY_FIRST_DOB_SSN","count":1054},{"name":"SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR","count":2},{"name":"SOW_04_FUZZY_FIRST_DOB_MBI","count":1}]
+GET /api/merges?q=conor&limit=1, the viewer
+  -> 10 in all
+  id 1058, kind "unmerge", kept 372, gone 958, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 1056, reversed_by null, reason null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
+GET /api/merges, signed in as no one
+  -> 401 {"error":"sign in first"}
+POST /api/merges
+  -> 405 {"error":"POST is not one of this path's methods"}
 GET /
   -> 200 text/html; charset=utf-8
 GET /masters/1
@@ -254,6 +346,8 @@ GET /masters/1
 GET /reviews
   -> 200 text/html; charset=utf-8
 GET /audit
+  -> 200 text/html; charset=utf-8
+GET /merges
   -> 200 text/html; charset=utf-8
 GET /api/summary, its headers
   -> 200, the policy: true
@@ -302,6 +396,7 @@ GET /api/audit?user=check-viewer
   session: PUT /api/survivorship -> 403, from 127.0.0.1
   session: PUT /api/dq-rules/check_member_format -> 403, from 127.0.0.1
   session: POST /api/masters/372/unmerge -> 403, from 127.0.0.1
+  session: GET /api/merges?q=conor&limit=1 -> 200, from 127.0.0.1
   sign-in: POST /api/login -> 200, from 127.0.0.1
 GET /api/audit?user=check-nobody
   sign-in: POST /api/login -> 401, no user, from 127.0.0.1
