@@ -43,6 +43,8 @@ import postgres
 import postgres.Db
 import csv
 import api
+import dq
+import dq.DqRule
 import fixture
 import store
 import auth
@@ -581,6 +583,16 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   # the data-quality rules a batch checks each row by
   rules = as_(session, "GET", "#{api_}/dq-rules").send.ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([])
   seen.push("GET /api/dq-rules\n" + rules.map { |r| "  #{r.get("code").and_then { |j| j.str }.or("?")}: #{r.get("field").and_then { |j| j.str }.or("?")} #{r.get("check").and_then { |j| j.str }.or("?")}, #{r.get("severity").and_then { |j| j.str }.or("?")}" }.join("\n"))
+  # the MBI rule as the migrations leave it, run as a batch runs it: CMS
+  # gives an MBI every letter but B, I, L, O, S and Z
+  mbi_rule = rules.find { |r| r.get("code").and_then { |j| j.str } == Some("person_mbi_format") }.or(Json.Null)
+  mbi_ready = DqRule.from_json(mbi_rule).and_then { |r| dq.ready([r]) }
+  mbis = [
+    ("1EG4TE5MK73", "CMS's example"), ("1DQ4TU5MK73", "with D, Q and U"), ("2QU9DD0UQ12", "with D, Q and U in each place"),
+    ("1BG4TE5MK73", "with a B"), ("1EL4TE5MK73", "with an L"), ("1EG4SE5MK73", "with an S"),
+    ("1EG4TI5MK73", "with an I"), ("1EG4TE5OK73", "with an O"), ("1EG4TE5MZ73", "with a Z"),
+  ]
+  seen.push("person_mbi_format, as a batch checks an MBI\n" + mbis.map { |m, what| "  #{m}, #{what}: #{mbi_ready.map { |rd| if dq.findings(rd, {"mbi": m}, "CHECK").empty?: "an MBI" else: "noted" }.or("no such rule")}" }.join("\n"))
   member = """{"code": "check_member_format", "field": "member_id", "check": "format", "expr": "^M[0-9]+$", "severity": "warn", "source": null, "active": true, "description": "a member id is M and digits"}"""
   seen.push(line("PUT /api/dq-rules/check_member_format, the viewer", as_(viewer_again, "PUT", "#{api_}/dq-rules/check_member_format").with_body(member, "application/json").send))
   seen.push(line("PUT /api/dq-rules/check_member_format, a pattern that is none", as_(session, "PUT", "#{api_}/dq-rules/check_member_format").with_body(member.replace("^M[0-9]+$", "^M[0-9+$"), "application/json").send))

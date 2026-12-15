@@ -153,9 +153,10 @@ CARRIER = "HCP"
 MEDICARE_ACCOUNT = "MA100"
 EMPLOYERS = ["E2001", "E2002", "E2003", "E2004", "E2005", "E2006"]
 
-# MBI letters: CMS issues none of S, L, O, I, B and Z. The app's format
-# rule (migrations/003_dq_rules.sql) refuses D, Q and U, which CMS does
-# issue, so they are left out too: only the two keyed wrong are noted.
+# MBI letters: CMS issues none of S, L, O, I, B and Z. D, Q and U are left
+# out too: the app's format rule refused them until
+# migrations/015_mbi_letters.sql, and without them only the two MBIs keyed
+# wrong are noted, by the app from before that migration or after it.
 MBI_ALPHA = "ACEFGHJKMNPRTVWXY"
 DIGITS = "0123456789"
 
