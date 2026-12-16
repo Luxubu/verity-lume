@@ -192,6 +192,31 @@ What the rules find is kept with each record, or each row held, in
 `GET /api/people/{id}` and a master's records say which ids are set aside.
 A rule changed applies to the records that come after it.
 
+Anyone signed in sees what was found, under *Quality* in the menu:
+
+- **Overview** (`/quality`, `GET /api/quality/summary`, `?source=` for one):
+  the share of records no rule found a problem in; the rows held, waiting
+  for a steward; the records flagged, and how many ids are set aside; the
+  values fixed. Then each source with its share clean, its rows held and
+  the rule that found most in it; each field, how many records have a value
+  in it and how many of those pass every rule; and the rules that found
+  most. Each number taps through to the problems behind it.
+- **Problems** (`/quality/problems`, `GET /api/quality/problems`): each
+  problem found and each value fixed, the latest first and fifty at a time,
+  with its record and master, or the line and batch of a row held. A
+  search finds a record id, a name, a rule, or a master's number (`#23`);
+  `source`, `field`, `rule`, `severity`, `kind` (`problem` or `fixed`) and
+  `held` (`true` for rows held, `false` for records kept) narrow it. A row
+  held is listed until a steward fixes or drops it.
+  `GET /api/quality/rules` counts what each rule found.
+- **On a master's page**, a *Data quality* card lists each record's
+  problems, and an id set aside is struck through where the ids are shown.
+- The **dashboard** shows the share clean, and a batch's page marks the
+  fields that held a row when a steward opens it to fix.
+
+An SSN is never shown in any of them: what a rule found in one says
+`(not shown)`.
+
 The rules begin as Verity's own whose fields are here — a birth date is
 needed and must be past 1900; a name, and a ZIP's, an SSN's and an MBI's
 shape are flagged — from `migrations/003_dq_rules.sql`, with the MBI's

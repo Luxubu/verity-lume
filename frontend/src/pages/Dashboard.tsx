@@ -1,10 +1,11 @@
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, Database, GitMerge, History, Sparkles } from 'lucide-react'
+import { ArrowRight, Database, Gauge, GitMerge, History, Sparkles } from 'lucide-react'
 import { api, type Count } from '../api/client'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Failed, Loading, Page, RuleChip, SourceChip, Stat } from '../components/bits'
 import RecentChanges from '../components/RecentChanges'
+import { share } from './Quality'
 
 function Bars({ items, render }: { items: Count[]; render: (name: string) => React.ReactNode }) {
   const top = Math.max(1, ...items.map((i) => i.count))
@@ -22,6 +23,33 @@ function Bars({ items, render }: { items: Count[]; render: (name: string) => Rea
         </li>
       ))}
     </ul>
+  )
+}
+
+// How clean the records are, on one line, to the quality overview.
+function QualityStrip() {
+  const { data } = useQuery({ queryKey: ['quality-summary', ''], queryFn: () => api.qualitySummary('') })
+  const t = data?.tiles
+  if (!t || (t.records === 0 && t.held === 0)) return null
+  const good = t.records === 0 || t.clean / t.records >= 0.95
+  return (
+    <Link to="/quality" className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border bg-surface px-5 py-4 text-sm shadow-card transition-colors hover:border-brand-300">
+      <span className="flex items-center gap-2 font-semibold text-ink">
+        <Gauge className="h-4 w-4 text-brand-600" /> Data quality
+      </span>
+      <span className="flex min-w-40 flex-1 items-center gap-3">
+        <span className="h-2 flex-1 overflow-hidden rounded-full bg-surface-muted">
+          <span className={`block h-full rounded-full ${good ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${t.records ? (t.clean / t.records) * 100 : 0}%` }} />
+        </span>
+        <span className="whitespace-nowrap tabular-nums text-ink">{share(t.clean, t.records)} clean</span>
+      </span>
+      <span className="flex flex-wrap gap-x-4 gap-y-1 text-ink-secondary">
+        {t.held > 0 && <span className="font-medium text-danger-700">{t.held.toLocaleString()} held</span>}
+        <span>{t.flagged.toLocaleString()} flagged</span>
+        <span>{t.fixed.toLocaleString()} fixed automatically</span>
+      </span>
+      <ArrowRight className="h-4 w-4 flex-shrink-0 text-ink-muted" />
+    </Link>
   )
 }
 
@@ -50,6 +78,8 @@ export default function Dashboard() {
           <ArrowRight className="w-4 h-4 flex-shrink-0" />
         </Link>
       )}
+
+      <QualityStrip />
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card>

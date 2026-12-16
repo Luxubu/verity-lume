@@ -9,6 +9,7 @@ import { Button } from '../components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import { useToast } from '../components/ui/toast'
 import { Failed, Loading, Page, SourceChip, Stat } from '../components/bits'
+import { Modal } from '../components/ui/modal'
 import { useSession } from '../auth'
 import { cn } from '../lib/utils'
 
@@ -103,6 +104,10 @@ const FIX_FIELDS: { key: keyof HeldRecord; label: string }[] = [
   { key: 'member_id', label: 'Member id' },
 ]
 
+// Whether a rule found a problem in a field of the fix form: a rule's field
+// as the form names it, a name's as either part.
+const failed = (h: Held, key: string) => h.fields.includes(key) || ((key === 'first_name' || key === 'last_name') && h.fields.includes('name'))
+
 function FixRow({ h, onClose }: { h: Held; onClose: () => void }) {
   const client = useQueryClient()
   const { toast } = useToast()
@@ -124,13 +129,27 @@ function FixRow({ h, onClose }: { h: Held; onClose: () => void }) {
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {FIX_FIELDS.map((f) => (
               <label key={f.key}>
-                <span className="mb-1 block text-xs font-medium text-ink-secondary">{f.label}</span>
-                <Input value={record[f.key] ?? ''} onChange={(e) => setRecord({ ...record, [f.key]: e.target.value })} />
+                <span className={cn('mb-1 flex items-center gap-1 text-xs font-medium', failed(h, f.key) ? 'text-danger-700' : 'text-ink-secondary')}>
+                  {failed(h, f.key) && <AlertTriangle className="h-3 w-3" />}
+                  <span>
+                    {f.label}
+                    {failed(h, f.key) && <span className="font-normal">: a rule found it wrong</span>}
+                  </span>
+                </span>
+                <Input
+                  value={record[f.key] ?? ''}
+                  onChange={(e) => setRecord({ ...record, [f.key]: e.target.value })}
+                  aria-invalid={failed(h, f.key) || undefined}
+                  className={cn(failed(h, f.key) && 'border-danger-300 bg-danger-50/40 focus:ring-danger-200')}
+                />
               </label>
             ))}
             <label>
-              <span className="mb-1 block text-xs font-medium text-ink-secondary">SSN {h.has_ssn ? '(kept as its hash; blank keeps it)' : '(none kept)'}</span>
-              <Input value={ssn} onChange={(e) => setSsn(e.target.value)} placeholder="123-45-6789" autoComplete="off" />
+              <span className={cn('mb-1 flex items-center gap-1 text-xs font-medium', failed(h, 'ssn') ? 'text-danger-700' : 'text-ink-secondary')}>
+                {failed(h, 'ssn') && <AlertTriangle className="h-3 w-3" />}
+                SSN {h.has_ssn ? '(kept as its hash; blank keeps it)' : '(none kept)'}
+              </span>
+              <Input value={ssn} onChange={(e) => setSsn(e.target.value)} placeholder="123-45-6789" autoComplete="off" className={cn(failed(h, 'ssn') && 'border-danger-300 bg-danger-50/40')} />
             </label>
           </div>
           {fix.error && <Failed error={fix.error} />}
@@ -149,6 +168,7 @@ function Quarantine({ batch }: { batch: Batch }) {
   const client = useQueryClient()
   const { toast } = useToast()
   const [fixing, setFixing] = useState<number | null>(null)
+  const [dropping, setDropping] = useState<Held | null>(null)
   const { data, error, isLoading } = useQuery({
     // asked again whenever the batch's counts change: as it reads, and as
     // rows are fixed or dropped
@@ -158,6 +178,7 @@ function Quarantine({ batch }: { batch: Batch }) {
   const drop = useMutation({
     mutationFn: (h: Held) => api.drop(h.id),
     onSuccess: (_, h) => {
+      setDropping(null)
       toast({ title: `Line ${h.line} dropped` })
       client.invalidateQueries({ queryKey: ['batch', batch.id] })
       client.invalidateQueries({ queryKey: ['quarantine', batch.id] })
@@ -196,7 +217,7 @@ function Quarantine({ batch }: { batch: Batch }) {
                       {mayDecide && h.state === 'open' && fixing !== h.id && (
                         <>
                           <Button variant="outline" size="sm" onClick={() => setFixing(h.id)}><Wrench className="h-3.5 w-3.5" /> Fix</Button>
-                          <Button variant="ghost" size="sm" onClick={() => drop.mutate(h)} disabled={drop.isPending} aria-label={`Drop line ${h.line}`}><Trash2 className="h-3.5 w-3.5" /></Button>
+                          <Button variant="ghost" size="sm" onClick={() => { drop.reset(); setDropping(h) }} aria-label={`Drop line ${h.line}`}><Trash2 className="h-3.5 w-3.5" /></Button>
                         </>
                       )}
                     </TableCell>
@@ -207,6 +228,24 @@ function Quarantine({ batch }: { batch: Batch }) {
             </TableBody>
           </Table>
         </div>
+      )}
+      {dropping && (
+        <Modal
+          title={`Drop line ${dropping.line}?`}
+          subtitle={[dropping.record.first_name, dropping.record.last_name].filter(Boolean).join(' ') || dropping.record.source_object_id || 'A row with no name or id'}
+          onClose={() => setDropping(null)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setDropping(null)}>Cancel</Button>
+              <Button variant="destructive" onClick={() => drop.mutate(dropping)} disabled={drop.isPending}>
+                <Trash2 className="h-4 w-4" /> Drop it
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-ink-secondary">The row is not kept, and cannot be fixed after. Send it again in a file, or add it, to keep it later.</p>
+          {drop.error && <Failed error={drop.error} />}
+        </Modal>
       )}
     </Card>
   )

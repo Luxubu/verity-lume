@@ -6,7 +6,7 @@ import { api, type FoundMerge, type MergeEvent } from '../api/client'
 import { Card } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { Button } from '../components/ui/button'
-import { Failed, Loading, Page, RuleChip, SourceChip } from '../components/bits'
+import { Chips, Failed, Loading, Page, RuleChip, SourceChip } from '../components/bits'
 import { percent, ruleParts, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 
@@ -120,32 +120,6 @@ function Said({ f }: { f: FoundMerge }) {
       <Records ids={e.records} names={f.names} /> taken out of <MasterNamed id={e.kept} name={f.kept_name} />, into{' '}
       <MasterNamed id={e.gone} name={f.gone_name} />, by {who}
     </span>
-  )
-}
-
-function Chips<T extends string>({ label, options, value, onChange }: { label: string; options: readonly { value: T; label: string }[]; value: T; onChange: (v: T) => void }) {
-  return (
-    <div
-      className="flex w-full items-center gap-1.5 overflow-x-auto [scrollbar-width:none] sm:w-auto sm:flex-wrap sm:overflow-visible [&::-webkit-scrollbar]:hidden"
-      role="group"
-      aria-label={label}
-    >
-      <span className="mr-1 flex-shrink-0 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">{label}</span>
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          aria-pressed={value === o.value}
-          onClick={() => onChange(o.value)}
-          className={cn(
-            'flex-shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition-colors sm:px-3',
-            value === o.value ? 'bg-brand-600 text-white ring-brand-600' : 'bg-surface text-ink-secondary ring-border hover:bg-surface-subtle',
-          )}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
   )
 }
 

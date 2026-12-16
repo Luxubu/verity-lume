@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Circle, FileUp, GitMerge, History, KeyRound, Layers, Lock, Merge, Scale, ShieldAlert, LayoutDashboard, LogOut, Menu, ScrollText, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Circle, FileUp, Gauge, GitMerge, History, KeyRound, Layers, Lock, Merge, Scale, ShieldAlert, LayoutDashboard, LogOut, Menu, ScrollText, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
 import { useSession } from '../auth'
 import { RoleChip } from '../pages/Admin'
 import { api } from '../api/client'
@@ -19,6 +19,9 @@ const LABELS: Record<string, string> = {
   batches: 'Batches',
   survivorship: 'Survivorship',
   'data-quality': 'Data quality',
+  quality: 'Data quality',
+  problems: 'Problems',
+  rules: 'Rules',
   users: 'Users',
   keys: 'API keys',
   audit: 'Audit',
@@ -123,11 +126,14 @@ export default function Layout() {
           <NavItem to="/add" icon={<UserPlus className="w-4 h-4" />} label="Add a record" />
           <NavItem to="/load" icon={<FileUp className="w-4 h-4" />} label="Load a file" />
           <NavItem to="/batches" icon={<Layers className="w-4 h-4" />} label="Batches" />
+          <NavSection label="Quality" />
+          <NavItem to="/quality" end icon={<Gauge className="w-4 h-4" />} label="Overview" />
+          <NavItem to="/quality/problems" icon={<AlertTriangle className="w-4 h-4" />} label="Problems" />
+          <NavItem to="/quality/rules" icon={<ShieldAlert className="w-4 h-4" />} label="Rules" />
           {session.isAdmin && (
             <>
               <NavSection label="Access" />
               <NavItem to="/survivorship" icon={<Scale className="w-4 h-4" />} label="Survivorship" />
-              <NavItem to="/data-quality" icon={<ShieldAlert className="w-4 h-4" />} label="Data quality" />
               <NavItem to="/users" icon={<Users className="w-4 h-4" />} label="Users" />
               <NavItem to="/keys" icon={<KeyRound className="w-4 h-4" />} label="API keys" />
               <NavItem to="/audit" icon={<ScrollText className="w-4 h-4" />} label="Audit" />

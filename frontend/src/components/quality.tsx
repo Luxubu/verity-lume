@@ -28,7 +28,7 @@ export const fieldWords = (f: string) => FIELD_WORDS[f] ?? f
 // only noted.
 export const SEVERITY_WORDS: Record<Finding['severity'], string> = { fatal: 'Hold', warn: 'Flag', info: 'Note' }
 
-function Tag({ finding }: { finding: Finding }) {
+export function FindingTag({ finding }: { finding: Pick<Finding, 'kind' | 'severity'> }) {
   if (finding.kind === 'fixed') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-success-50 px-2 py-0.5 text-xs font-medium text-success-700">
@@ -65,7 +65,7 @@ export function Findings({ problems, setAside, empty }: { problems: Finding[]; s
     <ul className="space-y-2">
       {problems.map((f, i) => (
         <li key={`${f.rule}-${f.field}-${i}`} className="flex flex-wrap items-start gap-x-3 gap-y-1 text-sm">
-          <Tag finding={f} />
+          <FindingTag finding={f} />
           <span className="font-medium text-ink">{fieldWords(f.field)}</span>
           <span className="min-w-0 flex-1 text-ink-secondary">{f.message}</span>
           {f.kind === 'problem' && f.field in aside && (

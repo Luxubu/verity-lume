@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, GitMerge, MapPin, Network, Scissors, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
-import { api, type MergeEvent, type Person } from '../api/client'
+import { AlertTriangle, CheckCircle2, GitMerge, MapPin, Network, Scissors, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
+import { api, type MasterDetail as Detail, type MergeEvent, type Person, type SetAside } from '../api/client'
 import { ConfirmReason } from '../components/ConfirmReason'
 import { Button } from '../components/ui/button'
 import { useToast } from '../components/ui/toast'
@@ -12,16 +12,95 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { Failed, Loading, Page, RuleChip, SourceChip } from '../components/bits'
 import { formatDob, fullName, percent, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
+import { Findings } from '../components/quality'
+import { Tooltip } from '../components/ui/tooltip'
 
-// A record's health-plan ids, where it has any, on one small line.
-function IdLine({ ids }: { ids: Person['ids'] }) {
-  const parts = [
-    ids.mbi && `MBI ${ids.mbi}`,
-    ids.hicn && `HICN ${ids.hicn}`,
-    (ids.carrier || ids.member_id) && [ids.carrier, ids.account, ids.group, ids.member_id].filter(Boolean).join(' / '),
-  ].filter(Boolean)
+// A record's health-plan ids, where it has any, on one small line; an id a
+// rule found wrong is set aside, shown struck through: matched on by no rule.
+function IdLine({ ids, aside }: { ids: Person['ids']; aside: SetAside }) {
+  const mbi = ids.mbi ?? aside.mbi ?? null
+  const hicn = ids.hicn ?? aside.hicn ?? null
+  const plan = (['carrier', 'account', 'group', 'member_id'] as const).map((k) => ({ k, v: ids[k] ?? aside[k] ?? null })).filter((x) => x.v)
+  const off = (k: keyof SetAside) => k in aside
+  const part = (k: keyof SetAside, text: string) =>
+    off(k) ? (
+      <Tooltip key={k} content="Set aside: a data-quality rule found it wrong, so no rule matches on it">
+        <span className="text-warning-700 line-through decoration-warning-600">{text}</span>
+      </Tooltip>
+    ) : (
+      <span key={k}>{text}</span>
+    )
+  const parts: React.ReactNode[] = []
+  if (mbi) parts.push(part('mbi', `MBI ${mbi}`))
+  if (hicn) parts.push(part('hicn', `HICN ${hicn}`))
+  if (plan.length)
+    parts.push(
+      <span key="plan">
+        {plan.map((x, i) => (
+          <span key={x.k}>
+            {i > 0 && ' / '}
+            {part(x.k, x.v as string)}
+          </span>
+        ))}
+      </span>,
+    )
   if (!parts.length) return null
-  return <div className="mt-0.5 break-all font-mono text-[11px] font-normal text-ink-muted">{parts.join(' · ')}</div>
+  return (
+    <div className="mt-0.5 break-all font-mono text-[11px] font-normal text-ink-muted">
+      {parts.map((p, i) => (
+        <span key={i}>
+          {i > 0 && ' · '}
+          {p}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+// What the data-quality rules found in the master's records, each record's
+// own: a problem flagged, an id set aside, a value read right as it was kept.
+function Quality({ master, records }: { master: number; records: Detail['records'] }) {
+  const found = records.filter((r) => r.problems.length > 0)
+  const problems = found.reduce((n, r) => n + r.problems.filter((p) => p.kind === 'problem').length, 0)
+  return (
+    <Card className="overflow-hidden lg:col-span-3">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2">
+          Data quality
+          {problems > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-warning-50 px-2 py-0.5 text-xs font-medium text-warning-700">
+              <AlertTriangle className="h-3 w-3" /> {problems} problem{problems === 1 ? '' : 's'}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full bg-success-50 px-2 py-0.5 text-xs font-medium text-success-700">
+              <CheckCircle2 className="h-3 w-3" /> No problems
+            </span>
+          )}
+        </CardTitle>
+        {found.length > 0 && (
+          <Link to={`/quality/problems?q=%23${master}`} className="text-xs font-medium text-brand-600 hover:underline">
+            See them with the other problems
+          </Link>
+        )}
+      </CardHeader>
+      {found.length === 0 ? (
+        <CardContent className="text-sm text-ink-muted">The data-quality rules found nothing wrong in its records.</CardContent>
+      ) : (
+        <ul className="divide-y divide-border">
+          {found.map(({ record: r, problems: ps, set_aside }) => (
+            <li key={r.id} className="space-y-2 px-4 py-3 sm:px-6">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <SourceChip source={r.source} />
+                <span className="font-medium text-ink">{fullName(r.first_name, r.last_name)}</span>
+                <span className="font-mono text-[11px] text-ink-muted">{r.id.split('-').slice(1).join('-')}</span>
+              </div>
+              <Findings problems={ps} setAside={set_aside} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  )
 }
 
 // Asks, then undoes a joining, and says what became of it: `ask` opens the
@@ -226,7 +305,7 @@ export default function MasterDetail() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {records.map(({ record: r, joined_by, join_event }) => (
+              {records.map(({ record: r, joined_by, join_event, set_aside }) => (
                 <TableRow key={r.id}>
                   <TableCell>
                     <div className="flex flex-col gap-1">
@@ -236,12 +315,20 @@ export default function MasterDetail() {
                   </TableCell>
                   <TableCell className="font-medium text-ink">
                     {fullName(r.first_name, r.last_name)}
-                    <IdLine ids={r.ids} />
+                    <IdLine ids={r.ids} aside={set_aside} />
                   </TableCell>
                   <TableCell className="whitespace-nowrap">{formatDob(r.dob)}</TableCell>
                   <TableCell className="hidden md:table-cell text-ink-secondary">{titleCase(r.address) || '—'}</TableCell>
                   <TableCell>
-                    {r.has_ssn ? <ShieldCheck className="w-4 h-4 text-emerald-600" aria-label="SSN on file" /> : <ShieldOff className="w-4 h-4 text-ink-disabled" aria-label="No SSN" />}
+                    {'ssn' in set_aside ? (
+                      <Tooltip content="Set aside: a data-quality rule found the SSN wrong, so no rule matches on it">
+                        <ShieldOff className="w-4 h-4 text-warning-600" aria-label="SSN set aside" />
+                      </Tooltip>
+                    ) : r.has_ssn ? (
+                      <ShieldCheck className="w-4 h-4 text-emerald-600" aria-label="SSN on file" />
+                    ) : (
+                      <ShieldOff className="w-4 h-4 text-ink-disabled" aria-label="No SSN" />
+                    )}
                   </TableCell>
                   <TableCell>
                     {joined_by?.startsWith('SOW_') ? (
@@ -269,6 +356,7 @@ export default function MasterDetail() {
             </TableBody>
           </Table>
         </Card>
+        <Quality master={master.id} records={records} />
         <History master={master.id} />
       </div>
       {undo.dialog}

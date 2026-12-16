@@ -64,9 +64,81 @@ export interface Finding {
 // no rule. Each by its field, with its value; an SSN's is never shown.
 export type SetAside = Partial<Record<keyof Ids | 'ssn', string | null>>
 
+// What the rules found, kept: a record's, with its master, or a row held,
+// with its batch and line (findings.lume).
+export interface Problem extends Finding {
+  id: number
+  set_aside: boolean
+  source: string
+  found_ms: number
+  record: string | null
+  name: string | null
+  master: number | null
+  quarantine: number | null
+  batch: number | null
+  line: number | null
+}
+
+// How things stand: records kept, those no rule found a problem in, those
+// flagged, those with an id set aside, values fixed as they were kept, and
+// rows held in quarantine.
+export interface QualityTiles {
+  records: number
+  clean: number
+  flagged: number
+  set_aside: number
+  fixed: number
+  held: number
+}
+
+export interface QualitySource extends QualityTiles {
+  source: string
+  // the rule that found the most problems in it, and how many
+  top_rule: string | null
+  top_count: number
+}
+
+// A field: records with a value in it (kept, or an id set aside), of those
+// the ones no rule found wrong, and the records a rule found a problem in it.
+export interface QualityField {
+  field: string
+  records: number
+  filled: number
+  valid: number
+  problems: number
+}
+
+export interface TopProblem {
+  rule: string
+  field: string
+  severity: Finding['severity']
+  says: string
+  records: number
+  held: number
+}
+
+export interface QualitySummary {
+  source: string | null
+  tiles: QualityTiles
+  sources: QualitySource[]
+  fields: QualityField[]
+  top: TopProblem[]
+}
+
+// What a look through the problems asks for; each part left blank is any.
+export interface ProblemSearch {
+  q: string
+  source: string
+  field: string
+  rule: string
+  severity: Finding['severity'] | ''
+  kind: Finding['kind'] | ''
+  held: '' | 'true' | 'false'
+}
+
 export interface MasterDetail {
   master: Master
-  records: { record: Person; joined_by: string | null; join_event: number | null; set_aside: SetAside }[]
+  records: { record: Person; joined_by: string | null; join_event: number | null; set_aside: SetAside; problems: Problem[] }[]
   // how each kind of field of the master's record was chosen, in words
   chosen: Record<TrustField, string>
 }
@@ -337,6 +409,8 @@ export interface Held {
   has_ssn: boolean
   reasons: string[]
   state: 'open' | 'fixed' | 'dropped' | 'noted'
+  // the fields a rule found a problem in, as the rules name them
+  fields: string[]
 }
 
 export class ApiError extends Error {
@@ -444,6 +518,14 @@ export const api = {
     return call<{ total: number; merges: FoundMerge[] }>(`/merges?${p}`)
   },
   mergeRules: () => call<Count[]>('/merges/rules'),
+  qualitySummary: (source: string) => call<QualitySummary>(`/quality/summary${source ? `?source=${encodeURIComponent(source)}` : ''}`),
+  problems: (s: ProblemSearch, limit: number, offset: number) => {
+    const p = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+    for (const k of ['source', 'field', 'rule', 'severity', 'kind', 'held'] as const) if (s[k]) p.set(k, s[k])
+    if (s.q.trim()) p.set('q', s.q.trim())
+    return call<{ total: number; problems: Problem[] }>(`/quality/problems?${p}`)
+  },
+  qualityRules: () => call<Count[]>('/quality/rules'),
   match: (r: NewRecord) => post<MatchResult>('/match', r),
   add: (r: NewRecord) => post<Added>('/records', r),
   me: () => call<User>('/me'),

@@ -244,6 +244,42 @@ def match_line(what: Str, r: http.Response or Error) -> Str:
       "#{what}\n  -> has_ssn #{has}, #{best} matched; found #{rules}; set aside #{aside}"
     None -> line(what, r)
 
+def num(j: Json, key: Str) -> Int = j.get(key).and_then { |v| v.int }.or(0)
+def text(j: Json, key: Str) -> Str = j.get(key).and_then { |v| v.str }.or("-")
+
+# The quality overview's answer, a line for each part: how things stand, each
+# source, each field with a value or a problem, and the rules that found most.
+def quality_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| if x.status == 200: x.json.ok else: None }:
+    None -> line(what, r)
+    Some(j) ->
+      t = j.get("tiles").or(Json.Null)
+      var out = "#{what}\n  -> records #{num(t, "records")}, clean #{num(t, "clean")}, flagged #{num(t, "flagged")}, set aside #{num(t, "set_aside")}, fixed #{num(t, "fixed")}, held #{num(t, "held")}"
+      for s in j.get("sources").map { |x| x.items }.or([]):
+        out += "\n  source #{text(s, "source")}: records #{num(s, "records")}, clean #{num(s, "clean")}, flagged #{num(s, "flagged")}, set aside #{num(s, "set_aside")}, fixed #{num(s, "fixed")}, held #{num(s, "held")}; most found: #{text(s, "top_rule")} (#{num(s, "top_count")})"
+      for f in j.get("fields").map { |x| x.items }.or([]):
+        if num(f, "filled") > 0 or num(f, "problems") > 0:
+          out += "\n  field #{text(f, "field")}: a value in #{num(f, "filled")} of #{num(f, "records")}, valid #{num(f, "valid")}, problems #{num(f, "problems")}"
+      for p in j.get("top").map { |x| x.items }.or([]):
+        out += "\n  found most: #{text(p, "rule")} (#{text(p, "field")}, #{text(p, "severity")}): records #{num(p, "records")}, held #{num(p, "held")}"
+      out
+
+# A page of problems: how many in all, then each, where it is.
+def problems_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| if x.status == 200: x.json.ok else: None }:
+    None -> line(what, r)
+    Some(j) ->
+      var out = "#{what}\n  -> #{num(j, "total")} in all"
+      for p in j.get("problems").map { |x| x.items }.or([]):
+        at = if text(p, "record") == "-": "held row, line #{num(p, "line")} of batch #{num(p, "batch")}" else: "#{text(p, "record")} in master #{num(p, "master")}"
+        aside = if p.get("set_aside").and_then { |b| b.bool } == Some(true): ", set aside" else: ""
+        out += "\n  #{text(p, "rule")} #{text(p, "field")} #{text(p, "severity")} #{text(p, "kind")}#{aside}: #{at}: #{text(p, "message").slice(0, 110)}"
+      out
+
+# Whether an answer holds these digits, an SSN's as sent, in any of their forms.
+def shows_ssn(r: http.Response or Error, ssn: Str) -> Bool =
+  r.ok.map { |x| x.body.contains?(ssn) or x.body.contains?(ssn.replace("-", "")) }.or(false)
+
 def record(first: Str, last: Str, dob: Str, addr: Str, city: Str, state: Str, zip: Str) -> [(Str, Json)] =
   [
     ("first_name", first.to_json), ("last_name", last.to_json), ("dob", dob.to_json),
@@ -697,6 +733,34 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
     json.obj([("source_object_id", "CIL-dq-7".to_json), ("mbi", "2qu9-dd0-uq12".to_json)] + record("Ezra", "Pine", "1939-11-12", "", "", "", "")))))
   seen.push(line("POST /api/records, the same MBI in capitals with dashes, and the same name", post_as(session, "#{api_}/records",
     json.obj([("source_object_id", "CIL-dq-8".to_json), ("mbi", "2QU9-DD0-UQ12".to_json)] + record("Ezra", "Pine", "1939-11-12", "", "", "", "")))))
+  # what was found, seen whole: an overview, a source's, the problems a
+  # page at a time, found by what a steward looks for, and a master's
+  # records' own; the viewer may read them all; and an SSN sent is shown in
+  # none of them
+  seen.push(line("POST /api/records, an SSN of one digit nine times", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "PORTAL-dq-9".to_json), ("ssn", "111-11-1111".to_json)] + record("Uma", "Reyes", "1966-02-14", "", "", "", "")))))
+  overview = as_(session, "GET", "#{api_}/quality/summary").send
+  seen.push(quality_line("GET /api/quality/summary", overview))
+  seen.push(quality_line("GET /api/quality/summary?source=HOSP", as_(session, "GET", "#{api_}/quality/summary?source=HOSP").send))
+  seen.push(problems_line("GET /api/quality/problems?held=true", as_(session, "GET", "#{api_}/quality/problems?held=true").send))
+  seen.push(problems_line("GET /api/quality/problems?q=dq&kind=problem", as_(session, "GET", "#{api_}/quality/problems?q=dq&kind=problem").send))
+  seen.push(problems_line("GET /api/quality/problems?field=zip&kind=fixed&limit=2", as_(session, "GET", "#{api_}/quality/problems?field=zip&kind=fixed&limit=2").send))
+  seen.push(problems_line("GET /api/quality/problems?rule=person_zip_format&source=HOSP&severity=warn", as_(session, "GET", "#{api_}/quality/problems?rule=person_zip_format&source=HOSP&severity=warn").send))
+  seen.push(line("GET /api/quality/problems?severity=bad", as_(session, "GET", "#{api_}/quality/problems?severity=bad").send))
+  seen.push(line("GET /api/quality/problems?held=maybe", as_(session, "GET", "#{api_}/quality/problems?held=maybe").send))
+  seen.push(line("POST /api/quality/summary", post_as(session, "#{api_}/quality/summary", json.obj([]))))
+  seen.push(line("GET /api/quality/rules", as_(session, "GET", "#{api_}/quality/rules").send))
+  hana = as_(session, "GET", "#{api_}/people/CIL-dq-5").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("id") }.and_then { |v| v.str }.or("")
+  hana_master = as_(session, "GET", "#{api_}/quality/problems?q=#{hana}").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("problems") }.and_then { |j| j.at(0) }.and_then { |j| j.get("master") }.and_then { |j| j.int }.or(0)
+  detail = as_(session, "GET", "#{api_}/masters/#{hana_master}").send
+  shown = detail.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("records") }.map { |rs| rs.items.map { |x| "#{x.get("record").and_then { |p| p.get("id") }.and_then { |v| v.str }.or("?")}: #{x.get("problems").map { |ps| ps.items.map { |p| "#{text(p, "rule")} #{text(p, "kind")}" }.to_list.join(", ") }.or("?")}" }.to_list.join("; ") }.or("?")
+  seen.push("GET /api/masters/<Hana's>, each record's problems\n  -> #{detail.map { |r| r.status }.or(0)} #{shown}")
+  viewer_sees = session_of(http.post_json("#{api_}/login", json.obj([("username", "check-viewer".to_json), ("password", viewer_pw.to_json)])))
+  seen.push(line("GET /api/quality/problems?limit=1, the viewer", as_(viewer_sees, "GET", "#{api_}/quality/problems?limit=1").send))
+  seen.push(quality_line("GET /api/quality/summary?source=CIL, the viewer", as_(viewer_sees, "GET", "#{api_}/quality/summary?source=CIL").send))
+  uma = [overview, as_(session, "GET", "#{api_}/quality/problems?q=PORTAL-dq-9").send, as_(session, "GET", "#{api_}/quality/problems?field=ssn&limit=200").send,
+    as_(session, "GET", "#{api_}/people/PORTAL-dq-9").send]
+  seen.push("the SSN 111-11-1111, in the overview, the problems, the record: shown #{uma.any? { |r| shows_ssn(r, "111-11-1111") }}")
   for path in ["/", "/masters/1", "/reviews", "/audit", "/merges"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")

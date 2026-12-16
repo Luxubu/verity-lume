@@ -405,15 +405,21 @@ pub struct Held:
   reasons: [Str]
   # `open`, `fixed` or `dropped`
   state: Str
+  # the fields a rule found a problem in, for a steward to fix
+  fields: [Str]
 
 def held_of(r: Row) -> Held or Error =
   Ok(Held(
     id: r.int("id")?, batch: r.int("batch_id")?, line: r.int("line")?, record: Record.from_json(json.parse(r.str("record")?)?)?,
-    has_ssn: r.opt_str("ssn_hash")? != None, reasons: r.str("reasons")?.split("\n").to_list, state: r.str("state")?,
+    has_ssn: r.opt_str("ssn_hash")? != None, reasons: r.str("reasons")?.split("\n").to_list, state: r.str("state")?, fields: r.strs("fields")?,
   ))
 
 pub def quarantine(db: Db, batch: Int) -> [Held] or Error =
-  db.query("SELECT id, batch_id, line, record, ssn_hash, reasons, state FROM mdm.quarantine WHERE batch_id = $1 ORDER BY line", [batch.sql])?.try_map(held_of)
+  db.query("""
+    SELECT q.id, q.batch_id, q.line, q.record, q.ssn_hash, q.reasons, q.state,
+      ARRAY(SELECT DISTINCT f.field FROM mdm.finding f WHERE f.quarantine_id = q.id AND f.kind = 'problem' ORDER BY 1) AS fields
+    FROM mdm.quarantine q WHERE q.batch_id = $1 ORDER BY q.line
+    """, [batch.sql])?.try_map(held_of)
 
 # A row in quarantine, fixed: checked again as it is now, then kept as any
 # record is. A new SSN takes the place of the one it had. The row is held

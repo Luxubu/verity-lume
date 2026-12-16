@@ -1,4 +1,4 @@
-import { Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes } from 'react-router-dom'
 import Layout from './components/Layout'
 import Dashboard from './pages/Dashboard'
 import Masters from './pages/Masters'
@@ -15,6 +15,8 @@ import Load from './pages/Load'
 import { BatchPage, BatchesPage } from './pages/Batches'
 import Survivorship from './pages/Survivorship'
 import DataQuality from './pages/DataQuality'
+import Quality from './pages/Quality'
+import Problems from './pages/Problems'
 import ChangePassword from './pages/ChangePassword'
 import { Page } from './components/bits'
 
@@ -36,7 +38,10 @@ export default function App() {
         <Route path="batches" element={<BatchesPage />} />
         <Route path="batches/:id" element={<BatchPage />} />
         <Route path="survivorship" element={<Survivorship />} />
-        <Route path="data-quality" element={<DataQuality />} />
+        <Route path="quality" element={<Quality />} />
+        <Route path="quality/problems" element={<Problems />} />
+        <Route path="quality/rules" element={<DataQuality />} />
+        <Route path="data-quality" element={<Navigate to="/quality/rules" replace />} />
         <Route path="users" element={<UsersPage />} />
         <Route path="keys" element={<KeysPage />} />
         <Route path="audit" element={<Audit />} />

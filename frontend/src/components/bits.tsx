@@ -110,3 +110,30 @@ export function Stat({ label, value, hint, icon, tone = 'brand' }: { label: stri
     </div>
   )
 }
+
+// A row of choices, one of them chosen: a filter's.
+export function Chips<T extends string>({ label, options, value, onChange }: { label: string; options: readonly { value: T; label: string }[]; value: T; onChange: (v: T) => void }) {
+  return (
+    <div
+      className="flex w-full items-center gap-1.5 overflow-x-auto [scrollbar-width:none] sm:w-auto sm:flex-wrap sm:overflow-visible [&::-webkit-scrollbar]:hidden"
+      role="group"
+      aria-label={label}
+    >
+      <span className="mr-1 flex-shrink-0 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">{label}</span>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={cn(
+            'flex-shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition-colors sm:px-3',
+            value === o.value ? 'bg-brand-600 text-white ring-brand-600' : 'bg-surface text-ink-secondary ring-border hover:bg-surface-subtle',
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}

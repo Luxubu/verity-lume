@@ -96,6 +96,7 @@ import audit
 import crypto
 import sso
 import sso.Sso
+import findings
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -325,6 +326,25 @@ def merges(db: Db, req: http.Incoming) -> http.Reply:
   find = store.Find(q: http.value(req.params.or([]), "q").or(""), kind: kind, rule: given(req, "rule"), since_ms: since)
   page = store.merges(db, find, number(req, "limit", 50, 200).max(1), number(req, "offset", 0, 100000000))
   ok_json(page.map { |found, total| json.obj([("total", total.to_json), ("merges", found.to_json)]) })
+
+# What the data-quality rules found, a page of it, the latest first
+# (findings.problems), and how much there is in all.
+def quality_problems(db: Db, req: http.Incoming) -> http.Reply:
+  severity = given(req, "severity")
+  return problem(400, "`severity` is fatal, warn or info") if severity.map { |v| not dq.SEVERITIES.contains?(v) }.or(false)
+  kind = given(req, "kind")
+  return problem(400, "`kind` is problem or fixed") if kind.map { |k| not ["problem", "fixed"].contains?(k) }.or(false)
+  field = given(req, "field")
+  return problem(400, "`field` is one of #{dq.FIELDS.join(", ")}") if field.map { |f| not dq.FIELDS.contains?(f) }.or(false)
+  held: Bool? = match given(req, "held"):
+    None -> None
+    Some("true") -> Some(true)
+    Some("false") -> Some(false)
+    Some(_) -> return problem(400, "`held` is true or false")
+  look = findings.Look(q: http.value(req.params.or([]), "q").or(""), source: given(req, "source"), field: field, rule: given(req, "rule"),
+    severity: severity, kind: kind, held: held)
+  page = findings.problems(db, look, number(req, "limit", 50, 200).max(1), number(req, "offset", 0, 100000000))
+  ok_json(page.map { |found, total| json.obj([("total", total.to_json), ("problems", found.to_json)]) })
 
 def ok_json(r: Json or Error) -> http.Reply:
   match r:
@@ -617,11 +637,16 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Ok(n) ->
           match store.master(db, n):
             Ok(Some((m, members))) ->
-              asides = match quality.set_aside_of(db, members.map { |p, _, _| p.id }.to_list):
+              ids = members.map { |p, _, _| p.id }.to_list
+              asides = match quality.set_aside_of(db, ids):
+                Ok(x) -> x
+                Error(e) -> return problem(500, e.message)
+              found = match findings.of_records(db, ids):
                 Ok(x) -> x
                 Error(e) -> return problem(500, e.message)
               recs = members.map { |p, how, ev|
-                json.obj([("record", person_json(p)), ("joined_by", how.to_json), ("join_event", ev.to_json), ("set_aside", quality.aside_doc(asides[p.id].or([])))])
+                json.obj([("record", person_json(p)), ("joined_by", how.to_json), ("join_event", ev.to_json), ("set_aside", quality.aside_doc(asides[p.id].or([]))),
+                  ("problems", found[p.id].or([]).to_json)])
               }.to_list
               match survive.policy(db):
                 Ok(policy) ->
@@ -665,7 +690,10 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
       ok_json(store.history(db, number(req, "limit", 50, 500).max(1)).map { |ds| ds.to_json })
     ("GET", ["merges"]) -> merges(db, req)
     ("GET", ["merges", "rules"]) -> ok_json(store.merge_rules(db).map { |rs| rs.to_json })
-    (_, ["masters"] | ["records"] | ["reviews"] | ["match"] | ["merges"] | ["merges", "rules"]) -> problem(405, "#{req.method} is not one of this path's methods")
+    ("GET", ["quality", "summary"]) -> ok_json(findings.summary(db, given(req, "source")).map { |q| q.to_json })
+    ("GET", ["quality", "problems"]) -> quality_problems(db, req)
+    ("GET", ["quality", "rules"]) -> ok_json(findings.found_rules(db).map { |rs| rs.to_json })
+    (_, ["masters"] | ["records"] | ["reviews"] | ["match"] | ["merges"] | ["merges", "rules"] | ["quality", "summary"] | ["quality", "problems"] | ["quality", "rules"]) -> problem(405, "#{req.method} is not one of this path's methods")
     _ -> problem(404, "no such API: #{req.method} #{req.path}")
 
 # The policy set, and the sources there are to rank.
