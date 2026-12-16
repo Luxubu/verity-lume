@@ -19,6 +19,7 @@ import postgres.Db
 import auth
 import ingest
 import quality
+import recheck
 import store
 import survive
 
@@ -70,6 +71,12 @@ async def at_once(session: Str, sends: [(Str, Str, Json)]) -> [Int]:
 # Whether one of two was done, and the other told it was done already.
 def one_of(statuses: [Int]) -> Bool =
   statuses.count { |s| s == 200 or s == 204 } == 1 and statuses.count { |s| s == 409 } == 1
+
+# person `n`, with an MBI that passes its rule, or one that is no MBI
+def with_mbi(id: Str, n: Int, bad: Bool) -> Json:
+  base = person(id, n, false)
+  mbi = if bad: "0AA0-AA0-AA00" else: "1EG4-TE5-MK7#{n % 10}"
+  json.obj(base.pairs + [("mbi", mbi.to_json)])
 
 # A survivorship policy trusting RGC most for addresses, then `trusted`;
 # with none, the plain one.
@@ -289,6 +296,23 @@ async def cases(db: Db, api: Str, password: Str) -> [Str] or Error:
   read_on = ingest.batch(db, rb)?.or_error("batch #{rb} is gone")?
   kept_rb = count(db, "SELECT count(*)::int AS n FROM mdm.person WHERE id LIKE 'RRB-%'", [])?
   seen.push("a batch whose reader stopped after 10 rows of 30\n  -> taken by one of two at once: #{took.len}; rows after its old reader went on: #{after_old - 10}; read on: #{read_on.state}, #{read_on.rows} rows, #{read_on.quarantined} kept out, #{kept_rb} records")
+
+  # every record checked again as twenty more come in, half of them with an
+  # MBI that fails its rule: each of those set aside, matched on by no
+  # block key, and judged once, whichever came first
+  queued = recheck.ask(db, "race-steward", "the race test")?
+  (rc, rreader) = recheck.take(db)?.or_error("re-check #{queued} was not taken")?
+  checking = spawn: recheck.run(db, rc, rreader)
+  adding = (1..20).map { |k| spawn: post(session, records, with_mbi("RRC-#{k}", 900 + k, k % 2 == 0)) }.to_list
+  added = await adding
+  checked = await checking
+  checked?
+  done = recheck.latest(db)?.or_error("no re-check")?
+  bad_kept = count(db, "SELECT count(*)::int AS n FROM mdm.person WHERE id LIKE 'RRC-%' AND mbi IS NOT NULL AND mbi NOT SIMILAR TO '[1-9]%'", [])?
+  aside = count(db, "SELECT count(*)::int AS n FROM mdm.person WHERE id LIKE 'RRC-%' AND set_aside ? 'mbi'", [])?
+  keyed = count(db, "SELECT count(*)::int AS n FROM mdm.block b JOIN mdm.person p ON p.id = b.person_id WHERE p.id LIKE 'RRC-%' AND p.mbi IS NULL AND b.key LIKE 'MBI:%'", [])?
+  twice = count(db, "SELECT count(*)::int AS n FROM (SELECT person_id FROM mdm.finding WHERE person_id IS NOT NULL GROUP BY person_id, rule, field, kind HAVING count(*) > 1) d", [])?
+  seen.push("twenty records sent as every record is checked again\n  -> kept: #{added.filter { |st| st == 201 }.len}; re-check #{done.state}; bad MBIs kept to match on: #{bad_kept}; set aside: #{aside}; their MBI keys: #{keyed}; findings kept twice: #{twice}")
 
   wrong = count(db, "SELECT count(*)::int AS n FROM mdm.master m WHERE records <> (SELECT count(*) FROM mdm.person p WHERE p.master_id = m.id)", [])?
   empty = count(db, "SELECT count(*)::int AS n FROM mdm.master m WHERE NOT EXISTS (SELECT 1 FROM mdm.person p WHERE p.master_id = m.id)", [])?

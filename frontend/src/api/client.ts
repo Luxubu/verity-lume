@@ -118,6 +118,7 @@ export interface TopProblem {
 }
 
 export interface QualitySummary {
+  recheck: Recheck | null
   source: string | null
   tiles: QualityTiles
   sources: QualitySource[]
@@ -156,6 +157,52 @@ export interface DqRule {
   source: string | null
   active: boolean
   description: string
+  // the ready-made check it was made from; null for one written by hand
+  preset?: string | null
+}
+
+// a rule as the Rules page reads it: who changed it last and when; a
+// built-in holds a record whatever the rules say, and cannot be changed
+export interface RuleRow extends Omit<DqRule, 'check'> {
+  check: DqRule['check'] | 'built_in'
+  built_in: boolean
+  updated_by?: string
+  updated_at?: number
+}
+
+// a value tried against a rule
+export interface Tried {
+  passes: boolean
+  kind: 'problem' | 'fixed' | null
+  message: string | null
+  kept: string | null
+  held: string | null
+}
+
+// a rule tried on the records kept
+export interface RulePreview {
+  checked: number
+  of: number
+  sampled: boolean
+  flagged: number
+  held: number
+  sources: { source: string; checked: number; flagged: number }[]
+  examples: { record: string; master: number | null; value: string | null; message: string }[]
+  note: string | null
+}
+
+// the records checked again by the rules as they are now
+export interface Recheck {
+  id: number
+  reason: string
+  asked_by: string
+  asked_ms: number
+  state: 'queued' | 'running' | 'done' | 'failed' | 'superseded'
+  total: number | null
+  done: number
+  changed: number
+  finished_ms: number | null
+  error: string | null
 }
 
 export const TRUST_FIELDS = ['name', 'dob', 'address'] as const
@@ -494,7 +541,10 @@ export const api = {
   masters: (q: string, limit: number, offset: number) =>
     call<{ total: number; masters: Master[] }>(`/masters?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
   master: (id: number) => call<MasterDetail>(`/masters/${id}`),
-  dqRules: () => call<DqRule[]>('/dq-rules'),
+  dqRules: () => call<RuleRow[]>('/dq-rules'),
+  tryRule: (rule: DqRule, value: string) => call<Tried>('/dq-rules/try', { method: 'POST', body: JSON.stringify({ rule, value }) }),
+  previewRule: (rule: DqRule) => call<RulePreview>('/dq-rules/preview', { method: 'POST', body: JSON.stringify({ rule }) }),
+  recheck: () => call<{ recheck: number }>('/quality/recheck', { method: 'POST', body: '{}' }),
   saveDqRule: (r: DqRule) => call<DqRule>(`/dq-rules/${encodeURIComponent(r.code)}`, { method: 'PUT', body: JSON.stringify(r) }),
   removeDqRule: (code: string) => del(`/dq-rules/${encodeURIComponent(code)}`),
   survivorship: () => call<{ policy: Policy; sources: string[] }>('/survivorship'),

@@ -1,0 +1,426 @@
+# recheck.lume — the records kept, judged again by the data-quality rules
+# as they are now: asked for when a rule is saved, turned on or off, or
+# removed, by an admin, and once by the first start after the release that
+# keeps what the rules find. Each record's problems are replaced, and an id
+# a rule now finds wrong is set aside, one it no longer does given back,
+# with the keys it is found by. No record is merged or split: what comes
+# after is matched as the ids now are.
+#
+# A record keeps its values as it keeps them, not as they came, so they are
+# judged as kept, and a value it came with that a finding kept — a ZIP of
+# three digits, an MBI in lower case — as it came. An SSN is kept only as
+# its hash, so no rule can judge it again: what an SSN's rule found stays,
+# while the rule is on, and a rule turned off or removed gives the SSN back.
+#
+# One re-check is read at a time, a page of records at once, by the server
+# that took it, which says so each page; a server that stopped is read on
+# after by another, from the record after the last page kept. A newer one
+# asked for ends an older one, which it does all over again.
+
+import json
+import json.Json
+import log
+import http
+import crypto
+import postgres
+import postgres.Db
+import postgres.Row
+import person
+import person.Person
+import dq
+import dq.DqRule
+import dq.Finding
+import quality
+import store
+import rust.regex
+
+# the records judged in one transaction
+PAGE = 500
+# how long a re-check may keep no page before another server takes it on
+STALE = "2 minutes"
+# the most stored records a preview judges; more are a random sample of them
+MOST_PREVIEWED = 100000
+
+pub struct Recheck:
+  id: Int
+  reason: Str
+  asked_by: Str
+  asked_ms: Int
+  # `queued`, `running`, `done`, `failed` or `superseded`
+  state: Str
+  total: Int?
+  done: Int
+  # the records whose ids were set aside or given back
+  changed: Int
+  finished_ms: Int?
+  error: Str?
+
+def recheck_of(r: Row) -> Recheck or Error =
+  Ok(Recheck(
+    id: r.int("id")?, reason: r.str("reason")?, asked_by: r.str("asked_by")?, asked_ms: r.int("asked_ms")?, state: r.str("state")?,
+    total: r.opt_int("total")?, done: r.int("done")?, changed: r.int("changed")?, finished_ms: r.opt_int("finished_ms")?,
+    error: r.opt_str("error")?,
+  ))
+
+SHOWN = """
+  SELECT id, reason, asked_by, state, total, done, changed, error,
+    (extract(epoch FROM asked_at) * 1000)::bigint AS asked_ms,
+    (extract(epoch FROM finished_at) * 1000)::bigint AS finished_ms
+  FROM mdm_config.recheck
+  """
+
+# A re-check asked for, and why: one already waiting to start is enough.
+pub def ask(db: Db, by: Str, reason: Str) -> Int or Error:
+  match db.query_opt("SELECT id FROM mdm_config.recheck WHERE state = 'queued' ORDER BY id DESC LIMIT 1", [])?:
+    Some(r) -> r.int("id")
+    None -> db.query_one("INSERT INTO mdm_config.recheck (reason, asked_by) VALUES ($1, $2) RETURNING id", [reason.sql, by.sql])?.int("id")
+
+# The latest re-check, if there has been one.
+pub def latest(db: Db) -> Recheck? or Error:
+  match db.query_opt("#{SHOWN} ORDER BY id DESC LIMIT 1", [])?:
+    Some(r) -> Ok(Some(recheck_of(r)?))
+    None -> Ok(None)
+
+# A re-check waiting, or one whose server stopped, taken to be read: its
+# number, and the name it is read under. A newer one waiting ends the
+# older ones still running.
+pub def take(db: Db) -> (Int, Str)? or Error:
+  reader = crypto.token(12)
+  db.transaction { |tx| took(tx, reader) }
+
+def took(tx: Db, reader: Str) -> (Int, Str)? or Error:
+    got = tx.query_opt("""
+      SELECT id FROM mdm_config.recheck
+      WHERE state = 'queued' OR (state = 'running' AND beat < now() - interval '#{STALE}')
+      ORDER BY (state = 'queued') DESC, id DESC LIMIT 1 FOR UPDATE SKIP LOCKED
+      """, [])?
+    match got:
+      None -> Ok(None)
+      Some(r) ->
+        id = r.int("id")?
+        tx.execute("""
+          UPDATE mdm_config.recheck SET state = 'superseded', finished_at = now(), reader = NULL
+          WHERE id < $1 AND state IN ('queued', 'running')
+          """, [id.sql])?
+        tx.execute("""
+          UPDATE mdm_config.recheck SET state = 'running', reader = $2, beat = now(), started_at = coalesce(started_at, now())
+          WHERE id = $1
+          """, [id.sql, reader.sql])?
+        Ok(Some((id, reader)))
+
+# ---- a record kept, as the rules read it
+
+def some(s: Str) -> Str? = if s.empty?: None else: Some(s)
+
+def either(a: Str?, b: Str?) -> Str? = if a == None: b else: a
+
+# A kept record's ids set aside, or the values it came with, by their
+# fields, from mdm.person.set_aside or mdm.person.came.
+pub def aside_of(text: Str?) -> {Str: Str} or Error:
+  var out: {Str: Str} = {}
+  match text:
+    None -> ()
+    Some(t) ->
+      for k, v in json.parse(t)?.pairs:
+        match v.str:
+          Some(x) -> out[k] = x
+          None -> ()
+  Ok(out)
+
+# A kept record's values as the rules read them: `kept`, each as it is kept,
+# an id set aside with the rest; and `came`, the same but where a finding
+# kept the value it came with. An SSN is in neither: only its hash is kept.
+pub def values_of(p: Person, aside: {Str: Str}, findings: [(Str, Str)]) -> ({Str: Str}, {Str: Str}):
+  (city, state) = match p.city_state:
+    Some(cs) ->
+      parts = cs.split("|").to_list
+      (some(parts.at(0)), if parts.len > 1: some(parts.at(1)) else: None)
+    None -> (None, None)
+  name = "#{p.first_name.or("")} #{p.last_name.or("")}".trim
+  each: [(Str, Str?)] = [
+    ("source_object_id", some(p.id)), ("name", some(name)), ("first_name", p.first_name), ("last_name", p.last_name),
+    ("dob", p.dob), ("addr_line1", p.address), ("city", city), ("state", state), ("zip", p.zip),
+    ("mbi", either(p.ids.mbi, aside["mbi"])), ("hicn", either(p.ids.hicn, aside["hicn"])),
+    ("carrier", either(p.ids.carrier, aside["carrier"])), ("account", either(p.ids.account, aside["account"])),
+    ("group", either(p.ids.group, aside["group"])), ("member_id", either(p.ids.member_id, aside["member_id"])),
+  ]
+  var kept: {Str: Str} = {}
+  for k, v in each:
+    match v:
+      Some(x) -> kept[k] = x
+      None -> ()
+  var came: {Str: Str} = {}
+  for k, v in kept.to_list:
+    came[k] = v
+  for field, value in findings:
+    came[field] = value if field != "ssn"
+  (kept, came)
+
+# What the rules find in a kept record now: each found again, the values it
+# came with (`came_with`) judged as they came; and what an SSN's rule found
+# before (`before`), while that rule is on, with the severity it has now.
+pub def judged(ready: ([DqRule], {Str: regex.Regex}), p: Person, aside: {Str: Str}, came_with: [(Str, Str)], before: [(Finding, Str?)]) -> [Finding]:
+  (rules, _) = ready
+  (kept, came) = values_of(p, aside, came_with)
+  source = quality.source_of(p.id)
+  var out: [Finding] = dq.findings(ready, came, kept, source).filter { |f| f.field != "ssn" }.to_list
+  for b in before:
+    f = b.0
+    next if f.field != "ssn"
+    match rules.find { |r| r.code == f.rule and (r.source == None or r.source == Some(source)) }:
+      Some(r) -> out.push(Finding(rule: f.rule, field: f.field, severity: r.severity, kind: f.kind, message: f.message, value: None))
+      None -> ()
+  out
+
+# A record with its ids as the rules now say: each a `warn` rule finds wrong
+# set aside, each other one given back, an SSN's as its hash; and the ids
+# set aside, as mdm.person.set_aside keeps them.
+pub def placed(p: Person, aside: {Str: Str}, found: [Finding]) -> (Person, [(Str, Str)]):
+  whole = Person(id: p.id, ssn_hash: either(p.ssn_hash, aside["ssn"]), first_name: p.first_name, last_name: p.last_name, dob: p.dob,
+    address: p.address, city_state: p.city_state, zip: p.zip,
+    ids: person.Ids(
+      mbi: either(p.ids.mbi, aside["mbi"]), hicn: either(p.ids.hicn, aside["hicn"]), carrier: either(p.ids.carrier, aside["carrier"]),
+      account: either(p.ids.account, aside["account"]), group: either(p.ids.group, aside["group"]),
+      member_id: either(p.ids.member_id, aside["member_id"]),
+    ))
+  quality.set_aside(whole, found)
+
+# whether the ids set aside are those a record has set aside already
+def same_aside(set: [(Str, Str)], aside: {Str: Str}) -> Bool =
+  set.len == aside.len and set.all? { |a| aside[a.0] == Some(a.1) }
+
+# ---- reading one
+
+struct Page:
+  last: Str?
+  judged: Int
+  changed: Int
+
+def finding_of(r: Row) -> (Finding, Str?) or Error =
+  Ok((Finding(rule: r.str("rule")?, field: r.str("field")?, severity: r.str("severity")?, kind: r.str("kind")?, message: r.str("message")?,
+    value: r.opt_str("value")?), r.opt_str("value")?))
+
+# The records after `after`, in order of their ids, judged again in one
+# transaction: their problems replaced, and the ids of each whose ids move
+# set aside or given back, with the keys they are found by, each record's
+# keys held as a record added holds them.
+def page(db: Db, ready: ([DqRule], {Str: regex.Regex}), after: Str) -> Page or Error:
+  db.transaction do |tx|
+    rows = tx.query("SELECT #{store.COLUMNS}, p.set_aside::text AS aside, p.came::text AS came FROM mdm.person p WHERE p.id > $1 ORDER BY p.id LIMIT #{PAGE}", [after.sql])?
+    return Ok(Page(last: None, judged: 0, changed: 0)) if rows.empty?
+    var ids: [Str] = []
+    for r in rows:
+      ids.push(r.str("id")?)
+    var before: {Str: [(Finding, Str?)]} = {}
+    for r in tx.query("SELECT person_id, rule, field, severity, kind, message, value FROM mdm.finding WHERE person_id = ANY($1) ORDER BY id", [ids.sql])?:
+      id = r.str("person_id")?
+      var had = before[id].or([])
+      had.push(finding_of(r)?)
+      before[id] = had
+    var moves: [(Person, Person, [(Str, Str)])] = []
+    var found: [(Str, [Finding], [(Str, Str)])] = []
+    for r in rows:
+      p = store.from_row(r)?
+      aside = aside_of(r.opt_str("aside")?)?
+      now = judged(ready, p, aside, aside_of(r.opt_str("came")?)?.to_list, before[p.id].or([]))
+      (q, set) = placed(p, aside, now)
+      found.push((p.id, now, set))
+      if q.block_keys != p.block_keys or not same_aside(set, aside):
+        moves.push((p, q, set))
+    var keys: [Str] = []
+    for m in moves:
+      keys = keys + m.0.block_keys + m.1.block_keys + ["ID:#{m.0.id}"]
+    store.lock_keys(tx, keys)? if not keys.empty?
+    for m in moves:
+      (was, q, set) = m
+      tx.execute("""
+        UPDATE mdm.person SET ssn_hash = $2, mbi = $3, hicn = $4, carrier = $5, account = $6, group_id = $7, member_id = $8,
+          set_aside = $9::text::jsonb
+        WHERE id = $1
+        """, [q.id.sql, q.ssn_hash.sql, q.ids.mbi.sql, q.ids.hicn.sql, q.ids.carrier.sql, q.ids.account.sql, q.ids.group.sql,
+          q.ids.member_id.sql, quality.aside_json(set).sql])?
+      if q.block_keys != was.block_keys:
+        tx.execute("DELETE FROM mdm.block WHERE person_id = $1", [q.id.sql])?
+        tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [q.block_keys.sql, q.id.sql])?
+    tx.execute("DELETE FROM mdm.finding WHERE person_id = ANY($1)", [ids.sql])?
+    for id, now, set in found:
+      quality.keep(tx, now, Some(id), None, None, quality.source_of(id), set)?
+    Ok(Page(last: Some(ids.at(ids.len - 1)), judged: ids.len, changed: moves.len))
+
+# A re-check read to its end, a page at a time, while it is still this
+# reader's: one taken by another, or ended by a newer one, stops.
+pub def run(db: Db, id: Int, reader: Str) -> () or Error:
+  if db.query_one("SELECT to_regclass('mdm.person') IS NOT NULL AS here", [])?.bool("here")? == false:
+    db.execute("UPDATE mdm_config.recheck SET state = 'done', total = 0, finished_at = now(), reader = NULL WHERE id = $1 AND reader = $2", [id.sql, reader.sql])?
+    return ()
+  ready = dq.ready(dq.rules(db)?)?
+  total = db.query_one("SELECT count(*)::int AS n FROM mdm.person", [])?.int("n")?
+  start = db.query_one("UPDATE mdm_config.recheck SET total = $3, beat = now() WHERE id = $1 AND reader = $2 RETURNING after", [id.sql, reader.sql, total.sql])?
+  var after = start.opt_str("after")?.or("")
+  while true:
+    got = page(db, ready, after)?
+    match got.last:
+      None ->
+        db.execute("""
+          UPDATE mdm_config.recheck SET state = 'done', finished_at = now(), reader = NULL WHERE id = $1 AND reader = $2
+          """, [id.sql, reader.sql])?
+        log.info("records checked again", [("recheck", id), ("records", total)])
+        return ()
+      Some(last) ->
+        after = last
+        mine = db.execute("""
+          UPDATE mdm_config.recheck SET done = done + $3, changed = changed + $4, after = $5, beat = now()
+          WHERE id = $1 AND reader = $2 AND state = 'running'
+          """, [id.sql, reader.sql, got.judged.sql, got.changed.sql, last.sql])?
+        if mine == 0:
+          log.info("a re-check ended, by a newer one or another server", [("recheck", id)])
+          return ()
+
+# A re-check read, saying so if it fails.
+pub def read(db: Db, id: Int, reader: Str) -> ():
+  match run(db, id, reader):
+    Ok(_) -> ()
+    Error(e) ->
+      log.error("a re-check failed", [("recheck", id), ("why", e.message)])
+      _ = db.execute("UPDATE mdm_config.recheck SET state = 'failed', error = $3, finished_at = now(), reader = NULL WHERE id = $1 AND reader = $2",
+        [id.sql, reader.sql, e.message.sql])
+
+# Takes each re-check asked for, or stopped, a few seconds apart, and reads
+# it, until the server closes.
+pub async def checking(db: Db, server: http.Server) -> ():
+  while server.open?:
+    match take(db):
+      Ok(Some((id, reader))) ->
+        log.info("checking the records again", [("recheck", id)])
+        read(db, id, reader)
+      Ok(None) -> ()
+      Error(e) -> log.error("cannot look for a re-check", [("why", e.message)])
+    await Time.sleep(2000)
+
+def rule(code: Str, field: Str, check: Str, expr: Str?, severity: Str) -> DqRule =
+  DqRule(code: code, field: field, check: check, expr: expr, severity: severity, source: None, active: true, description: code, preset: None)
+
+def kept_person(mbi: Str?, ssn_hash: Str?) -> Person =
+  Person(id: "CIL-1", ssn_hash: ssn_hash, first_name: Some("hana"), last_name: Some("ito"), dob: Some("1948-09-10"), address: None,
+    city_state: Some("BOSTON|MA"), zip: Some("02134"),
+    ids: person.Ids(mbi: mbi, hicn: None, carrier: None, account: None, group: None, member_id: None))
+
+test "a kept record is read as it keeps its values, and as a finding kept them":
+  p = kept_person(None, None)
+  (kept, came) = values_of(p, {"mbi": "0BG4TE5MK73"}, [("zip", "2134"), ("ssn", "x")])
+  assert kept["city"] == Some("BOSTON")
+  assert kept["state"] == Some("MA")
+  assert kept["name"] == Some("hana ito")
+  assert kept["mbi"] == Some("0BG4TE5MK73")
+  assert came["zip"] == Some("2134")
+  assert kept["zip"] == Some("02134")
+  assert came["ssn"] == None
+
+test "an id a rule now finds wrong is set aside, and one it no longer does given back":
+  mbi = rule("mbi", "mbi", "format", Some("^[1-9][A-Z0-9]{10}$"), "warn")
+  # set aside before, and the rule now gone: given back
+  p = kept_person(None, None)
+  none = dq.ready([])!
+  (back, set) = placed(p, {"mbi": "0BG4TE5MK73"}, judged(none, p, {"mbi": "0BG4TE5MK73"}, [], []))
+  assert back.ids.mbi == Some("0BG4TE5MK73")
+  assert set.empty?
+  assert back.block_keys.any? { |k| k.starts_with?("MBI:") }
+  # kept before, and a rule now finding it wrong: set aside
+  q = kept_person(Some("0BG4TE5MK73"), None)
+  found = judged(dq.ready([mbi])!, q, {}, [], [])
+  (aside, set2) = placed(q, {}, found)
+  assert found.map { |f| f.rule }.to_list == ["mbi"]
+  assert aside.ids.mbi == None
+  assert set2 == [("mbi", "0BG4TE5MK73")]
+  assert same_aside(set2, {"mbi": "0BG4TE5MK73"})
+  assert not same_aside(set2, {})
+
+test "an SSN's finding stays while its rule is on, and its SSN comes back when it is off":
+  fake = rule("fake", "ssn", "not_one_of", Some("123456789"), "warn")
+  was = Finding(rule: "fake", field: "ssn", severity: "warn", kind: "problem", message: "a placeholder: (not shown)", value: None)
+  p = kept_person(None, None)
+  on = judged(dq.ready([fake])!, p, {"ssn": "HASH"}, [], [(was, None)])
+  assert on.map { |f| f.rule }.to_list == ["fake"]
+  (still, _) = placed(p, {"ssn": "HASH"}, on)
+  assert still.ssn_hash == None
+  off = judged(dq.ready([])!, p, {"ssn": "HASH"}, [], [(was, None)])
+  assert off.empty?
+  (back, set) = placed(p, {"ssn": "HASH"}, off)
+  assert back.ssn_hash == Some("HASH")
+  assert set.empty?
+  # a rule made a note, an SSN it found is matched on again
+  note = rule("fake", "ssn", "not_one_of", Some("123456789"), "info")
+  noted = judged(dq.ready([note])!, p, {"ssn": "HASH"}, [], [(was, None)])
+  assert noted.map { |f| f.severity }.to_list == ["info"]
+  (matched, _) = placed(p, {"ssn": "HASH"}, noted)
+  assert matched.ssn_hash == Some("HASH")
+
+# ---- a rule tried on the records kept, before it is saved
+
+pub struct PreviewSource:
+  source: Str
+  checked: Int
+  flagged: Int
+
+pub struct PreviewExample:
+  record: Str
+  master: Int?
+  # the value it would find wrong; never an SSN's
+  value: Str?
+  message: Str
+
+pub struct Preview:
+  # the records judged, of those kept
+  checked: Int
+  of: Int
+  # whether those judged are a random sample of them
+  sampled: Bool
+  flagged: Int
+  # those of them it would hold, rather than flag or note
+  held: Int
+  sources: [PreviewSource]
+  examples: [PreviewExample]
+  # why a rule cannot be tried on them, if it cannot
+  note: Str?
+
+def nothing(of: Int, note: Str?) -> Preview =
+  Preview(checked: 0, of: of, sampled: false, flagged: 0, held: 0, sources: [], examples: [], note: note)
+
+# What a rule, kept or not, would find in the records kept, as the records
+# are now: how many, by source, and a few of them. Up to MOST_PREVIEWED of
+# them, or that many chosen at random. An SSN is kept only as its hash, so a
+# rule for one cannot be tried on them.
+pub def preview(db: Db, r: DqRule) -> Preview or Error:
+  dq.check(r)?
+  return Ok(nothing(0, None)) if db.query_one("SELECT to_regclass('mdm.person') IS NOT NULL AS here", [])?.bool("here")? == false
+  of = db.query_one("SELECT count(*)::int AS n FROM mdm.person", [])?.int("n")?
+  if r.field == "ssn":
+    return Ok(nothing(of, Some("An SSN is kept only as its hash, so a rule for one cannot be tried on the records kept. It applies to the records that come after it.")))
+  on = DqRule(code: r.code, field: r.field, check: r.check, expr: r.expr, severity: r.severity, source: r.source, active: true,
+    description: r.description, preset: r.preset)
+  ready = dq.ready([on])?
+  sampled = of > MOST_PREVIEWED
+  # all of them in id order, so the same rule shows the same examples
+  order = if sampled: "ORDER BY random() LIMIT #{MOST_PREVIEWED}" else: "ORDER BY p.id"
+  rows = db.query("SELECT #{store.COLUMNS}, p.set_aside::text AS aside, p.came::text AS came, p.master_id FROM mdm.person p #{order}", [])?
+  var by: {Str: (Int, Int)} = {}
+  var examples: [PreviewExample] = []
+  var flagged = 0
+  var held = 0
+  for row in rows:
+    p = store.from_row(row)?
+    source = quality.source_of(p.id)
+    next if r.source != None and r.source != Some(source)
+    (kept, came) = values_of(p, aside_of(row.opt_str("aside")?)?, aside_of(row.opt_str("came")?)?.to_list)
+    wrong = dq.findings(ready, came, kept, source).filter { |f| f.kind == "problem" }.to_list
+    (n, bad) = by[source].or((0, 0))
+    by[source] = (n + 1, bad + (if wrong.empty?: 0 else: 1))
+    next if wrong.empty?
+    flagged += 1
+    held += 1 if r.severity == "fatal"
+    if examples.len < 5:
+      f = wrong.at(0)
+      examples.push(PreviewExample(record: p.id, master: row.opt_int("master_id")?, value: f.value, message: f.message))
+  sources = by.to_list.map { |s| PreviewSource(source: s.0, checked: s.1.0, flagged: s.1.1) }.to_list.sort_by { |s| s.source }
+  checked = sources.map { |s| s.checked }.to_list.fold(0) { |a, b| a + b }
+  Ok(Preview(checked: checked, of: of, sampled: sampled, flagged: flagged, held: held, sources: sources, examples: examples, note: None))

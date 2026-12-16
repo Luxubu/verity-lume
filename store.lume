@@ -57,7 +57,11 @@ SCHEMA = """
     member_id  text,
     -- the ids a data-quality rule found wrong, kept to be shown and matched
     -- on by no rule (quality.lume): each by its field, an SSN as its hash
-    set_aside  jsonb
+    set_aside  jsonb,
+    -- the values it came with that a data-quality rule found wrong, or
+    -- kept fixed, by their fields, judged again as they came by a re-check
+    -- (recheck.lume): never an SSN's
+    came       jsonb
   );
   -- a key is compared byte by byte, as PostgreSQL sorts quickest: its index
   -- is made in two thirds of the time, and finds what it found before
@@ -369,7 +373,7 @@ def id_fields(p: Person) -> [postgres.Value] = [p.ids.mbi.sql, p.ids.hicn.sql, p
 
 IDS = "mbi, hicn, carrier, account, group_id, member_id"
 
-def from_row(r: Row) -> Person or Error =
+pub def from_row(r: Row) -> Person or Error =
   Ok(Person(
     id: r.str("id")?,
     ssn_hash: r.opt_str("ssn_hash")?,
@@ -383,7 +387,7 @@ def from_row(r: Row) -> Person or Error =
       group: r.opt_str("group_id")?, member_id: r.opt_str("member_id")?),
   ))
 
-COLUMNS = "p.id, p.ssn_hash, p.first_name, p.last_name, p.dob, p.address, p.city_state, p.zip, p.mbi, p.hicn, p.carrier, p.account, p.group_id, p.member_id"
+pub COLUMNS = "p.id, p.ssn_hash, p.first_name, p.last_name, p.dob, p.address, p.city_state, p.zip, p.mbi, p.hicn, p.carrier, p.account, p.group_id, p.member_id"
 
 # What a load made.
 pub struct Loaded:
@@ -431,6 +435,12 @@ pub async def load(db: Db, c: Checked, file: Str) -> Loaded or Error:
   var asides: {Str: Str} = {}
   for id, j in c.aside:
     asides[id] = j
+  var values: {Str: [Finding]} = {}
+  for id, f, _ in c.found:
+    if f.value != None:
+      var fs = values[id].or([])
+      fs.push(f)
+      values[id] = fs
   for k, m in plan.masters.enumerate:
     for i in m:
       master_of_record[i] = k + 1
@@ -440,8 +450,9 @@ pub async def load(db: Db, c: Checked, file: Str) -> Loaded or Error:
       plan.masters.enumerate.map { |k, m| [(k + 1).sql] + fields(survive.golden("", m.map { |i| c.people.at(i) }.to_list, policy)) + [m.len.sql] })?
     tx.execute("SELECT setval('mdm.master_id_seq', $1)", [plan.masters.len.max(1).sql])?
     # each record with its master already: no row is written twice
-    tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}, set_aside)",
-      c.people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by.at(i).sql] + id_fields(p) + [asides[p.id].sql] })?
+    tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}, set_aside, came)",
+      c.people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by.at(i).sql] + id_fields(p) +
+        [asides[p.id].sql, values[p.id].and_then { |fs| quality.came_json(quality.came_of(fs)) }.sql] })?
     tx.copy("mdm.review (a, b, rule, score, likelihood)", plan.reviews.map { |s|
       [c.people.at(s.a).id.sql, c.people.at(s.b).id.sql, s.pass.rule.sql, s.pass.score.sql, triage.weigh(model, c.people.at(s.a), c.people.at(s.b)).likelihood.sql] })?
     tx.copy("mdm.triage_model (field, level, m, u)", model_rows(model))?
@@ -758,7 +769,7 @@ REGILD_LOCK = 1670167
 # Holds these keys until the transaction ends: another transaction holding
 # one of them waits. By their hashes, in order, as Verity's staging worker
 # takes its block keys' (`pg_advisory_xact_lock(namespace, key)`).
-def lock_keys(tx: Db, keys: [Str]) -> () or Error:
+pub def lock_keys(tx: Db, keys: [Str]) -> () or Error:
   _ = tx.execute("""
     SELECT pg_advisory_xact_lock(1650166, k) FROM (SELECT DISTINCT hashtext(x) AS k FROM unnest($1::text[]) AS x) s ORDER BY k
     """, [keys.sql])?

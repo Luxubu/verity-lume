@@ -154,10 +154,9 @@ What cannot be read at all holds a record whatever the rules say: no id, a
 birth date that is no day (`1980-02-30`), a state that is none of the
 United States', a row of the wrong length, an id another record has.
 
-Then the data-quality rules look at its values. An admin keeps them on the
-*Data quality* page, as Verity's `ref_dq_rules` keeps them. Each looks at
-one field — its name, first and last together, too — for every source or
-for one:
+Then the data-quality rules look at its values, as Verity's `ref_dq_rules`
+do. Each looks at one field — its name, first and last together, too — for
+every source or for one:
 
 - **it is there** (`required`);
 - **it has a shape**, a regular expression (`format`): a ZIP of 5 or 9
@@ -190,7 +189,44 @@ What the rules find is kept with each record, or each row held, in
 `mdm.finding`: the rule, the field, what it found, and the value as it came
 — never an SSN's, which is kept only as its hash, set aside with it.
 `GET /api/people/{id}` and a master's records say which ids are set aside.
-A rule changed applies to the records that come after it.
+
+### The Rules page, and checking every record again
+
+Anyone signed in reads the rules on the *Rules* page (`/quality/rules`,
+under *Quality*); only an admin changes them. Each is written as a
+sentence — "ZIP code must be 5 digits, or 9 as 02134-0001 — or it is
+flagged" — with what that does to a record, who changed it last and when,
+and a switch to turn it off or on. The rules that cannot be turned off, the
+ones that hold whatever the rules say, are listed under *Always checked*.
+
+A rule is made from a field and a ready-made check (`preset`): it is filled
+in; a date in a range; a ZIP, an SSN, an MBI, a HICN or a state of the
+right shape; an SSN the SSA issues; no placeholder; one of a list or none
+of one; or, for an expert, a pattern of one's own. As one is made, *Try a
+value* says what a value sent would come to (`POST /api/dq-rules/try`,
+`{rule, value}`): passes, is fixed and kept as what, has a problem, or is
+held whatever the rule says. *Look* says what the rule would find in the
+records kept (`POST /api/dq-rules/preview`, `{rule}`): how many, by source,
+and five of them, judging every record, or 100,000 chosen at random where
+there are more, and saying so. An SSN is kept only as its hash, so a rule
+for one cannot be tried on the records kept.
+
+A rule saved, turned off or on, or removed has every record kept checked
+again, in the background, as a batch is read: the page shows how far it
+has come, and an admin can ask for it (`POST /api/quality/recheck`;
+`GET /api/quality/summary` says how the last one went, as `recheck`). It
+judges each record by today's rules, replaces what was found in it, and
+sets its ids aside or gives them back, with their block keys. It merges
+and splits nothing: a record whose MBI is given back is matched on it by
+the next record that shares it. It reads the values as they came, kept for
+the values that were fixed or set aside (`mdm.person.came`), so a rule
+turned off and on again finds what it found before. An SSN rule changed
+judges the records that come after it, though one turned off gives back
+the SSNs it set aside. A re-check stopped by a restart goes on from where
+it was; one asked for as another runs takes its place.
+
+`GET /api/dq-rules` lists each rule with its `preset`, `updated_by` and
+`updated_at`, and the built-in ones with `built_in: true`.
 
 Anyone signed in sees what was found, under *Quality* in the menu:
 
@@ -225,6 +261,11 @@ letters as `migrations/015_mbi_letters.sql` puts them right.
 with (`1EG4-TE5-MK73`), and adds two rules for an SSN, both flags: one
 written in place of a real one, a digit nine times or `123-45-6789`; and
 one the SSA never issues, with a group of `00` or a serial of `0000`.
+`migrations/017_rules_recheck.sql` gives each rule its ready-made check and
+asks for one re-check, so the records kept before this release are judged
+once, at the first start after it. The demo loader (`scripts/demo_data.py`)
+turns the second SSN rule off, since the demo's SSNs are ones the SSA never
+issues, so that none of its people could be real.
 
 ## A master's history, and undoing it
 

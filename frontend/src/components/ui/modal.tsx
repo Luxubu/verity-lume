@@ -4,8 +4,10 @@ import { X } from 'lucide-react'
 // A dialog over the page, as Verity's user screens open them: a title, what
 // it is about, a body, and the buttons at its foot. Escape, the cross or a
 // click outside closes it.
-export function Modal({ title, subtitle, onClose, children, footer }: {
+export function Modal({ title, subtitle, onClose, children, footer, wide }: {
   title: string
+  // a wider dialog, for a form with more in it
+  wide?: boolean
   subtitle?: string
   onClose: () => void
   children: React.ReactNode
@@ -25,7 +27,7 @@ export function Modal({ title, subtitle, onClose, children, footer }: {
         onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => { if (e.detail < 2) onClose() }}
       />
-      <div className="relative z-10 flex max-h-full w-full max-w-md flex-col rounded-2xl bg-surface shadow-modal">
+      <div className={`relative z-10 flex max-h-full w-full ${wide ? 'max-w-2xl' : 'max-w-md'} flex-col rounded-2xl bg-surface shadow-modal`}>
         <div className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border px-6 pb-4 pt-5">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-ink">{title}</h2>

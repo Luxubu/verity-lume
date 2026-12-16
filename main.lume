@@ -53,6 +53,7 @@ import log
 import scale
 import lookalike
 import ingest
+import recheck
 import feed
 import feed.Feed
 import race
@@ -106,6 +107,7 @@ async def serve(server: http.Server, db: Db, url: Str, header: Str?, single: Sso
   relaying = spawn: feed.relay(db, url, f)
   sweeping = spawn: await feed.sweeping(db, server)
   reading_on = spawn: await ingest.reading_on(db, server)
+  checking = spawn: await recheck.checking(db, server)
   var answering: [Task[() or Error]] = []
   for req in server.incoming:
     answering.push(spawn: api.handle(db, APP, f, header, single, req))
@@ -121,6 +123,7 @@ async def serve(server: http.Server, db: Db, url: Str, header: Str?, single: Sso
   await relaying
   await sweeping
   await reading_on
+  await checking
   ()
 
 # --- the check's identity provider ---------------------------------------------
@@ -275,6 +278,39 @@ def problems_line(what: Str, r: http.Response or Error) -> Str:
         aside = if p.get("set_aside").and_then { |b| b.bool } == Some(true): ", set aside" else: ""
         out += "\n  #{text(p, "rule")} #{text(p, "field")} #{text(p, "severity")} #{text(p, "kind")}#{aside}: #{at}: #{text(p, "message").slice(0, 110)}"
       out
+
+# The latest re-check, once it is done: its state, and how many records it
+# judged and moved the ids of.
+async def rechecked(session: Str, api_: Str) -> Str:
+  var tries = 0
+  var r = Json.Null
+  while tries < 600:
+    r = as_(session, "GET", "#{api_}/quality/summary").send.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("recheck") }.or(Json.Null)
+    state = text(r, "state")
+    return "  -> #{state}, #{num(r, "done")} of #{num(r, "total")} records judged, #{num(r, "changed")} with ids set aside or given back" if state == "done" or state == "failed"
+    tries += 1
+    await Time.sleep(50)
+  "  -> still #{text(r, "state")}"
+
+# What the Rules page sends to try a rule: on a value, or on the records kept.
+def try_body(rule: Str, value: Str) -> Str = json.show(json.obj([("rule", json.parse(rule).or(Json.Null)), ("value", value.to_json)]))
+def rule_body(rule: Str) -> Str = json.show(json.obj([("rule", json.parse(rule).or(Json.Null))]))
+
+# A value tried against a rule: whether it passes, what was found, and the
+# value as it would be kept.
+def tried_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| if x.status == 200: x.json.ok else: None }:
+    None -> line(what, r)
+    Some(j) -> "#{what}\n  -> passes #{j.get("passes").map { |b| json.show(b) }.or("?")}, #{text(j, "kind")}: #{text(j, "message")}; kept #{text(j, "kept")}; held #{text(j, "held")}"
+
+# A rule tried on the records kept.
+def preview_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| if x.status == 200: x.json.ok else: None }:
+    None -> line(what, r)
+    Some(j) ->
+      by = j.get("sources").map { |x| x.items.map { |s| "#{text(s, "source")} #{num(s, "flagged")}/#{num(s, "checked")}" }.to_list.join(", ") }.or("")
+      ex = j.get("examples").map { |x| x.items.map { |e| "#{text(e, "record")} #{text(e, "value")}" }.to_list.join(", ") }.or("")
+      "#{what}\n  -> #{num(j, "flagged")} of #{num(j, "checked")} judged (of #{num(j, "of")}), held #{num(j, "held")}; by source: #{by}; e.g. #{ex}; #{text(j, "note")}"
 
 # Whether an answer holds these digits, an SSN's as sent, in any of their forms.
 def shows_ssn(r: http.Response or Error, ssn: Str) -> Bool =
@@ -650,6 +686,7 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(line("PUT /api/dq-rules/check_member_format", as_(session, "PUT", "#{api_}/dq-rules/check_member_format").with_body(member, "application/json").send))
   seen.push(line("DELETE /api/dq-rules/check_member_format", as_(session, "DELETE", "#{api_}/dq-rules/check_member_format").send))
   seen.push(line("DELETE /api/dq-rules/check_member_format, again", as_(session, "DELETE", "#{api_}/dq-rules/check_member_format").send))
+  seen.push("the records checked again\n" + await rechecked(session, api_))
   seen.push(line("PUT /api/survivorship, the plain one again", as_(session, "PUT", "#{api_}/survivorship").with_body("""{"ranks": {}, "name": "most_common", "dob": "most_common", "address": "most_common", "overrides": []}""", "application/json").send))
   seen.push(line("GET /api/nothing", as_(session, "GET", "#{api_}/nothing").send))
   latest = as_(session, "GET", "#{api_}/events?latest=3").send.ok.and_then { |r| r.json.ok }
@@ -756,11 +793,50 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   shown = detail.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("records") }.map { |rs| rs.items.map { |x| "#{x.get("record").and_then { |p| p.get("id") }.and_then { |v| v.str }.or("?")}: #{x.get("problems").map { |ps| ps.items.map { |p| "#{text(p, "rule")} #{text(p, "kind")}" }.to_list.join(", ") }.or("?")}" }.to_list.join("; ") }.or("?")
   seen.push("GET /api/masters/<Hana's>, each record's problems\n  -> #{detail.map { |r| r.status }.or(0)} #{shown}")
   viewer_sees = session_of(http.post_json("#{api_}/login", json.obj([("username", "check-viewer".to_json), ("password", viewer_pw.to_json)])))
-  seen.push(line("GET /api/quality/problems?limit=1, the viewer", as_(viewer_sees, "GET", "#{api_}/quality/problems?limit=1").send))
+  seen.push(problems_line("GET /api/quality/problems?limit=1, the viewer", as_(viewer_sees, "GET", "#{api_}/quality/problems?limit=1").send))
   seen.push(quality_line("GET /api/quality/summary?source=CIL, the viewer", as_(viewer_sees, "GET", "#{api_}/quality/summary?source=CIL").send))
   uma = [overview, as_(session, "GET", "#{api_}/quality/problems?q=PORTAL-dq-9").send, as_(session, "GET", "#{api_}/quality/problems?field=ssn&limit=200").send,
     as_(session, "GET", "#{api_}/people/PORTAL-dq-9").send]
   seen.push("the SSN 111-11-1111, in the overview, the problems, the record: shown #{uma.any? { |r| shows_ssn(r, "111-11-1111") }}")
+  # the rules as the Rules page reads them, a built-in last; a value tried
+  # against a rule, and a rule tried on the records kept, before either is
+  # saved; and a rule turned off and on again, the records checked again:
+  # Hana's MBI given back, then set aside again
+  listed_rules = as_(session, "GET", "#{api_}/dq-rules").send.ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([])
+  seen.push("GET /api/dq-rules, as the Rules page reads them\n" + listed_rules.map { |r| "  #{text(r, "code")}: #{text(r, "preset")}, built in #{r.get("built_in").map { |b| json.show(b) }.or("?")}, by #{text(r, "updated_by")}" }.join("\n"))
+  zip_rule = """{"code": "person_zip_format", "field": "zip", "check": "format", "expr": "^[0-9]{5}(-[0-9]{4})?$", "severity": "warn", "source": null, "active": true, "description": "ZIP code must be 5 or 9 digits", "preset": "zip"}"""
+  fake_rule = """{"code": "person_ssn_placeholder", "field": "ssn", "check": "not_one_of", "expr": "111111111, 123456789", "severity": "warn", "source": null, "active": true, "description": "SSN must not be a placeholder", "preset": "placeholder"}"""
+  born_rule = """{"code": "person_dob_range", "field": "dob", "check": "range", "expr": "1900-01-01..today", "severity": "fatal", "source": null, "active": true, "description": "DOB must be a plausible past date", "preset": "date_range"}"""
+  try_: (Str, Str, Str) -> Str = { |what, rule, value| tried_line("POST /api/dq-rules/try, #{what}", as_(session, "POST", "#{api_}/dq-rules/try").with_body(try_body(rule, value), "application/json").send) }
+  seen.push(try_("a ZIP of four digits", zip_rule, "2134"))
+  seen.push(try_("a ZIP of three", zip_rule, "123"))
+  seen.push(try_("a birth date of 2031", born_rule, "04/17/2031"))
+  seen.push(try_("the 30th of February", born_rule, "02/30/1971"))
+  placeholder = as_(session, "POST", "#{api_}/dq-rules/try").with_body(try_body(fake_rule, "123-45-6789"), "application/json").send
+  seen.push(tried_line("POST /api/dq-rules/try, an SSN that is a placeholder", placeholder))
+  seen.push("  the SSN tried, shown: #{shows_ssn(placeholder, "123-45-6789")}")
+  no_pattern = zip_rule.replace("{5}", "{5")
+  seen.push(line("POST /api/dq-rules/try, a pattern that is none", as_(session, "POST", "#{api_}/dq-rules/try").with_body(try_body(no_pattern, "02134"), "application/json").send))
+  seen.push(line("POST /api/dq-rules/try, the viewer", as_(viewer_sees, "POST", "#{api_}/dq-rules/try").with_body(try_body(zip_rule, "02134"), "application/json").send))
+  only_hosp = zip_rule.replace("\"source\": null", "\"source\": \"HOSP\"")
+  five_only = zip_rule.replace("(-[0-9]{4})?", "")
+  seen.push(preview_line("POST /api/dq-rules/preview, a ZIP of exactly five digits", as_(session, "POST", "#{api_}/dq-rules/preview").with_body(rule_body(five_only), "application/json").send))
+  seen.push(preview_line("POST /api/dq-rules/preview, the ZIP rule, for HOSP", as_(session, "POST", "#{api_}/dq-rules/preview").with_body(rule_body(only_hosp), "application/json").send))
+  seen.push(preview_line("POST /api/dq-rules/preview, an SSN's", as_(session, "POST", "#{api_}/dq-rules/preview").with_body(rule_body(fake_rule), "application/json").send))
+  mbi_off = json.show(json.obj(mbi_rule.pairs.filter { |k, _| k != "updated_by" and k != "updated_at" and k != "built_in" }.map { |k, v| if k == "active": (k, false.to_json) else: (k, v) }.to_list))
+  mbi_on = mbi_off.replace("\"active\":false", "\"active\":true")
+  seen.push(line("PUT /api/dq-rules/person_mbi_format, turned off", as_(session, "PUT", "#{api_}/dq-rules/person_mbi_format").with_body(mbi_off, "application/json").send).slice(0, 80))
+  seen.push("the records checked again\n" + await rechecked(session, api_))
+  seen.push(line("GET /api/people/CIL-dq-5, its MBI given back", as_(session, "GET", "#{api_}/people/CIL-dq-5").send))
+  seen.push(problems_line("GET /api/quality/problems?field=mbi", as_(session, "GET", "#{api_}/quality/problems?field=mbi").send))
+  seen.push(line("PUT /api/dq-rules/person_mbi_format, turned on", as_(session, "PUT", "#{api_}/dq-rules/person_mbi_format").with_body(mbi_on, "application/json").send).slice(0, 80))
+  seen.push("the records checked again\n" + await rechecked(session, api_))
+  seen.push(line("GET /api/people/CIL-dq-5, its MBI set aside again", as_(session, "GET", "#{api_}/people/CIL-dq-5").send))
+  seen.push(problems_line("GET /api/quality/problems?field=mbi", as_(session, "GET", "#{api_}/quality/problems?field=mbi").send))
+  seen.push(line("POST /api/quality/recheck, the viewer", post_as(viewer_sees, "#{api_}/quality/recheck", json.obj([]))))
+  seen.push(post_as(session, "#{api_}/quality/recheck", json.obj([])).map { |r| "POST /api/quality/recheck\n  -> #{r.status}" }.or("POST /api/quality/recheck\n  -> no answer"))
+  seen.push("the records checked again\n" + await rechecked(session, api_))
+  seen.push(quality_line("GET /api/quality/summary, checked again", as_(session, "GET", "#{api_}/quality/summary").send))
   for path in ["/", "/masters/1", "/reviews", "/audit", "/merges"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")
