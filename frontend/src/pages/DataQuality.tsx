@@ -16,10 +16,35 @@ const SEVERITY_TONE: Record<string, string> = {
   warn: 'bg-amber-50 text-amber-700 ring-amber-200',
   info: 'bg-slate-50 text-slate-600 ring-slate-200',
 }
-const SEVERITY_SAYS: Record<string, string> = { fatal: 'holds the row', warn: 'keeps it, noted', info: 'keeps it, noted' }
+const SEVERITY_SAYS: Record<string, string> = {
+  fatal: 'hold: the record waits in quarantine',
+  warn: 'flag: kept and counted, and an id is set aside, matched on by no rule',
+  info: 'note: kept, and only noted',
+}
 
 function Severity({ s }: { s: string }) {
   return <span className={cn('inline-flex rounded-md px-1.5 py-0.5 text-[11px] font-semibold capitalize ring-1 ring-inset', SEVERITY_TONE[s])}>{s}</span>
+}
+
+// each check, what it asks of a value, and what its expression is
+const CHECK_WORDS: Record<string, string> = {
+  required: 'it is there',
+  format: 'it has a shape',
+  range: 'a date in a range',
+  one_of: 'it is one of a list',
+  not_one_of: 'it is none of a list',
+}
+const EXPR_WORDS: Record<string, string> = {
+  format: 'Pattern, a regular expression',
+  range: 'Range of dates, as 1900-01-01..today',
+  one_of: 'The values it may be, separated by commas; case aside',
+  not_one_of: 'The values it must not be, separated by commas; case aside',
+}
+const EXPR_EXAMPLES: Record<string, string> = {
+  format: '^[0-9]{5}$',
+  range: '1900-01-01..today',
+  one_of: 'MA, NH, VT',
+  not_one_of: '123456789, 111111111',
 }
 
 const BLANK: DqRule = { code: '', field: 'dob', check: 'required', expr: null, severity: 'warn', source: null, active: true, description: '' }
@@ -54,19 +79,19 @@ function Editor({ start, isNew, onDone }: { start: DqRule; isNew: boolean; onDon
         <label>
           <span className="mb-1 block text-xs font-medium text-ink-secondary">Check</span>
           <select className={select} value={r.check} onChange={(e) => setR({ ...r, check: e.target.value as DqRule['check'] })}>
-            {DQ_CHECKS.map((c) => <option key={c} value={c}>{c === 'required' ? 'it is there' : c === 'format' ? 'it has a shape' : 'a date in a range'}</option>)}
+            {DQ_CHECKS.map((c) => <option key={c} value={c}>{CHECK_WORDS[c]}</option>)}
           </select>
         </label>
         {r.check !== 'required' && (
           <label className="sm:col-span-2 lg:col-span-3">
             <span className="mb-1 block text-xs font-medium text-ink-secondary">
-              {r.check === 'format' ? 'Pattern, a regular expression' : 'Range of dates, as 1900-01-01..today'}
+              {EXPR_WORDS[r.check] ?? ''}
             </span>
-            <Input className="font-mono" value={r.expr ?? ''} onChange={(e) => setR({ ...r, expr: e.target.value })} placeholder={r.check === 'format' ? '^[0-9]{5}$' : '1900-01-01..today'} />
+            <Input className="font-mono" value={r.expr ?? ''} onChange={(e) => setR({ ...r, expr: e.target.value })} placeholder={EXPR_EXAMPLES[r.check] ?? ''} />
           </label>
         )}
         <label>
-          <span className="mb-1 block text-xs font-medium text-ink-secondary">When a row breaks it</span>
+          <span className="mb-1 block text-xs font-medium text-ink-secondary">When a record breaks it</span>
           <select className={select} value={r.severity} onChange={(e) => setR({ ...r, severity: e.target.value as DqRule['severity'] })}>
             {DQ_SEVERITIES.map((s) => <option key={s} value={s}>{s} — {SEVERITY_SAYS[s]}</option>)}
           </select>

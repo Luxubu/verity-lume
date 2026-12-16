@@ -143,27 +143,63 @@ merges nothing; the rules decide that. Reviews from before a load had a
 model are listed after, by their rule's score. `docs/SCALE.md` says how it
 does with twins, juniors and namesakes in the queue.
 
-## Data-quality rules
+## Data quality
 
-What a batch checks each row for is a list of rules an admin keeps on the
+Every record is checked before it is kept, however it comes: a row of a
+batch, a record sent alone to `POST /api/records` or from *Add a record*, a
+row of a file `load`ed afresh, a row of quarantine fixed. `POST /api/match`
+checks one as it would be kept, and keeps nothing.
+
+What cannot be read at all holds a record whatever the rules say: no id, a
+birth date that is no day (`1980-02-30`), a state that is none of the
+United States', a row of the wrong length, an id another record has.
+
+Then the data-quality rules look at its values. An admin keeps them on the
 *Data quality* page, as Verity's `ref_dq_rules` keeps them. Each looks at
-one field of a row — its name, first and last together, too — for every
-source or for one:
+one field — its name, first and last together, too — for every source or
+for one:
 
 - **it is there** (`required`);
 - **it has a shape**, a regular expression (`format`): a ZIP of 5 or 9
   digits, an MBI as CMS issues them, an SSN in an area the SSA issues;
-- **a date falls in a range** (`range`): `1900-01-01..today`.
+- **a date falls in a range** (`range`): `1900-01-01..today`;
+- **it is one of a list**, or **none of one** (`one_of`, `not_one_of`),
+  their case aside: an SSN that is a placeholder, as `123-45-6789`.
 
-A `fatal` rule holds the row in quarantine; a `warn` or `info` rule keeps
-the record, and the batch lists the row as *noted*, with what was found. A
-row in quarantine says which rule held it, and a fix is checked by the
-rules again. The rules begin as Verity's own whose fields are here — a birth
-date is needed and must be past 1900, a name and a ZIP's, an SSN's and an
-MBI's shape are warned of — from `migrations/003_dq_rules.sql`, with the
-MBI's letters as `migrations/015_mbi_letters.sql` puts them right. What
-cannot be read at all is held whatever the rules say: no id, a birth date or a
-state that is none, a row of the wrong length.
+A rule looks at a value as the record keeps it: a name in lower case, a ZIP
+of four digits given back the leading zero a spreadsheet dropped, an id in
+capitals. A value wrong as it came and right as it is kept is *fixed*, and
+said so — `2134` read as `02134` — but is no problem. One that cannot be
+kept at all, a ZIP of three digits, is judged as it came.
+
+What a rule does when a record breaks it:
+
+- **hold** (`fatal`): the record is not kept. A batch's row, or a loaded
+  file's, waits in quarantine for a steward to fix — it is checked again —
+  or drop; a record sent alone is refused, `422`, with what holds it.
+- **flag** (`warn`): the record is kept, with the problem. An id a rule
+  flags — an SSN, an MBI, a HICN, a carrier, account, group or member id —
+  is *set aside*: kept to be shown, and matched on by no rule, since no
+  block key is made of it. So two records that share the placeholder SSN
+  `123-45-6789`, a birth date and a first name, as twins may, are not
+  merged on it.
+- **note** (`info`): the record is kept, with the problem, and that is all:
+  an id is matched on still.
+
+What the rules find is kept with each record, or each row held, in
+`mdm.finding`: the rule, the field, what it found, and the value as it came
+— never an SSN's, which is kept only as its hash, set aside with it.
+`GET /api/people/{id}` and a master's records say which ids are set aside.
+A rule changed applies to the records that come after it.
+
+The rules begin as Verity's own whose fields are here — a birth date is
+needed and must be past 1900; a name, and a ZIP's, an SSN's and an MBI's
+shape are flagged — from `migrations/003_dq_rules.sql`, with the MBI's
+letters as `migrations/015_mbi_letters.sql` puts them right.
+`migrations/016_quality.sql` takes an MBI with the dashes CMS prints it
+with (`1EG4-TE5-MK73`), and adds two rules for an SSN, both flags: one
+written in place of a real one, a digit nine times or `123-45-6789`; and
+one the SSA never issues, with a group of `00` or a serial of `0000`.
 
 ## A master's history, and undoing it
 
@@ -276,21 +312,18 @@ to be changed as needed. The source names where the records come from, and
 begins each record's id (`CLINIC_NORTH-p-100`).
 
 The file is then read in a batch, a row at a time, as other requests are
-answered; its page shows how far it has got. Each row is checked first:
+answered; its page shows how far it has got. Each row is checked first, as
+every record is (*Data quality*, above). A row that cannot be read, or that
+a rule holds, waits in quarantine with the reasons, for a steward to fix —
+it is checked again — or drop. One a rule only flags or notes is kept, with
+what was found, and the batch lists it as *noted*. A ZIP of four digits
+gets back the leading zero a spreadsheet dropped, `2134` as `02134`; one of
+fewer is kept as no ZIP, as Verity keeps it.
 
-- an id, and a first or a last name;
-- a birth date that is one, as `1980-01-15` or `01/15/1980`;
-- an SSN, if it has one, of nine digits and a number that is issued;
-- a state that is one of the United States' (a ZIP of four digits gets
-  back the leading zero a spreadsheet dropped, `2134` as `02134`; one of
-  fewer is kept as no ZIP, as Verity keeps it);
-- an id no record has already.
-
-A row that passes is kept, and merged as Verity's batches merge: into a
-master, or a master of its own, put to a steward if a rule finds it like
-another. A row that fails waits in quarantine with the reasons, for a
-steward to fix — it is checked again — or drop. An SSN is never kept as it
-came: a row in quarantine keeps only its hash, as a record does. Two
+A row that is kept is merged as Verity's batches merge: into a master, or a
+master of its own, put to a steward if a rule finds it like another. An SSN
+is never kept as it came: a row in quarantine keeps only its hash, as a
+record does. Two
 stewards fixing or dropping one row at once: one of them does, and the other
 is told it was done.
 

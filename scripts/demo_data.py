@@ -11,13 +11,17 @@ send them, for trying verity-lume with records that merge.
         password is asked for, or read from VERITY_PASSWORD or from
         --password-file; `--key` (or VERITY_API_KEY) uses an API key
         instead. A service that holds records already is left alone.
+        It turns off the data-quality rule `person_ssn_issued` first,
+        which an admin may do: see below.
 
 Nobody in it is real. Names are common ones put together at random; birth
 dates, Medicare numbers and member ids are random; streets are made up, in
 real cities and ZIP codes. SSNs are random too, but of a kind the Social
 Security Administration has never issued (group 00, or serial 0000), so
-none can be a real person's; the app takes them like any other. `make`
-writes the same files every time.
+none can be a real person's. The rule `person_ssn_issued` flags such an
+SSN, and an SSN flagged is set aside, matched on by no rule: `load` turns
+it off, and the app then takes them like any other. `make` writes the same
+files every time.
 
 The sources, in the order they are loaded, and what each shows:
 
@@ -25,19 +29,19 @@ The sources, in the order they are loaded, and what each shows:
   the Medicare number (MBI), and the HICN before it, where they have one. Three
   were enrolled twice, under two member ids, and merge by their SSN (rule
   3). Twins, born the same day at one address, go to a steward. Two
-  Medicare numbers were keyed wrong (an O for a zero, an S for a five), so
-  the batch notes them.
+  Medicare numbers were keyed wrong (an O for a zero, an S for a five):
+  the batch flags them, and sets them aside, so no rule matches on them.
 - CLAIMS: a member's carrier, account, group and member id merge them
   (rule 9); those who changed groups merge by the carrier and member id
   and both names (rule 10). Three cards were reissued with a new member id
   and a typo in the name: a steward decides (rule 15). ZIP codes lost
-  their leading zero in a spreadsheet: they get it back, and are noted.
+  their leading zero in a spreadsheet: they get it back, noted as fixed.
 - PHARMACY, in capitals, merges by the carrier, member id and both names
   (rule 10). A Bill for a William, a Jim, a Tom go to a steward (rule 16),
   and so does a member who married and took a new last name (rule 6).
-  ZIP codes that lost their leading zero are noted.
 - MEDICARE, from CMS, merges by the MBI (rule 4), a name spelt a little
-  differently or not; the two keyed wrong at enrollment go to a steward.
+  differently or not; the two keyed wrong at enrollment go to a steward,
+  by the address (rule 6).
 - LEGACY_MA, the plan's older Medicare system, merges by the HICN, the
   number before the MBI (rule 11), whatever address it has kept.
 - EHR, a clinic's records, merges by the SSN (rule 3); a record without
@@ -156,7 +160,7 @@ EMPLOYERS = ["E2001", "E2002", "E2003", "E2004", "E2005", "E2006"]
 # MBI letters: CMS issues none of S, L, O, I, B and Z. D, Q and U are left
 # out too: the app's format rule refused them until
 # migrations/015_mbi_letters.sql, and without them only the two MBIs keyed
-# wrong are noted, by the app from before that migration or after it.
+# wrong are flagged, by the app from before that migration or after it.
 MBI_ALPHA = "ACEFGHJKMNPRTVWXY"
 DIGITS = "0123456789"
 
@@ -642,6 +646,25 @@ class Service:
         return self.ask("POST", "/uploads", body, f"multipart/form-data; boundary={boundary}")
 
 
+# The rule that flags an SSN the SSA never issues (migrations/016_quality.sql).
+# The demo's SSNs are all such, so that none is a real person's: with the
+# rule on, each would be set aside, matched on by no rule.
+ISSUED_RULE = "person_ssn_issued"
+RULE_FIELDS = ["code", "field", "check", "expr", "severity", "source", "active", "description"]
+
+
+def demo_rules(s):
+    rules = s.ask("GET", "/dq-rules")
+    for r in rules:
+        if r["code"] == ISSUED_RULE and r["active"]:
+            try:
+                s.ask("PUT", f"/dq-rules/{ISSUED_RULE}", {**{k: r.get(k) for k in RULE_FIELDS}, "active": False})
+            except SystemExit as e:
+                raise SystemExit(f"{e}\nthe demo's SSNs are ones the SSA never issues, and {ISSUED_RULE} would set each aside: "
+                                 "load it as an admin, or have one turn that rule off on the Data quality page")
+            print(f"turned {ISSUED_RULE} off: the demo's SSNs are ones the SSA never issues, so that none is a real person's")
+
+
 def every_review(s):
     out, offset = [], 0
     while True:
@@ -667,6 +690,7 @@ def load(args):
         before = s.ask("GET", "/summary")
         if before["records"]:
             raise SystemExit(f"{s.url} holds {before['records']} records already: the demo is loaded into a service with none")
+        demo_rules(s)
 
         print("loading, a batch for each source:")
         for name, file, columns in SOURCES:

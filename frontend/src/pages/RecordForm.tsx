@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { ArrowRight, Search, UserPlus } from 'lucide-react'
-import { api, type MatchResult, type NewRecord } from '../api/client'
+import { ArrowRight, Ban, Search, UserPlus } from 'lucide-react'
+import { api, ApiError, type HeldBack, type MatchResult, type NewRecord } from '../api/client'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { Button } from '../components/ui/button'
 import { useToast } from '../components/ui/toast'
 import { Failed, MasterLink, Page, RuleChip, ScoreBar, SourceChip } from '../components/bits'
+import { asideWords, Findings } from '../components/quality'
 import { useSession } from '../auth'
 
 const FIELDS: { key: keyof NewRecord; label: string; placeholder: string; wide?: boolean }[] = [
@@ -42,6 +43,45 @@ function Fields({ value, onChange, withId }: { value: NewRecord; onChange: (v: N
     </div>
   )
 }
+
+// What the rules found in a record: as it would be kept, and what it would be
+// matched on without.
+function Checked({ problems, setAside, kept }: { problems: MatchResult['problems']; setAside: MatchResult['set_aside']; kept: boolean }) {
+  const aside = asideWords(setAside)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>What the data-quality rules found</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <Findings problems={problems} setAside={setAside} empty="Nothing: every field passes the rules that are on." />
+        {aside && (
+          <p className="text-xs text-ink-muted">
+            {aside} {kept ? 'is kept with the record, set aside: no rule matches on it.' : 'would be set aside: it was not matched on.'}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+// A record the rules held: refused, with what holds it.
+function Held({ held }: { held: HeldBack }) {
+  return (
+    <Card className="border-danger-100">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-danger-700"><Ban className="h-4 w-4" /> Not kept: the rules hold this record</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <Findings problems={held.problems} />
+        <p className="text-xs text-ink-muted">Put right what holds it, and add it again. A file's row held like this waits in quarantine for a steward.</p>
+      </CardContent>
+    </Card>
+  )
+}
+
+const heldBack = (e: unknown): HeldBack | null =>
+  e instanceof ApiError && e.status === 422 && typeof e.body === 'object' && e.body !== null && 'held' in e.body ? (e.body as HeldBack) : null
 
 function Candidates({ result }: { result: MatchResult }) {
   return (
@@ -80,7 +120,7 @@ export function MatchPage() {
   const [value, setValue] = useState<NewRecord>(EXAMPLE)
   const match = useMutation({ mutationFn: api.match })
   return (
-    <Page title="Match a record" subtitle="Scores a record against the ones it shares a block key with, under Verity's rules. Nothing is kept.">
+    <Page title="Match a record" subtitle="Checks a record as it would be kept, and scores it against the ones it shares a block key with, under Verity's rules. Nothing is kept.">
       <Card>
         <CardContent>
           <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); match.mutate(value) }}>
@@ -93,6 +133,7 @@ export function MatchPage() {
         </CardContent>
       </Card>
       {match.error && <Failed error={match.error} />}
+      {match.data && <Checked problems={match.data.problems} setAside={match.data.set_aside} kept={false} />}
       {match.data && <Candidates result={match.data} />}
     </Page>
   )
@@ -111,7 +152,7 @@ export function AddPage() {
     },
   })
   return (
-    <Page title="Add a record" subtitle="A record as a source sends it: kept, then merged into a master if a rule may merge it, or a master of its own.">
+    <Page title="Add a record" subtitle="A record as a source sends it: checked by the data-quality rules, kept, then merged into a master if a rule may merge it, or a master of its own.">
       <Card>
         <CardContent>
           <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); add.mutate(value) }}>
@@ -126,7 +167,7 @@ export function AddPage() {
           </form>
         </CardContent>
       </Card>
-      {add.error && <Failed error={add.error} />}
+      {add.error && (heldBack(add.error) ? <Held held={heldBack(add.error)!} /> : <Failed error={add.error} />)}
       {add.data && (
         <Card>
           <CardContent className="flex flex-wrap items-center justify-between gap-3 text-sm">
@@ -139,6 +180,7 @@ export function AddPage() {
           </CardContent>
         </Card>
       )}
+      {add.data && add.data.problems.length > 0 && <Checked problems={add.data.problems} setAside={add.data.set_aside} kept />}
     </Page>
   )
 }

@@ -50,20 +50,24 @@ def days_in(y: Int, m: Int) -> Int:
     4 | 6 | 9 | 11 -> 30
     _ -> 31
 
-# A date of birth as YYYY-MM-DD. A value already in that shape is taken as
-# it is; MM/DD/YYYY is turned around, and must be a real day.
+# A date of birth as YYYY-MM-DD, from that or from MM/DD/YYYY: either way
+# a real day, so 1980-02-30 is none, as 02/30/1980 is.
 pub def dob(s: Str) -> Str?:
   t = s.trim
   if t.empty?:
     return None
-  if t.len == 10 and t[4] == Some("-"):
-    return Some(t)
+  if t.len == 10 and t.slice(4, 1) == "-" and t.slice(7, 1) == "-":
+    return day_of(t.slice(0, 4), t.slice(5, 2), t.slice(8, 2))
   match t.split("/").to_list:
-    [m, d, y] if m.len == 2 and d.len == 2 and y.len == 4 ->
-      match (m.to_int, d.to_int, y.to_int):
-        (Ok(mm), Ok(dd), Ok(yy)) if mm >= 1 and mm <= 12 and dd >= 1 and dd <= days_in(yy, mm) ->
-          Some("#{y}-#{m}-#{d}")
-        _ -> None
+    [m, d, y] if m.len == 2 and d.len == 2 and y.len == 4 -> day_of(y, m, d)
+    _ -> None
+
+# A day as YYYY-MM-DD, from its year, month and day written in digits; `None`
+# where there is no such day.
+def day_of(y: Str, m: Str, d: Str) -> Str?:
+  return None if not "#{y}#{m}#{d}".chars.all? { |c| c.digit? }
+  match (y.to_int, m.to_int, d.to_int):
+    (Ok(yy), Ok(mm), Ok(dd)) if mm >= 1 and mm <= 12 and dd >= 1 and dd <= days_in(yy, mm) -> Some("#{y}-#{m}-#{d}")
     _ -> None
 
 # The first five digits, wherever they are. Four are a ZIP that lost its
@@ -126,6 +130,15 @@ def state_code(raw: Str) -> Str?:
   else:
     STATES[t]
 
+# A state as a record keeps it: its two letters, from the letters or its
+# name; `None` for none of the United States'.
+pub def state(raw: Str) -> Str? = state_code(raw)
+
+# A city as a record keeps it, with its state: in capitals.
+pub def city(raw: Str) -> Str?:
+  c = raw.trim.upcase
+  if c.empty?: None else: Some(c)
+
 # A city and its state as one value, "BOSTON|MA": both or nothing.
 pub def city_state(city: Str, state: Str) -> Str?:
   code = state_code(state)?
@@ -149,6 +162,15 @@ test "dob accepts two formats":
   assert dob("not-a-date") == None
   assert dob("02/30/1980") == None
   assert dob("02/29/1980") == Some("1980-02-29")
+
+test "a date in ISO's shape must be a real day too":
+  assert dob("1980-02-29") == Some("1980-02-29")
+  assert dob("1980-02-30") == None
+  assert dob("1981-02-29") == None
+  assert dob("1980-13-01") == None
+  assert dob("1980-00-10") == None
+  assert dob("1980-01-00") == None
+  assert dob("1980-1A-15") == None
 
 # Verity's own SSN cases, with its test salt.
 test "ssn filters invalid prefixes":

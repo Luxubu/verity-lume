@@ -18,6 +18,12 @@ import survive.Policy
 import feed
 import triage
 import triage.Model
+import normalize
+import dq
+import dq.Finding
+import quality
+import quality.Record
+import rust.regex
 
 SCHEMA = """
   DROP SCHEMA IF EXISTS mdm CASCADE;
@@ -48,7 +54,10 @@ SCHEMA = """
     carrier    text,
     account    text,
     group_id   text,
-    member_id  text
+    member_id  text,
+    -- the ids a data-quality rule found wrong, kept to be shown and matched
+    -- on by no rule (quality.lume): each by its field, an SSN as its hash
+    set_aside  jsonb
   );
   -- a key is compared byte by byte, as PostgreSQL sorts quickest: its index
   -- is made in two thirds of the time, and finds what it found before
@@ -125,6 +134,24 @@ SCHEMA = """
     state    text NOT NULL DEFAULT 'open'
   );
   CREATE INDEX quarantine_batch ON mdm.quarantine (batch_id);
+  -- what the data-quality rules found in a record kept, or in a row held
+  -- (quality.lume): a problem, or a value fixed as it was kept; never an
+  -- SSN's digits
+  CREATE TABLE mdm.finding (
+    id            bigserial PRIMARY KEY,
+    person_id     text,
+    quarantine_id int,
+    batch_id      int,
+    source        text NOT NULL,
+    rule          text NOT NULL,
+    field         text NOT NULL,
+    severity      text NOT NULL,
+    kind          text NOT NULL,
+    message       text NOT NULL,
+    value         text,
+    set_aside     boolean NOT NULL DEFAULT false,
+    found_at      timestamptz NOT NULL DEFAULT now()
+  );
   """
 
 # What the records' tables are kept by, made once they are loaded: an index
@@ -151,7 +178,11 @@ BLOCK_INDEX = """
 EVENT_KEYS = """
   CREATE INDEX merge_event_kept ON mdm.merge_event (kept);
   CREATE INDEX merge_event_gone ON mdm.merge_event (gone);
+  CREATE INDEX finding_person ON mdm.finding (person_id);
+  CREATE INDEX finding_quarantine ON mdm.finding (quarantine_id);
+  CREATE INDEX finding_rule ON mdm.finding (rule);
   ANALYZE mdm.master;
+  ANALYZE mdm.finding;
   """
 
 BLOCK_KEY = """
@@ -190,14 +221,38 @@ def keyed(p: Person, place: Int, var tagged: [(Int, Int)]) -> [[postgres.Value]]
     tagged.push((pairs.key_hash(k), place))
   ks.map { |k| [k.sql, p.id.sql] }.to_list
 
-# The records of a CSV file with Verity's columns, normalized, the file read
-# a row at a time. The rows are made records a part at a time, each part on
-# a thread of its own while the next is read; the parts are kept in order.
-pub async def read_csv(path: Str) -> [Person] or Error:
+# A file's rows, checked as any record is (quality.lume): the records kept,
+# with what was found in each and the ids each had set aside; and the rows
+# held, as a batch holds them, for a steward to fix or drop.
+pub struct Checked:
+  people: [Person]
+  # what was found in each record kept, by its id, and whether the value it
+  # found wrong was set aside
+  found: [(Str, Finding, Bool)]
+  # the ids each record kept had set aside, by its id, as mdm.person keeps them
+  aside: [(Str, Str)]
+  held: [HeldRow]
+
+# A row of a file held: its line, the record as it came but its SSN, that
+# SSN's hash, and what holds it.
+pub struct HeldRow:
+  line: Int
+  record: Record
+  ssn_hash: Str?
+  found: [Finding]
+
+# The records of a CSV file with Verity's columns, each row checked and
+# normalized, the file read a row at a time. The rows are checked and made
+# records a part at a time, each part on a thread of its own while the next
+# is read; the parts are kept in order. `rules` are the data-quality rules
+# that are on; a row's source is what its id begins with.
+pub async def read_csv(path: Str, rules: ([dq.DqRule], {Str: regex.Regex})) -> Checked or Error:
   var header: [Str] = []
   var at: [Int] = []
   var part: [[Str]] = []
-  var parts: [Task[[Person]]] = []
+  var lines: [Int] = []
+  var parts: [Task[Checked]] = []
+  var misshapen: [HeldRow] = []
   for got in csv.each(path):
     (line, r) = got?
     if header.empty?:
@@ -208,18 +263,28 @@ pub async def read_csv(path: Str) -> [Person] or Error:
       for names in [["mbi", "medicare_beneficiary_identifier"], ["hicn", "HICN"], ["carrier_id", "carrier"], ["account_id", "account"], ["group_id", "group"], ["member_id"]]:
         at.push(first_column(header, names))
       next
-    return Error("#{path}: line #{line} has #{r.len} fields, and the header has #{header.len}") if r.len != header.len
+    if r.len != header.len:
+      # held, as a batch holds it, with what it has where its fields are
+      misshapen.push(HeldRow(line: line, record: record_of_row(r, at), ssn_hash: normalize.ssn_hash(cell(r, at, 1), person.salt()),
+        found: [quality.misshapen(r.len, header.len)]))
+      next
     part.push(r)
+    lines.push(line)
     if part.len == PART:
       rows = taken(part)
-      parts.push(spawn: people_of(rows, at))
+      on = lines
+      lines = []
+      parts.push(spawn: checked(rows, on, at, rules))
   rows = taken(part)
-  parts.push(spawn: people_of(rows, at))
+  parts.push(spawn: checked(rows, lines, at, rules))
   var done = await parts
-  joined(done)
+  joined(done, misshapen)
 
 # rows a part of the file holds at a time
 PART = 50000
+
+# the source of the batch a load keeps the rows it held under
+pub LOAD_SOURCE = "LOAD"
 
 # The rows gathered so far, handed over without a copy; none are left.
 def taken(var rows: [[Str]]) -> [[Str]]:
@@ -227,17 +292,63 @@ def taken(var rows: [[Str]]) -> [[Str]]:
     std::mem::take(rows)
   all
 
-# The parts' records as one list, in order, moved rather than copied.
-def joined(var parts: [[Person]]) -> [Person]:
-  all: [Person] = rust:
-    std::mem::take(parts).into_iter().flatten().collect::<Vec<_>>()
-  all
+# The parts as one, in order, their records moved rather than copied; the
+# rows held, with those of the wrong shape, in the order of their lines.
+def joined(var parts: [Checked], misshapen: [HeldRow]) -> Checked:
+  people: [Person] = rust:
+    parts.iter_mut().flat_map(|p| std::mem::take(&mut p.people)).collect::<Vec<_>>()
+  found: [(Str, Finding, Bool)] = rust:
+    parts.iter_mut().flat_map(|p| std::mem::take(&mut p.found)).collect::<Vec<_>>()
+  aside: [(Str, Str)] = rust:
+    parts.iter_mut().flat_map(|p| std::mem::take(&mut p.aside)).collect::<Vec<_>>()
+  held: [HeldRow] = rust:
+    parts.iter_mut().flat_map(|p| std::mem::take(&mut p.held)).collect::<Vec<_>>()
+  Checked(people: people, found: found, aside: aside, held: (held + misshapen).sort_by { |h| h.line })
 
-def people_of(rows: [[Str]], at: [Int]) -> [Person] = rows.map { |r| person_of_row(r, at) }.to_list
+# A part's rows, checked: each held, or kept as a record with its ids set
+# aside that a rule found wrong. A record is made as it always was, from
+# its row; the checks only take ids out of it.
+def checked(rows: [[Str]], lines: [Int], at: [Int], rules: ([dq.DqRule], {Str: regex.Regex})) -> Checked:
+  var people: [Person] = []
+  var found: [(Str, Finding, Bool)] = []
+  var aside: [(Str, Str)] = []
+  var held: [HeldRow] = []
+  for i, row in rows.enumerate:
+    r = record_of_row(row, at)
+    ssn = cell(row, at, 1)
+    seen = quality.judge(rules, r, ssn, quality.source_of(r.source_object_id.trim))
+    if seen.any? { |f| f.holds? }:
+      held.push(HeldRow(line: lines.at(i), record: r, ssn_hash: normalize.ssn_hash(ssn, person.salt()), found: seen))
+      next
+    (p, out) = quality.set_aside(person_of_row(row, at), seen)
+    for f in seen:
+      found.push((p.id, f, quality.was_set_aside(f, out)))
+    match quality.aside_json(out):
+      Some(j) -> aside.push((p.id, j))
+      None -> ()
+    people.push(p)
+  Checked(people: people, found: found, aside: aside, held: held)
 
 def person_of_row(r: [Str], at: [Int]) -> Person:
   p = person.with_ssn(r.at(at.at(0)), r.at(at.at(1)), r.at(at.at(2)), r.at(at.at(3)), r.at(at.at(4)), r.at(at.at(5)), r.at(at.at(6)), r.at(at.at(7)), r.at(at.at(8)))
   person.with_ids(p, person.ids_of(cell(r, at, 9), cell(r, at, 10), cell(r, at, 11), cell(r, at, 12), cell(r, at, 13), cell(r, at, 14)))
+
+# A row as it came, as the checks read it: its fields by their places, but
+# its SSN; "" for one the row has not, and an id the file has no column of
+# not there.
+def record_of_row(r: [Str], at: [Int]) -> Record =
+  Record(
+    source_object_id: cell(r, at, 0).trim, first_name: cell(r, at, 2), last_name: cell(r, at, 3), dob: cell(r, at, 4),
+    addr_line1: cell(r, at, 5), city: cell(r, at, 6), state: cell(r, at, 7), zip: cell(r, at, 8),
+    mbi: id_of(r, at, 9), hicn: id_of(r, at, 10), carrier: id_of(r, at, 11), account: id_of(r, at, 12), group: id_of(r, at, 13),
+    member_id: id_of(r, at, 14),
+  )
+
+# an id as it came: `None` for none
+def id_of(r: [Str], at: [Int], k: Int) -> Str? =
+  match cell(r, at, k).trim:
+    "" -> None
+    v -> Some(v)
 
 # where the first of `names` is in a header; -1 for none of them
 def first_column(header: [Str], names: [Str]) -> Int:
@@ -282,59 +393,99 @@ pub struct Loaded:
   masters: Int
   reviews: Int
   verdicts: {Str: Int}
+  # rows the checks held, records kept with a problem, and values fixed as
+  # they were kept
+  held: Int
+  flagged: Int
+  fixed: Int
 
 # Starts afresh with these records: files them under their keys, judges every
 # pair that shares one as Verity's bulk load does (rules.bulk), joins what may
-# be merged into master records, and keeps the pairs a steward is to decide.
-pub async def load(db: Db, people: [Person]) -> Loaded or Error:
+# be merged into master records, and keeps the pairs a steward is to decide;
+# and what the checks found in each record, and the rows they held, in
+# quarantine for a steward, under a batch of `file`'s own.
+pub async def load(db: Db, c: Checked, file: Str) -> Loaded or Error:
   var t = Time.now_ms
   db.batch(SCHEMA)?
-  order = people.enumerate.map { |i, _| i }.to_list.sort_by { |i| people.at(i).id }
+  order = c.people.enumerate.map { |i, _| i }.to_list.sort_by { |i| c.people.at(i).id }
   var rank: [Int] = order.map { |_| 0 }.to_list
   for k, i in order.enumerate:
     rank[i] = k
   # the block keys first, on a table with no index yet: the pairs come from them
-  (keys, tagged) = file_keys(db, people, rank)?
+  (keys, tagged) = file_keys(db, c.people, rank)?
   # the block table is whole: its index is made while the pairs are judged
   # and the masters kept, on a connection of its own
   block_index = spawn: db.batch(BLOCK_INDEX)
   t = took("block keys kept", t, [("keys", keys)])
-  judged = judge(people, order, tagged)
+  judged = judge(c.people, order, tagged)
   t = took("pairs found and judged", t, [("pairs", judged.pairs), ("matched", judged.scored.len)])
   # what one person's records have in common, learned from the pairs found
-  model = triage.train(judged.patterns, judged.merged, judged.apart, triage.chance(people, CHANCE_PAIRS))
+  model = triage.train(judged.patterns, judged.merged, judged.apart, triage.chance(c.people, CHANCE_PAIRS))
   t = took("pairs weighed", t, [("one_person", model.prior), ("patterns", judged.patterns.len)])
   plan = cluster.plan(order, judged.scored)
   t = took("masters planned", t, [("masters", plan.masters.len)])
   policy = survive.policy(db)?
   # each record's master, by its place: masters are numbered as they come
-  var master_of_record: [Int] = people.map { |_| 0 }.to_list
+  var master_of_record: [Int] = c.people.map { |_| 0 }.to_list
+  # each record's ids set aside, by its id
+  var asides: {Str: Str} = {}
+  for id, j in c.aside:
+    asides[id] = j
   for k, m in plan.masters.enumerate:
     for i in m:
       master_of_record[i] = k + 1
   kept = db.transaction do |tx|
     # each master's record made as it is sent
     tx.copy("mdm.master (id, first_name, last_name, dob, address, city_state, zip, records)",
-      plan.masters.enumerate.map { |k, m| [(k + 1).sql] + fields(survive.golden("", m.map { |i| people.at(i) }.to_list, policy)) + [m.len.sql] })?
+      plan.masters.enumerate.map { |k, m| [(k + 1).sql] + fields(survive.golden("", m.map { |i| c.people.at(i) }.to_list, policy)) + [m.len.sql] })?
     tx.execute("SELECT setval('mdm.master_id_seq', $1)", [plan.masters.len.max(1).sql])?
     # each record with its master already: no row is written twice
-    tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS})",
-      people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by.at(i).sql] + id_fields(p) })?
+    tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}, set_aside)",
+      c.people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by.at(i).sql] + id_fields(p) + [asides[p.id].sql] })?
     tx.copy("mdm.review (a, b, rule, score, likelihood)", plan.reviews.map { |s|
-      [people.at(s.a).id.sql, people.at(s.b).id.sql, s.pass.rule.sql, s.pass.score.sql, triage.weigh(model, people.at(s.a), people.at(s.b)).likelihood.sql] })?
+      [c.people.at(s.a).id.sql, c.people.at(s.b).id.sql, s.pass.rule.sql, s.pass.score.sql, triage.weigh(model, c.people.at(s.a), c.people.at(s.b)).likelihood.sql] })?
     tx.copy("mdm.triage_model (field, level, m, u)", model_rows(model))?
     # each record a rule joined to its master, as an event that may be undone
     tx.copy("mdm.merge_event (kind, kept, records, rule, made_by)",
-      people.enumerate.filter { |i, _| plan.joined_by.at(i) != None }.map { |i, p| ["auto".sql, master_of_record.at(i).sql, [p.id].sql, plan.joined_by.at(i).sql, "the load".sql] })?
+      c.people.enumerate.filter { |i, _| plan.joined_by.at(i) != None }.map { |i, p| ["auto".sql, master_of_record.at(i).sql, [p.id].sql, plan.joined_by.at(i).sql, "the load".sql] })?
+    # the rows the checks held, in quarantine under a batch of the load's;
+    # and what they found in each record kept
+    joined = plan.joined_by.count { |j| j != None }
+    batch = keep_held(tx, c, file, joined, plan.masters.len)?
+    tx.copy("mdm.finding (person_id, batch_id, source, rule, field, severity, kind, message, value, set_aside)", c.found.map { |id, f, aside|
+      [id.sql, batch.sql, quality.source_of(id).sql, f.rule.sql, f.field.sql, f.severity.sql, f.kind.sql, f.message.sql, f.value.sql, aside.sql] })?
     # one change for all of it: a client reads the masters afresh
-    feed.note(tx, "records.loaded", [("records", people.len), ("masters", plan.masters.len), ("reviews", plan.reviews.len)])
+    feed.note(tx, "records.loaded", [("records", c.people.len), ("masters", plan.masters.len), ("reviews", plan.reviews.len)])
   kept?
   t = took("golden records made, masters and records kept", t, [])
   (await keep_keys(db))?
   (await block_index)?
   db.batch(BLOCK_KEY)?
   took("indexes and keys made", t, [])
-  Ok(Loaded(records: people.len, keys: keys, pairs: judged.pairs, masters: plan.masters.len, reviews: plan.reviews.len, verdicts: judged.verdicts))
+  Ok(Loaded(records: c.people.len, keys: keys, pairs: judged.pairs, masters: plan.masters.len, reviews: plan.reviews.len, verdicts: judged.verdicts,
+    held: c.held.len, flagged: flagged(c), fixed: c.found.count { |x| x.1.kind == "fixed" }))
+
+# How many records kept a rule found a problem in.
+def flagged(c: Checked) -> Int =
+  c.found.filter { |x| x.1.noted? }.map { |x| x.0 }.to_set.len
+
+# The rows a load's checks held, kept in quarantine as a batch's are, under a
+# batch made for the load's file: its number; `None` where none were held.
+# The batch says how the file's rows went: `joined` records a rule joined to
+# a master, `masters` made.
+def keep_held(tx: Db, c: Checked, file: Str, joined: Int, masters: Int) -> Int? or Error:
+  return Ok(None) if c.held.empty?
+  rows = c.people.len + c.held.len
+  batch = tx.query_one("""
+    INSERT INTO mdm.batch (file_name, source, made_by, state, rows, merged, new_masters, quarantined, noted)
+    VALUES ($1, $2, 'the load', 'done', $3, $4, $5, $6, $7) RETURNING id
+    """, [Path.base(file).sql, LOAD_SOURCE.sql, rows.sql, joined.sql, masters.sql, c.held.len.sql, flagged(c).sql])?.int("id")?
+  for h in c.held:
+    # what holds it, then what the rules only noted
+    q = tx.query_one("INSERT INTO mdm.quarantine (batch_id, line, record, ssn_hash, reasons, state) VALUES ($1, $2, $3, $4, $5, 'open') RETURNING id",
+      [batch.sql, h.line.sql, json.show(h.record.to_json).sql, h.ssn_hash.sql, (quality.held(h.found) + quality.noted(h.found)).join("\n").sql])?.int("id")?
+    quality.keep(tx, h.found, None, Some(q), Some(batch), quality.source_of(h.record.source_object_id), [])?
+  Ok(Some(batch))
 
 # How many pairs picked at random `u` is counted over: enough that a level
 # one pair in a thousand is in is counted a hundred times or more.

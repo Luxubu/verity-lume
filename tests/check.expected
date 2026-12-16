@@ -6,6 +6,7 @@ loaded 2000 records, under 7256 block keys
     240  SOW_06_FIRST_DOB_FUZZY_ADDR_CITY (review)
      24  SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR (review)
 2000 records are 952 master records; 137 pairs wait for a steward
+the data-quality rules held 0 rows, found a problem in 664 records kept, and read 707 values right as they were kept
 GET /api/health
   -> 200 ok
 GET /api/summary, signed in as no one
@@ -73,15 +74,15 @@ GET /api/masters/<Conor>
 POST /api/match, Conor as another source writes him
   -> 200 {"record":{"id":"incoming","source":"incoming","has_ssn":false,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null}},"block_keys":3
 POST /api/records, Conor from a new source
-  -> 201 {"id":"PORTAL-new-0001","master":372,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with CLAIMS-937c7ae3edac1311"}
+  -> 201 {"id":"PORTAL-new-0001","master":372,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with CLAIMS-937c7ae3edac1311","problems":[],"set_aside":{}}
 POST /api/records, again
   -> 409 {"error":"there is a record `PORTAL-new-0001` already"}
 POST /api/records, no id
   -> 400 {"error":"`source_object_id` is missing"}
 POST /api/records, Margaret with her MBI
-  -> 201 {"id":"CIL-0001","master":953,"how":"a master of its own"}
+  -> 201 {"id":"CIL-0001","master":953,"how":"a master of its own","problems":[{"rule":"person_mbi_format","field":"mbi","severity":"warn","kind":"fixed","message":"MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `1eg4-te5-mk73` read as `1EG4-TE5-MK73`"}],"s
 POST /api/records, the same MBI with a misspelled first name
-  -> 201 {"id":"CIL-0002","master":953,"how":"merged by SOW_04_FUZZY_FIRST_DOB_MBI with CIL-0001"}
+  -> 201 {"id":"CIL-0002","master":953,"how":"merged by SOW_04_FUZZY_FIRST_DOB_MBI with CIL-0001","problems":[],"set_aside":{}}
 GET /api/reviews?limit=1
   -> 200 {"total":137,"reviews":[{"id":11,"rule":"SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR","score":0.967,"a":{"id":"CLAIMS-0a60c9a509c3b23f","source":"CLAIMS","has_ssn":true,"first_name":"parker","last_name":"aufderhar","dob":"1952-02-13","address":"13993 nikolaus dam","city_state":"BASHIRIAN VIEW|MT","zip":"9092
 POST /api/reviews/<first> merge
@@ -102,8 +103,7 @@ POST /api/batches, a source with a space
 POST /api/batches
   -> 202 batch 1, "reading"
 GET /api/batches/<it>, once read
-  -> done: rows 7, merged 1, new_masters 1, for_review 1, quarantined 4, noted 1, fixed 0, dropped 0
-  quarantine, line 3: ["ZIP code must be 5 or 9 digits: `9730` (rule person_zip_format)"]
+  -> done: rows 7, merged 1, new_masters 1, for_review 1, quarantined 4, noted 0, fixed 0, dropped 0
   quarantine, line 4: ["the birth date `31/12/1990` is not one: write it 1980-01-15 or 01/15/1980"]
   quarantine, line 5: ["DOB is required for identity resolution (rule person_dob_not_null)","First or last name must be present (rule person_name_not_null)","SSN must be 9 digits, not in an area the SSA never issues (000, 666, 9xx): (not shown) (rule person_ssn_format)"]
   quarantine, line 6: ["there is a record `HOSP-h-1` already"]
@@ -113,13 +113,13 @@ POST /api/quarantine/<Ida>/fix, still a bad date
 POST /api/quarantine/<Ida>/fix
   -> 200 {"master":956,"how":"a master of its own"}
 POST /api/quarantine/<Ida>/fix, again
-  -> 409 {"error":"row 2 was fixed already"}
+  -> 409 {"error":"row 1 was fixed already"}
 POST /api/quarantine/<the nameless>/drop
   -> 204 
 GET /api/batches/<it>, after
-  -> rows 7, merged 1, new_masters 2, for_review 1, quarantined 4, noted 1, fixed 1, dropped 1
+  -> rows 7, merged 1, new_masters 2, for_review 1, quarantined 4, noted 0, fixed 1, dropped 1
 GET /api/people/HOSP-h-3
-  -> 200 {"id":"HOSP-h-3","source":"HOSP","has_ssn":false,"first_name":"ida","last_name":"moss","dob":"1990-12-31","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null}}
+  -> 200 {"id":"HOSP-h-3","source":"HOSP","has_ssn":false,"first_name":"ida","last_name":"moss","dob":"1990-12-31","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"set_aside":{}}
 GET /api/export/masters.csv
   -> 200 text/csv; charset=utf-8, chunked: master_id,name,dob,address,city_state,zip,records, and a line for each of the 955 masters: true
 GET /api/export/masters.csv, signed in as no one
@@ -169,17 +169,20 @@ GET /api/dq-rules
   person_mbi_format: mbi format, warn
   person_name_not_null: name required, warn
   person_ssn_format: ssn format, warn
+  person_ssn_issued: ssn format, warn
+  person_ssn_placeholder: ssn not_one_of, warn
   person_zip_format: zip format, warn
 person_mbi_format, as a batch checks an MBI
   1EG4TE5MK73, CMS's example: an MBI
   1DQ4TU5MK73, with D, Q and U: an MBI
   2QU9DD0UQ12, with D, Q and U in each place: an MBI
-  1BG4TE5MK73, with a B: noted
-  1EL4TE5MK73, with an L: noted
-  1EG4SE5MK73, with an S: noted
-  1EG4TI5MK73, with an I: noted
-  1EG4TE5OK73, with an O: noted
-  1EG4TE5MZ73, with a Z: noted
+  1BG4TE5MK73, with a B: set aside
+  1EL4TE5MK73, with an L: set aside
+  1EG4SE5MK73, with an S: set aside
+  1EG4TI5MK73, with an I: set aside
+  1EG4TE5OK73, with an O: set aside
+  1EG4TE5MZ73, with a Z: set aside
+  1EG4-TE5-MK73, with the dashes CMS prints it with: an MBI
 PUT /api/dq-rules/check_member_format, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only an admin keeps the data-quality rules"}
 PUT /api/dq-rules/check_member_format, a pattern that is none
@@ -349,6 +352,26 @@ GET /api/merges, signed in as no one
   -> 401 {"error":"sign in first"}
 POST /api/merges
   -> 405 {"error":"POST is not one of this path's methods"}
+POST /api/records, born in 2031
+  -> 422 {"error":"the data-quality rules hold this record: DOB must be a plausible past date: `2031-04-17` (rule person_dob_range)","held":["DOB must be a plausible past date: `2031-04-17` (rule person_dob_range)"],"problems":[{"rule":"person_dob_range","field":"dob","severity":"fatal","kind":"problem","mes
+POST /api/records, born on the 30th of February
+  -> 422 {"error":"the data-quality rules hold this record: the birth date `1980-02-30` is not one: write it 1980-01-15 or 01/15/1980","held":["the birth date `1980-02-30` is not one: write it 1980-01-15 or 01/15/1980"],"problems":[{"rule":"builtin_unreadable_dob","field":"dob","severity":"fatal","kind":"pro
+POST /api/records, an SSN that is a placeholder
+  -> 201 {"id":"PORTAL-dq-3","master":959,"how":"a master of its own","problems":[{"rule":"person_ssn_placeholder","field":"ssn","severity":"warn","kind":"problem","message":"SSN must not be a placeholder, such as 123-45-6789 or one digit nine times: (not shown)"}],"set_aside":{"ssn":null}}
+POST /api/records, the same placeholder and name from another source
+  -> 201 {"id":"CLAIMS-dq-4","master":960,"how":"a master of its own","problems":[{"rule":"person_ssn_placeholder","field":"ssn","severity":"warn","kind":"problem","message":"SSN must not be a placeholder, such as 123-45-6789 or one digit nine times: (not shown)"}],"set_aside":{"ssn":null}}
+POST /api/match, the placeholder SSN
+  -> has_ssn false, 0 matched; found person_ssn_placeholder; set aside {"ssn":null}
+GET /api/people/PORTAL-dq-3
+  -> 200 {"id":"PORTAL-dq-3","source":"PORTAL","has_ssn":false,"first_name":"tobias","last_name":"wren","dob":"1971-05-06","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"set_aside":{"ssn":null}}
+POST /api/records, an MBI with a B, which CMS never gives
+  -> 201 {"id":"CIL-dq-5","master":961,"how":"a master of its own","problems":[{"rule":"person_mbi_format","field":"mbi","severity":"warn","kind":"problem","message":"MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `1BG4TE5MK73`"}],"set_aside":{"mbi":"1BG4TE
+POST /api/records, the same MBI and name
+  -> 201 {"id":"CIL-dq-6","master":962,"how":"a master of its own","problems":[{"rule":"person_mbi_format","field":"mbi","severity":"warn","kind":"problem","message":"MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `1BG4TE5MK73`"}],"set_aside":{"mbi":"1BG4TE
+POST /api/records, an MBI in lower case with dashes
+  -> 201 {"id":"CIL-dq-7","master":963,"how":"a master of its own","problems":[{"rule":"person_mbi_format","field":"mbi","severity":"warn","kind":"fixed","message":"MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `2qu9-dd0-uq12` read as `2QU9-DD0-UQ12`"}],"s
+POST /api/records, the same MBI in capitals with dashes, and the same name
+  -> 201 {"id":"CIL-dq-8","master":963,"how":"merged by SOW_04_FUZZY_FIRST_DOB_MBI with CIL-dq-7","problems":[],"set_aside":{}}
 GET /
   -> 200 text/html; charset=utf-8
 GET /masters/1
@@ -533,7 +556,7 @@ GET /api/events, as a stream, while the client works
   record.added {"by":"batch 1","kind":"merged","rule":"SOW_03_FUZZY_FIRST_DOB_SSN","master":372,"record":"HOSP-h-1"}
   record.added {"by":"batch 1","kind":"new","rule":null,"master":954,"record":"HOSP-h-2"}
   record.added {"by":"batch 1","kind":"review","rule":null,"master":955,"record":"HOSP-h-7"}
-  batch.finished {"rows":7,"batch":1,"noted":1,"state":"done","merged":1,"source":"HOSP","for_review":1,"new_masters":1,"quarantined":4}
+  batch.finished {"rows":7,"batch":1,"noted":0,"state":"done","merged":1,"source":"HOSP","for_review":1,"new_masters":1,"quarantined":4}
   record.added {"by":"check-admin","kind":"new","rule":null,"master":956,"record":"HOSP-h-3"}
   merge.undone {"by":"check-admin","from":34,"event":1051,"master":674,"records":["EHR-005a337bdb4a52a9"],"undone_by":1053}
   merge.undone {"by":"check-admin","from":372,"event":27,"master":957,"records":["CRM-a443724eda438763"],"undone_by":1054}
@@ -543,4 +566,10 @@ GET /api/events, as a stream, while the client works
   masters.merged {"by":"check-admin","gone":958,"kept":372,"event":1056,"review":140,"records":["CLAIMS-937c7ae3edac1311"]}
   masters.merged {"by":"check-admin","gone":957,"kept":372,"event":1057,"review":141,"records":["CRM-a443724eda438763"]}
   merge.undone {"by":"check-admin","from":372,"event":1056,"master":958,"records":["CLAIMS-937c7ae3edac1311"],"undone_by":1058}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":959,"record":"PORTAL-dq-3"}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":960,"record":"CLAIMS-dq-4"}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":961,"record":"CIL-dq-5"}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":962,"record":"CIL-dq-6"}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":963,"record":"CIL-dq-7"}
+  record.added {"by":"check-admin","kind":"merged","rule":"SOW_04_FUZZY_FIRST_DOB_MBI","master":963,"record":"CIL-dq-8"}
   each after the one before: true

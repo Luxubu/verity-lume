@@ -49,15 +49,30 @@ export interface Summary {
   by_size: { size: number; count: number }[]
 }
 
+// What a data-quality rule found in a record (quality.lume): a problem, or
+// a value it read right only as it was kept, as a ZIP given back its zero.
+// `rule` is a rule's code, or a built-in's, as `builtin_unreadable_dob`.
+export interface Finding {
+  rule: string
+  field: string
+  severity: 'fatal' | 'warn' | 'info'
+  kind: 'problem' | 'fixed'
+  message: string
+}
+
+// The ids a rule found wrong, set aside: kept to be shown, and matched on by
+// no rule. Each by its field, with its value; an SSN's is never shown.
+export type SetAside = Partial<Record<keyof Ids | 'ssn', string | null>>
+
 export interface MasterDetail {
   master: Master
-  records: { record: Person; joined_by: string | null; join_event: number | null }[]
+  records: { record: Person; joined_by: string | null; join_event: number | null; set_aside: SetAside }[]
   // how each kind of field of the master's record was chosen, in words
   chosen: Record<TrustField, string>
 }
 
 export const DQ_FIELDS = ['source_object_id', 'name', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
-export const DQ_CHECKS = ['required', 'format', 'range'] as const
+export const DQ_CHECKS = ['required', 'format', 'range', 'one_of', 'not_one_of'] as const
 export const DQ_SEVERITIES = ['fatal', 'warn', 'info'] as const
 
 export interface DqRule {
@@ -179,6 +194,9 @@ export interface MatchResult {
   block_keys: number
   candidates: number
   best: Candidate[]
+  // what the rules found in it, and the ids it would be kept without
+  problems: Finding[]
+  set_aside: SetAside
 }
 
 export interface NewRecord {
@@ -203,6 +221,15 @@ export interface Added {
   id: string
   master: number
   how: string
+  problems: Finding[]
+  set_aside: SetAside
+}
+
+// A record the rules held, refused with 422: what holds it, and all they found.
+export interface HeldBack {
+  error: string
+  held: string[]
+  problems: Finding[]
 }
 
 export interface User {
@@ -313,7 +340,8 @@ export interface Held {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  // the answer's body, where it was JSON
+  constructor(public status: number, message: string, public body?: unknown) {
     super(message)
   }
 }
@@ -341,12 +369,14 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const text = await resp.text()
   if (!resp.ok) {
     let message = text
+    let body: unknown
     try {
-      message = JSON.parse(text).error ?? text
+      body = JSON.parse(text)
+      message = (body as { error?: string }).error ?? text
     } catch {
       // the body was not JSON: keep it as it came
     }
-    throw new ApiError(resp.status, message || `${resp.status} ${resp.statusText}`)
+    throw new ApiError(resp.status, message || `${resp.status} ${resp.statusText}`, body)
   }
   return (text ? JSON.parse(text) : null) as T
 }

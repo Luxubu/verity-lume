@@ -18,6 +18,7 @@ import postgres
 import postgres.Db
 import auth
 import ingest
+import quality
 import store
 import survive
 
@@ -85,7 +86,7 @@ def policy_doc(trusted: Str?) -> Json:
   ])
 
 # A row of a file, as a source sends one, for quarantine.
-def row_of(id: Str, n: Int) -> ingest.Record = ingest.Record(
+def row_of(id: Str, n: Int) -> quality.Record = quality.Record(
   source_object_id: id,
   first_name: "Zora",
   last_name: "Quill#{word(n)}",

@@ -83,6 +83,7 @@ def report(loaded: store.Loaded):
   for v, count in loaded.verdicts.to_list.sort_by { |v, _| v }:
     puts "  #{count.to_s.pad(5)}  #{v}"
   puts "#{n} records are #{loaded.masters} master records; #{loaded.reviews} pairs wait for a steward"
+  puts "the data-quality rules held #{loaded.held} rows, found a problem in #{loaded.flagged} records kept, and read #{loaded.fixed} values right as they were kept"
 
 # the most requests answered at once; the next waits for one of them
 MOST_AT_ONCE = 64
@@ -230,6 +231,18 @@ def line(what: Str, r: http.Response or Error) -> Str:
   match r:
     Ok(resp) -> "#{what}\n  -> #{resp.status} #{resp.body.slice(0, 300)}"
     Error(e) -> "#{what}\n  -> #{e.message}"
+
+# A match's answer, shortly: whether the record has an SSN it is matched on,
+# how many records it matched, and what the rules found and set aside.
+def match_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| x.json.ok }:
+    Some(j) ->
+      has = j.get("record").and_then { |p| p.get("has_ssn") }.map { |b| json.show(b) }.or("?")
+      best = j.get("best").map { |b| b.items.len }.or(0)
+      rules = j.get("problems").map { |ps| ps.items.map { |p| p.get("rule").and_then { |x| x.str }.or("?") }.to_list }.or([]).join(", ")
+      aside = j.get("set_aside").map { |a| json.show(a) }.or("?")
+      "#{what}\n  -> has_ssn #{has}, #{best} matched; found #{rules}; set aside #{aside}"
+    None -> line(what, r)
 
 def record(first: Str, last: Str, dob: Str, addr: Str, city: Str, state: Str, zip: Str) -> [(Str, Json)] =
   [
@@ -480,7 +493,7 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   ssn = sheet.value(his, "ssn")?
   seen.push(line("POST /api/records, Conor from a new source",
     post_as(session, "#{api_}/records", json.obj([("source_object_id", "PORTAL-new-0001".to_json), ("ssn", ssn.to_json)] + record("Conor", "Ryan", "1954-10-04", "", "", "", "")))))
-  seen.push(line("POST /api/records, again", post_as(session, "#{api_}/records", json.obj([("source_object_id", "PORTAL-new-0001".to_json)] + record("Conor", "Ryan", "", "", "", "", "")))))
+  seen.push(line("POST /api/records, again", post_as(session, "#{api_}/records", json.obj([("source_object_id", "PORTAL-new-0001".to_json), ("ssn", ssn.to_json)] + record("Conor", "Ryan", "1954-10-04", "", "", "", "")))))
   seen.push(line("POST /api/records, no id", post_as(session, "#{api_}/records", json.obj(record("Bo", "Bo", "", "", "", "", "")))))
   # a health plan's records, which a Medicare number joins
   seen.push(line("POST /api/records, Margaret with her MBI",
@@ -591,8 +604,9 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
     ("1EG4TE5MK73", "CMS's example"), ("1DQ4TU5MK73", "with D, Q and U"), ("2QU9DD0UQ12", "with D, Q and U in each place"),
     ("1BG4TE5MK73", "with a B"), ("1EL4TE5MK73", "with an L"), ("1EG4SE5MK73", "with an S"),
     ("1EG4TI5MK73", "with an I"), ("1EG4TE5OK73", "with an O"), ("1EG4TE5MZ73", "with a Z"),
+    ("1EG4-TE5-MK73", "with the dashes CMS prints it with"),
   ]
-  seen.push("person_mbi_format, as a batch checks an MBI\n" + mbis.map { |m, what| "  #{m}, #{what}: #{mbi_ready.map { |rd| if dq.findings(rd, {"mbi": m}, "CHECK").empty?: "an MBI" else: "noted" }.or("no such rule")}" }.join("\n"))
+  seen.push("person_mbi_format, as a batch checks an MBI\n" + mbis.map { |m, what| "  #{m}, #{what}: #{mbi_ready.map { |rd| if dq.findings(rd, {"mbi": m}, {"mbi": m}, "CHECK").empty?: "an MBI" else: "set aside" }.or("no such rule")}" }.join("\n"))
   member = """{"code": "check_member_format", "field": "member_id", "check": "format", "expr": "^M[0-9]+$", "severity": "warn", "source": null, "active": true, "description": "a member id is M and digits"}"""
   seen.push(line("PUT /api/dq-rules/check_member_format, the viewer", as_(viewer_again, "PUT", "#{api_}/dq-rules/check_member_format").with_body(member, "application/json").send))
   seen.push(line("PUT /api/dq-rules/check_member_format, a pattern that is none", as_(session, "PUT", "#{api_}/dq-rules/check_member_format").with_body(member.replace("^M[0-9]+$", "^M[0-9+$"), "application/json").send))
@@ -660,6 +674,29 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(found_line("GET /api/merges?q=conor&limit=1, the viewer", as_(viewer_again, "GET", "#{api_}/merges").with_query([("q", "conor"), ("limit", "1")]).send))
   seen.push(line("GET /api/merges, signed in as no one", http.get("#{api_}/merges")))
   seen.push(line("POST /api/merges", post_as(session, "#{api_}/merges", json.obj([]))))
+  # a record sent alone is checked as a batch's row is: what holds it is
+  # refused, and an id that fails its rule is set aside, matched on by no
+  # rule; one that only needed reading, an MBI in lower case with dashes,
+  # is matched on as before
+  seen.push(line("POST /api/records, born in 2031", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "PORTAL-dq-1".to_json)] + record("Nell", "Quist", "2031-04-17", "", "", "", "")))))
+  seen.push(line("POST /api/records, born on the 30th of February", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "PORTAL-dq-2".to_json)] + record("Nell", "Quist", "1980-02-30", "", "", "", "")))))
+  seen.push(line("POST /api/records, an SSN that is a placeholder", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "PORTAL-dq-3".to_json), ("ssn", "123-45-6789".to_json)] + record("Tobias", "Wren", "1971-05-06", "", "", "", "")))))
+  seen.push(line("POST /api/records, the same placeholder and name from another source", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "CLAIMS-dq-4".to_json), ("ssn", "123456789".to_json)] + record("Tobias", "Wren", "1971-05-06", "", "", "", "")))))
+  seen.push(match_line("POST /api/match, the placeholder SSN", post_as(session, "#{api_}/match",
+    json.obj([("ssn", "123-45-6789".to_json)] + record("Tobias", "Wren", "1971-05-06", "", "", "", "")))))
+  seen.push(line("GET /api/people/PORTAL-dq-3", as_(session, "GET", "#{api_}/people/PORTAL-dq-3").send))
+  seen.push(line("POST /api/records, an MBI with a B, which CMS never gives", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "CIL-dq-5".to_json), ("mbi", "1BG4TE5MK73".to_json)] + record("Hana", "Lind", "1948-09-10", "", "", "", "")))))
+  seen.push(line("POST /api/records, the same MBI and name", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "CIL-dq-6".to_json), ("mbi", "1BG4TE5MK73".to_json)] + record("Hana", "Lind", "1948-09-10", "", "", "", "")))))
+  seen.push(line("POST /api/records, an MBI in lower case with dashes", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "CIL-dq-7".to_json), ("mbi", "2qu9-dd0-uq12".to_json)] + record("Ezra", "Pine", "1939-11-12", "", "", "", "")))))
+  seen.push(line("POST /api/records, the same MBI in capitals with dashes, and the same name", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "CIL-dq-8".to_json), ("mbi", "2QU9-DD0-UQ12".to_json)] + record("Ezra", "Pine", "1939-11-12", "", "", "", "")))))
   for path in ["/", "/masters/1", "/reviews", "/audit", "/merges"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")
@@ -810,9 +847,9 @@ def database_name(url: Str) -> Str:
 
 async def load(db: Db, path: Str) -> () or Error:
   t = Time.now_ms
-  people = (await store.read_csv(path))?
-  log.info("file read and normalized", [("ms", Time.now_ms - t), ("rss_kb", store.rss_kb()), ("records", people.len)])
-  report((await store.load(db, people))?)
+  read = (await store.read_csv(path, dq.ready(dq.rules(db)?)?))?
+  log.info("file read, checked and normalized", [("ms", Time.now_ms - t), ("rss_kb", store.rss_kb()), ("records", read.people.len), ("held", read.held.len)])
+  report((await store.load(db, read, path))?)
   log.info("loaded", [("ms", Time.now_ms - t)])
   ()
 
@@ -907,7 +944,7 @@ async def main -> () or Error:
     ["race"] ->
       # the records afresh, without their report: only what the race found
       may_load(db, url, "race", false)?
-      _ = (await store.load(db, (await store.read_csv("data/people.csv"))?))?
+      _ = (await store.load(db, (await store.read_csv("data/people.csv", dq.ready(dq.rules(db)?)?))?, "data/people.csv"))?
       store.mark_for_tests(db)?
       for u in auth.users(db)?:
         _ = auth.remove_user(db, u.id) if u.username.starts_with?("race-")
