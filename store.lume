@@ -699,7 +699,8 @@ pub def add_in(tx: Db, p: Person, by: Str, in_batch: Bool) -> Added or Error:
     match if in_batch: rules.bulk(p, c) else: rules.best(p, c):
       Some(v) if v.matched -> scored.push((c, m, v))
       _ -> ()
-  merge = scored.filter { |s| s.2.auto_merge }.max_by { |s| s.2.score }
+  # the strongest rule that merges, an id before an address; then the score
+  merge = scored.filter { |s| s.2.auto_merge }.min_by { |s| rules.rank(s.2) }
   master = match merge:
     # the master it joins, held until this is kept: where its record is now
     Some(s) -> lock_masters(tx, [s.0.id], Some([s.1]))?.at(0)
