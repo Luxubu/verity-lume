@@ -37,25 +37,26 @@ The sources, in the order they are loaded, and what each shows:
   and a typo in the name: a steward decides (rule 15). ZIP codes lost
   their leading zero in a spreadsheet: they get it back, noted as fixed.
 - PHARMACY, in capitals, merges by the carrier, member id and both names
-  (rule 10). A Bill for a William, a Jim, a Tom go to a steward (rule 16),
-  and so does a member who married and took a new last name (rule 6).
+  (rule 10). A Bill for a William, a Jim, a Tom go to a steward (rule 16);
+  a member who married and took a new last name merges by the address
+  (rule 6).
 - MEDICARE, from CMS, merges by the MBI (rule 4), a name spelt a little
-  differently or not; the two keyed wrong at enrollment go to a steward,
-  by the address (rule 6).
+  differently or not; the two keyed wrong at enrollment merge by the
+  address (rule 6).
 - LEGACY_MA, the plan's older Medicare system, merges by the HICN, the
   number before the MBI (rule 11), whatever address it has kept.
 - EHR, a clinic's records, merges by the SSN (rule 3); a record without
-  one goes to a steward by the address (rules 6 and 7). A father and son
+  one merges by the address (rules 6 and 7). A father and son
   with one name and address go to a steward. Patients who are not members
   are masters of their own; three rows cannot be read and are held.
-- PORTAL, the members' website, has no ids at all: each sign-up goes to a
-  steward by its address, and one exported without its id is held.
+- PORTAL, the members' website, has no ids at all: each sign-up merges by
+  its address (rule 6), and one exported without its id is held.
 
-Then `load` decides a few reviews, as a steward would: it merges eight
-(six portal sign-ups, a married name, a reissued card, a Medicare number
-keyed wrong, a Bill), keeps the twins and the father and son apart, and
-undoes one merge. A master's *Merge tree* then shows records from up to
-seven sources, merged by five rules, a steward's merge, and an undo.
+Then `load` decides a few reviews, as a steward would: it merges four
+(three reissued cards and a Bill), keeps the twins and the father and son
+apart, and undoes the merge of a portal sign-up. A master's *Merge tree*
+then shows records from up to seven sources, merged by six rules, a
+steward's merge, and an undo.
 """
 
 import argparse
@@ -716,14 +717,22 @@ def load(args):
             reviews = every_review(s)
             for d in files["decisions"]:
                 if "undo" in d:
-                    found = s.ask("GET", "/merges?kind=steward&limit=5&q=" + urllib.parse.quote(d["undo"]))["merges"]
+                    # the merge that took the record in, a steward's or a rule's
+                    found = s.ask("GET", "/merges?limit=5&q=" + urllib.parse.quote(d["undo"]))["merges"]
                     if not found:
-                        raise SystemExit(f"no steward's merge took in {d['undo']}")
+                        raise SystemExit(f"no merge took in {d['undo']}")
                     s.ask("POST", f"/merges/{found[0]['event']['id']}/undo", {"reason": d["reason"]})
                     print(f"  undid      the merge of {d['undo']} ({d['who']})")
                     continue
                 record = d.get("merge") or d.get("separate")
                 review = next((v for v in reviews if record in (v["a"]["id"], v["b"]["id"])), None)
+                if review is None and "merge" in d:
+                    # rules 6 and 7 merge on their own: a pair a steward was to
+                    # merge may have been merged by its rule already
+                    took = s.ask("GET", "/merges?kind=auto&limit=5&q=" + urllib.parse.quote(record))["merges"]
+                    if took:
+                        print(f"  merged     {record} ({d['who']}), {took[0]['event']['rule'][:6]}, by its rule")
+                        continue
                 if review is None:
                     raise SystemExit(f"no review has {record} ({d['who']})")
                 if "merge" in d:

@@ -87,9 +87,9 @@ two when every exact field is the same and a fuzzy one is the same, or
 sounds the same and is near enough, whatever the pair scores. A record sent
 alone to `POST /api/records` is merged by its score, as Verity's API does;
 so "Jon" and "John" with one SSN and birth date merge in a batch, and alone
-do not. Either way, the rules that may merge are tried before a steward's:
-a pair that an address rule and a carrier's or HICN rule both match is
-merged.
+do not. Either way, the rules with an id are tried first, then the address
+rules, which merge too, then a steward's: a pair that an address rule and a
+carrier's or HICN rule both match is merged, and credited to the id.
 
 A record is found by an `MBI`, a `HICN` and a `CARRIER_MEMBER` key, as
 Verity's server files one. Rule 15's pairs share none of those, nor a
@@ -109,8 +109,8 @@ Nine of the sixteen SOW rules are here, with their SOW numbers and codes
 | 9 | a carrier's four ids, a birth date and a first name | merge |
 | 10 | a carrier and a member id, a birth date and both names | merge |
 | 11 | a HICN, a birth date and a first name | merge |
-| 6 | a first name, a birth date, an address the same or close, and a city | a steward |
-| 7 | rule 6's, and a ZIP | a steward |
+| 6 | a first name, a birth date, an address the same or close, and a city | merge |
+| 7 | rule 6's, and a ZIP | merge |
 | 15 | a carrier and an account, a ZIP, a birth date, and a first name close but not the same | a steward |
 | 16 | an address, a city and a ZIP, a birth date, and a first name loosely close | a steward |
 
@@ -126,6 +126,14 @@ decided them the same way, so they are gone:
 | 12 | a first name, a birth date and an MBI | 4's: the same first name is near enough |
 | 13 | a first name the same or close, a birth date and an MBI | 4's: the same fields and weights |
 | 14 | a first name, a birth date, an address, a city and a ZIP | 6's: the same address is near enough |
+
+Rules 6 and 7 merge, as the SOW says; before, they went to a
+steward, as Verity's did. An address is the weakest of what they rest on —
+a household shares one — so two people with one first name and birth date
+at one address are merged, even with two SSNs; Verity's twin and
+same-source checks are not here. Merges from before keep the codes of the
+rules that made them, and reviews a rule 6 or 7 opened before stay open
+for a steward.
 
 For 2 and 12 to go, a fuzzy rule in bulk joins two first names that are
 the same though they have no sound, as an initial has none. Merges and

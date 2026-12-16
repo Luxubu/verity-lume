@@ -23,6 +23,7 @@ pub struct Plan:
   joined_by: [Str?]
   reviews: [Scored]
 
+
 # The record each one is joined to, followed to the end.
 def root(parent: [Int], i: Int) -> Int:
   var at = i
@@ -52,6 +53,14 @@ pub def plan(order: [Int], scored: [Scored]) -> Plan:
         else:
           parent[ra] = rb
         joined_by[s.b] = Some(s.pass.rule) if joined_by.at(s.b) == None
+  # a record joined is credited to the strongest rule of the pairs that
+  # merge it, whichever came first: an id before an address. Only a record
+  # joined is credited: each is a merge event of its own.
+  for s in scored:
+    if s.pass.auto_merge:
+      for i in [s.a, s.b]:
+        if joined_by.at(i).map { |was| rules.strength(s.pass.rule) < rules.strength(was) }.or(false):
+          joined_by[i] = Some(s.pass.rule)
   # a root has the smallest id of its master, so it comes first
   var masters: [[Int]] = []
   var number: [Int] = order.map { |_| 0 }.to_list
@@ -89,13 +98,25 @@ test "merged pairs join, and the smallest id leads":
 test "a steward sees one pair between two masters, the best":
   p = plan([0, 1, 2], [
     Scored(a: 0, b: 1, pass: merge("SOW_03")),
-    Scored(a: 0, b: 2, pass: review("SOW_07", 0.96)),
-    Scored(a: 1, b: 2, pass: review("SOW_06", 0.99)),
+    Scored(a: 0, b: 2, pass: review("SOW_15", 0.96)),
+    Scored(a: 1, b: 2, pass: review("SOW_16", 0.99)),
   ])
-  assert p.reviews.map { |s| s.pass.rule }.to_list == ["SOW_06"]
+  assert p.reviews.map { |s| s.pass.rule }.to_list == ["SOW_16"]
+
+test "a record joined by an address and an id is credited to the id":
+  # the address pairs join first, the SSN pair after them; the first
+  # record is joined by none, and only one SSN pair is near enough
+  p = plan([0, 1, 2, 3], [
+    Scored(a: 0, b: 1, pass: merge("SOW_07_FIRST_DOB_FUZZY_ADDR_CITY_ZIP")),
+    Scored(a: 0, b: 2, pass: merge("SOW_06_FIRST_DOB_FUZZY_ADDR_CITY")),
+    Scored(a: 0, b: 3, pass: merge("SOW_06_FIRST_DOB_FUZZY_ADDR_CITY")),
+    Scored(a: 1, b: 2, pass: merge("SOW_03_FUZZY_FIRST_DOB_SSN")),
+  ])
+  assert p.masters == [[0, 1, 2, 3]]
+  assert p.joined_by == [None, Some("SOW_03_FUZZY_FIRST_DOB_SSN"), Some("SOW_03_FUZZY_FIRST_DOB_SSN"), Some("SOW_06_FIRST_DOB_FUZZY_ADDR_CITY")]
 
 test "a review inside one master is no review":
-  p = plan([0, 1], [Scored(a: 0, b: 1, pass: merge("SOW_03")), Scored(a: 0, b: 1, pass: review("SOW_07", 0.96))])
+  p = plan([0, 1], [Scored(a: 0, b: 1, pass: merge("SOW_03")), Scored(a: 0, b: 1, pass: review("SOW_15", 0.96))])
   assert p.reviews.empty?
 
 test "the golden record is what most records say":
