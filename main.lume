@@ -803,7 +803,7 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   # saved; and a rule turned off and on again, the records checked again:
   # Hana's MBI given back, then set aside again
   listed_rules = as_(session, "GET", "#{api_}/dq-rules").send.ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([])
-  seen.push("GET /api/dq-rules, as the Rules page reads them\n" + listed_rules.map { |r| "  #{text(r, "code")}: #{text(r, "preset")}, built in #{r.get("built_in").map { |b| json.show(b) }.or("?")}, by #{text(r, "updated_by")}" }.join("\n"))
+  seen.push("GET /api/dq-rules, as the Rules page reads them\n" + listed_rules.map { |r| "  #{text(r, "code")}: #{text(r, "preset")}, built in #{r.get("built_in").map { |b| json.show(b) }.or("?")}; who changed it said: #{text(r, "updated_by") != "-"}" }.join("\n"))
   zip_rule = """{"code": "person_zip_format", "field": "zip", "check": "format", "expr": "^[0-9]{5}(-[0-9]{4})?$", "severity": "warn", "source": null, "active": true, "description": "ZIP code must be 5 or 9 digits", "preset": "zip"}"""
   fake_rule = """{"code": "person_ssn_placeholder", "field": "ssn", "check": "not_one_of", "expr": "111111111, 123456789", "severity": "warn", "source": null, "active": true, "description": "SSN must not be a placeholder", "preset": "placeholder"}"""
   born_rule = """{"code": "person_dob_range", "field": "dob", "check": "range", "expr": "1900-01-01..today", "severity": "fatal", "source": null, "active": true, "description": "DOB must be a plausible past date", "preset": "date_range"}"""

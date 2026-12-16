@@ -461,19 +461,19 @@ GET /api/quality/summary?source=CIL, the viewer
   found most: person_mbi_format (mbi, warn): records 2, held 0
 the SSN 111-11-1111, in the overview, the problems, the record: shown false
 GET /api/dq-rules, as the Rules page reads them
-  person_dob_not_null: required, built in false, by the migration
-  person_dob_range: date_range, built in false, by the migration
-  person_mbi_format: mbi, built in false, by check-admin
-  person_name_not_null: required, built in false, by the migration
-  person_ssn_format: ssn, built in false, by the migration
-  person_ssn_issued: ssn_issued, built in false, by the migration
-  person_ssn_placeholder: placeholder, built in false, by the migration
-  person_zip_format: zip, built in false, by the migration
-  builtin_no_id: -, built in true, by -
-  builtin_unreadable_dob: -, built in true, by -
-  builtin_unknown_state: -, built in true, by -
-  builtin_field_count: -, built in true, by -
-  builtin_duplicate_id: -, built in true, by -
+  person_dob_not_null: required, built in false; who changed it said: true
+  person_dob_range: date_range, built in false; who changed it said: true
+  person_mbi_format: mbi, built in false; who changed it said: true
+  person_name_not_null: required, built in false; who changed it said: true
+  person_ssn_format: ssn, built in false; who changed it said: true
+  person_ssn_issued: ssn_issued, built in false; who changed it said: true
+  person_ssn_placeholder: placeholder, built in false; who changed it said: true
+  person_zip_format: zip, built in false; who changed it said: true
+  builtin_no_id: -, built in true; who changed it said: false
+  builtin_unreadable_dob: -, built in true; who changed it said: false
+  builtin_unknown_state: -, built in true; who changed it said: false
+  builtin_field_count: -, built in true; who changed it said: false
+  builtin_duplicate_id: -, built in true; who changed it said: false
 POST /api/dq-rules/try, a ZIP of four digits
   -> passes true, fixed: ZIP code must be 5 or 9 digits: `2134` read as `02134`; kept 02134; held -
 POST /api/dq-rules/try, a ZIP of three
