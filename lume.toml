@@ -17,6 +17,9 @@ log = { git = "https://github.com/Luxubu/lume", tag = "v1.12.0" }
 
 [rust]
 rphonetic = "=3.0.6"
+# fuzzy.fold: accents folded before rphonetic, which stops on them. Pinned
+# as Verity's match-rules pins it: its tables decide an accented name's code.
+unicode-normalization = "=0.1.25"
 sha2 = "0.10"
 regex = "1"
 tikv-jemallocator = "0.6"
