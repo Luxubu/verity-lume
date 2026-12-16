@@ -1,0 +1,356 @@
+# quality.lume — a record checked before it is kept, however it comes: a
+# batch's row, one sent alone to the API, a row of a file loaded afresh, a
+# row of quarantine fixed. What cannot be read at all holds it before any
+# rule is asked; then the data-quality rules (dq.lume) look at its values as
+# it keeps them. What they find is kept with the record, or with the row
+# held, in mdm.finding. An id a `warn` rule finds wrong is set aside: the
+# record keeps it to be shown, in mdm.person.set_aside — an SSN as its hash
+# only — and no rule matches on it, since no key is made of it.
+
+import json
+import json.Json
+import postgres
+import postgres.Db
+import normalize
+import person
+import person.Person
+import dq
+import dq.Finding
+import rust.regex
+
+# The fields of a record as Verity names them, as they came, but the SSN.
+pub struct Record:
+  source_object_id: Str
+  first_name: Str
+  last_name: Str
+  dob: Str
+  addr_line1: Str
+  city: Str
+  state: Str
+  zip: Str
+  # a health plan's ids, as they came; missing in a row kept before they were
+  mbi: Str?
+  hicn: Str?
+  carrier: Str?
+  account: Str?
+  group: Str?
+  member_id: Str?
+
+# The source a record's id says it is from: what it begins with.
+pub def source_of(id: Str) -> Str = id.split("-").first.or(id)
+
+# ---- what holds a record before any rule is asked
+
+def built_in(code: Str, field: Str, message: Str, value: Str?) -> Finding =
+  Finding(rule: code, field: field, severity: "fatal", kind: "problem", message: message, value: value)
+
+# What cannot be read at all: no id, a birth date that is no day, a state
+# that is none of the United States'.
+pub def unreadable(r: Record) -> [Finding]:
+  var out: [Finding] = []
+  out.push(built_in("builtin_no_id", "source_object_id", "no id", None)) if r.source_object_id.trim.empty?
+  d = r.dob.trim
+  if not d.empty? and normalize.dob(d) == None:
+    out.push(built_in("builtin_unreadable_dob", "dob", "the birth date `#{d}` is not one: write it 1980-01-15 or 01/15/1980", Some(d)))
+  st = r.state.trim
+  if not st.empty? and normalize.state(st) == None:
+    out.push(built_in("builtin_unknown_state", "state", "the state `#{st}` is not one of the United States'", Some(st)))
+  out
+
+# A row of a file with more or fewer fields than its header.
+pub def misshapen(fields: Int, header: Int) -> Finding =
+  built_in("builtin_field_count", "source_object_id", "the row has #{fields} fields, and the header #{header}", None)
+
+# A record whose id another record has: `why` as the store said it.
+pub def taken(why: Str, id: Str) -> Finding = built_in("builtin_duplicate_id", "source_object_id", why, Some(id))
+
+# ---- the rules
+
+def digits(s: Str) -> Str = s.chars.filter { |c| c.digit? }.map { |c| c.to_s }.join("")
+
+# A record's fields as they came, as the rules read them: an SSN as its
+# digits, and `name`, its first and last together.
+pub def raw_values(r: Record, ssn: Str) -> {Str: Str} =
+  {
+    "source_object_id": r.source_object_id, "name": "#{r.first_name.trim} #{r.last_name.trim}".trim,
+    "first_name": r.first_name, "last_name": r.last_name, "dob": r.dob, "ssn": digits(ssn),
+    "addr_line1": r.addr_line1, "city": r.city, "state": r.state, "zip": r.zip,
+    "mbi": r.mbi.or(""), "hicn": r.hicn.or(""), "carrier": r.carrier.or(""), "account": r.account.or(""),
+    "group": r.group.or(""), "member_id": r.member_id.or(""),
+  }
+
+def some(s: Str) -> Str? = if s.empty?: None else: Some(s)
+
+# The same, as the record keeps them, where it can: names in lower case, a
+# birth date as 1980-01-15, an address spelled out, a city in capitals and a
+# state as its two letters, a ZIP of five digits, ids in capitals. A field
+# it cannot keep is not here, and is judged as it came.
+pub def kept_values(r: Record, ssn: Str) -> {Str: Str}:
+  first = normalize.first_name(r.first_name)
+  last = normalize.last_name(r.last_name)
+  each: [(Str, Str?)] = [
+    ("source_object_id", some(r.source_object_id.trim)),
+    ("name", some("#{first.or("")} #{last.or("")}".trim)),
+    ("first_name", first), ("last_name", last), ("dob", normalize.dob(r.dob)), ("ssn", some(digits(ssn))),
+    ("addr_line1", normalize.address(r.addr_line1, "")), ("city", normalize.city(r.city)), ("state", normalize.state(r.state)),
+    ("zip", normalize.zip(r.zip)),
+    ("mbi", normalize.id_token(r.mbi.or(""))), ("hicn", normalize.id_token(r.hicn.or(""))),
+    ("carrier", normalize.id_token(r.carrier.or(""))), ("account", normalize.id_token(r.account.or(""))),
+    ("group", normalize.id_token(r.group.or(""))), ("member_id", normalize.id_token(r.member_id.or(""))),
+  ]
+  var out: {Str: Str} = {}
+  for k, v in each:
+    match v:
+      Some(x) -> out[k] = x
+      None -> ()
+  out
+
+# Everything found in a record: what cannot be read at all, then what each
+# rule found. `source` is what its id begins with, for a rule of one source.
+pub def judge(ready: ([dq.DqRule], {Str: regex.Regex}), r: Record, ssn: Str, source: Str) -> [Finding] =
+  unreadable(r) + dq.findings(ready, raw_values(r, ssn), kept_values(r, ssn), source)
+
+# What holds a record, in words: the rule's code after each but a built-in's.
+pub def held(found: [Finding]) -> [Str] = found.filter { |f| f.holds? }.map(told).to_list
+
+# What a record is kept with: what a `warn` or `info` rule found wrong.
+pub def noted(found: [Finding]) -> [Str] = found.filter { |f| f.noted? }.map(told).to_list
+
+# a finding in words: a built-in's message as it is, a rule's with its code
+def told(f: Finding) -> Str = if f.rule.starts_with?("builtin_"): f.message else: f.said
+
+pub def person_of(r: Record, ssn_hash: Str?) -> Person =
+  Person(
+    id: r.source_object_id.trim,
+    ssn_hash: ssn_hash,
+    first_name: normalize.first_name(r.first_name),
+    last_name: normalize.last_name(r.last_name),
+    dob: normalize.dob(r.dob),
+    address: normalize.address(r.addr_line1, ""),
+    city_state: normalize.city_state(r.city, r.state),
+    zip: normalize.zip(r.zip),
+    ids: person.ids_of(r.mbi.or(""), r.hicn.or(""), r.carrier.or(""), r.account.or(""), r.group.or(""), r.member_id.or("")),
+  )
+
+# ---- ids set aside
+
+# A record with each id a `warn` rule found wrong set aside: taken out of
+# what it is matched on, and given back apart, by its field — an SSN as its
+# hash. An `info` rule's only notes it: the id is matched on still.
+pub def set_aside(p: Person, found: [Finding]) -> (Person, [(Str, Str)]):
+  wrong = found.filter { |f| f.kind == "problem" and f.severity == "warn" and dq.ID_FIELDS.contains?(f.field) }.map { |f| f.field }.to_list
+  return (p, []) if wrong.empty?
+  var aside: [(Str, Str)] = []
+  ssn = kept_or_aside(wrong, "ssn", p.ssn_hash, aside)
+  ids = person.Ids(
+    mbi: kept_or_aside(wrong, "mbi", p.ids.mbi, aside),
+    hicn: kept_or_aside(wrong, "hicn", p.ids.hicn, aside),
+    carrier: kept_or_aside(wrong, "carrier", p.ids.carrier, aside),
+    account: kept_or_aside(wrong, "account", p.ids.account, aside),
+    group: kept_or_aside(wrong, "group", p.ids.group, aside),
+    member_id: kept_or_aside(wrong, "member_id", p.ids.member_id, aside),
+  )
+  kept = Person(id: p.id, ssn_hash: ssn, first_name: p.first_name, last_name: p.last_name, dob: p.dob,
+    address: p.address, city_state: p.city_state, zip: p.zip, ids: ids)
+  (kept, aside)
+
+def kept_or_aside(wrong: [Str], field: Str, v: Str?, var aside: [(Str, Str)]) -> Str?:
+  match v:
+    Some(x) if wrong.contains?(field) ->
+      aside.push((field, x))
+      None
+    _ -> v
+
+# The ids set aside as mdm.person.set_aside keeps them, as JSON; `None` for none.
+pub def aside_json(aside: [(Str, Str)]) -> Str? =
+  if aside.empty?: None else: Some(json.show(json.obj(aside.map { |f, v| (f, v.to_json) }.to_list)))
+
+# A record's ids set aside, kept with it.
+pub def note_aside(tx: Db, id: Str, aside: [(Str, Str)]) -> () or Error:
+  return () if aside.empty?
+  tx.execute("UPDATE mdm.person SET set_aside = $2::text::jsonb WHERE id = $1", [id.sql, aside_json(aside).sql])?
+  ()
+
+# The ids set aside of each of these records that has any, by its id: each
+# id's field and value, an SSN's never shown.
+pub def set_aside_of(db: Db, ids: [Str]) -> {Str: [(Str, Str?)]} or Error:
+  var out: {Str: [(Str, Str?)]} = {}
+  for r in db.query("SELECT id, set_aside::text AS aside FROM mdm.person WHERE id = ANY($1) AND set_aside IS NOT NULL", [ids.sql])?:
+    doc = json.parse(r.str("aside")?)?
+    out[r.str("id")?] = doc.pairs.map { |k, v| (k, if k == "ssn": None else: v.str) }.to_list.sort_by { |k, _| k }
+  Ok(out)
+
+# Them as JSON: each field set aside, and its value but an SSN's.
+pub def aside_doc(aside: [(Str, Str?)]) -> Json = json.obj(aside.map { |f, v| (f, v.to_json) }.to_list)
+
+# ---- what was found, kept
+
+# Whether what a finding found wrong was set aside, of the ids `aside`.
+pub def was_set_aside(f: Finding, aside: [(Str, Str)]) -> Bool =
+  f.kind == "problem" and f.severity == "warn" and aside.any? { |a| a.0 == f.field }
+
+# What was found in a record kept, or in a row held: `person_id` the one,
+# `quarantine` the other. `aside` are the ids set aside, whose findings say so.
+pub def keep(tx: Db, found: [Finding], person_id: Str?, quarantine: Int?, batch: Int?, source: Str, aside: [(Str, Str)]) -> () or Error:
+  for f in found:
+    set_aside = was_set_aside(f, aside)
+    tx.execute("""
+      INSERT INTO mdm.finding (person_id, quarantine_id, batch_id, source, rule, field, severity, kind, message, value, set_aside)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      """, [person_id.sql, quarantine.sql, batch.sql, source.sql, f.rule.sql, f.field.sql, f.severity.sql, f.kind.sql,
+        f.message.sql, f.value.sql, set_aside.sql])?
+  match (person_id, came_json(came_of(found))):
+    (Some(id), Some(j)) -> tx.execute("UPDATE mdm.person SET came = coalesce(came, '{}'::jsonb) || $2::text::jsonb WHERE id = $1", [id.sql, j.sql])?
+    _ -> 0
+  ()
+
+# The values a record came with that a rule found wrong, or kept fixed, by
+# their fields, as mdm.person.came keeps them: a re-check judges them again
+# as they came, though the rule that found them is off for a while. Never an
+# SSN's, which no finding keeps.
+pub def came_of(found: [Finding]) -> [(Str, Str)]:
+  var out: [(Str, Str)] = []
+  for f in found:
+    match f.value:
+      Some(v) if f.field != "ssn" and not out.any? { |c| c.0 == f.field } -> out.push((f.field, v))
+      _ -> ()
+  out
+
+pub def came_json(came: [(Str, Str)]) -> Str? =
+  if came.empty?: None else: Some(json.show(json.obj(came.map { |f, v| (f, v.to_json) }.to_list)))
+
+# A finding as the API shows it.
+pub def finding_doc(f: Finding) -> Json =
+  json.obj([
+    ("rule", f.rule.to_json), ("field", f.field.to_json), ("severity", f.severity.to_json), ("kind", f.kind.to_json),
+    ("message", f.message.to_json),
+  ])
+
+test "what cannot be read is held before any rule is asked":
+  ok = Record(source_object_id: "P-1", first_name: "Ada", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "",
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+  assert unreadable(ok).empty?
+  bad = Record(source_object_id: "", first_name: " ", last_name: "", dob: "1815-13-01", addr_line1: "", city: "", state: "Narnia", zip: "123",
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+  assert held(unreadable(bad)) == [
+    "no id", "the birth date `1815-13-01` is not one: write it 1980-01-15 or 01/15/1980", "the state `Narnia` is not one of the United States'",
+  ]
+  assert unreadable(bad).map { |f| f.rule }.to_list == ["builtin_no_id", "builtin_unreadable_dob", "builtin_unknown_state"]
+
+test "the rules hold a record, or note it":
+  dob = dq.DqRule(code: "dob_range", field: "dob", check: "range", expr: Some("1900-01-01..today"), severity: "fatal", source: None, active: true, description: "a birth date in the past", preset: None)
+  name = dq.DqRule(code: "name", field: "name", check: "required", expr: None, severity: "warn", source: None, active: true, description: "a name", preset: None)
+  ssn = dq.DqRule(code: "ssn", field: "ssn", check: "format", expr: Some("^[0-9]{9}$"), severity: "warn", source: None, active: true, description: "nine digits", preset: None)
+  rules = dq.ready([dob, name, ssn])!
+  r = Record(source_object_id: "P-1", first_name: "", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "",
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+  found = judge(rules, r, "123-45", "P")
+  assert held(found) == ["a birth date in the past: `12/10/1815` (rule dob_range)"]
+  assert noted(found) == ["a name (rule name)", "nine digits: (not shown) (rule ssn)"]
+
+test "a ZIP that lost its leading zero is read, not noted":
+  zip = dq.DqRule(code: "zip", field: "zip", check: "format", expr: Some("^[0-9]{5}(-[0-9]{4})?$"), severity: "warn", source: None, active: true, description: "a ZIP is 5 or 9 digits", preset: None)
+  rules = dq.ready([zip])!
+  r = Record(source_object_id: "P-1", first_name: "Wren", last_name: "", dob: "02/03/1990", addr_line1: "", city: "", state: "", zip: "9730",
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+  found = judge(rules, r, "", "P")
+  assert held(found).empty?
+  assert noted(found).empty?
+  assert found.map { |f| f.message }.to_list == ["a ZIP is 5 or 9 digits: `9730` read as `09730`"]
+
+test "an id a warn rule finds wrong is set aside, and an info rule's is not":
+  mbi = dq.DqRule(code: "mbi", field: "mbi", check: "format", expr: Some("^[1-9][A-Z0-9]{10}$"), severity: "warn", source: None, active: true, description: "an MBI", preset: None)
+  hicn = dq.DqRule(code: "hicn", field: "hicn", check: "format", expr: Some("^[0-9]{9}[A-Z][0-9A-Z]?$"), severity: "info", source: None, active: true, description: "a HICN", preset: None)
+  fake = dq.DqRule(code: "fake", field: "ssn", check: "not_one_of", expr: Some("123456789"), severity: "warn", source: None, active: true, description: "a placeholder", preset: None)
+  rules = dq.ready([mbi, hicn, fake])!
+  r = Record(source_object_id: "CIL-1", first_name: "Hana", last_name: "", dob: "1948-09-10", addr_line1: "", city: "", state: "", zip: "",
+    mbi: Some("0bg4te5mk73"), hicn: Some("12345678"), carrier: None, account: None, group: None, member_id: None)
+  found = judge(rules, r, "123-45-6789", "CIL")
+  (p, aside) = set_aside(person.with_ssn("CIL-1", "123-45-6789", "Hana", "", "1948-09-10", "", "", "", ""), found)
+  base = person.with_ids(person.with_ssn("CIL-1", "123-45-6789", "Hana", "", "1948-09-10", "", "", "", ""), person.ids_of("0bg4te5mk73", "12345678", "", "", "", ""))
+  (q, aside2) = set_aside(base, found)
+  assert p.ssn_hash == None
+  assert aside.map { |f, _| f }.to_list == ["ssn"]
+  # the MBI is set aside, the HICN only noted, and matched on still
+  assert q.ids.mbi == None
+  assert q.ids.hicn == Some("12345678")
+  assert aside2.map { |f, _| f }.to_list == ["ssn", "mbi"]
+  assert aside2.find { |a| a.0 == "mbi" }.map { |a| a.1 } == Some("0BG4TE5MK73")
+  assert not q.block_keys.any? { |k| k.starts_with?("MBI:") or k.starts_with?("SSN_FULL:") }
+  assert q.block_keys.contains?("HICN:12345678")
+  assert aside_json([]) == None
+
+# ---- one value tried against a rule, as the Rules page tries it
+
+pub struct Tried:
+  # whether it passes the rule, as it would be kept
+  passes: Bool
+  # what the rule finds, if anything: a `problem`, or a value `fixed`
+  kind: Str?
+  message: Str?
+  # the value as a record would keep it; never an SSN's
+  kept: Str?
+  # what holds a record with it before any rule is asked, if anything
+  held: Str?
+
+def blank(id: Str) -> Record =
+  Record(source_object_id: id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "",
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+
+# A record with only this one field, as a value tried is read.
+def with_field(field: Str, v: Str) -> Record:
+  b = blank("TRY-1")
+  match field:
+    "source_object_id" -> blank(v)
+    "name" | "first_name" -> Record(source_object_id: b.source_object_id, first_name: v, last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    "last_name" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: v, dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    "dob" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: v, addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    "addr_line1" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: v, city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    "city" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: v, state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    "state" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: v, zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    "zip" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: v, mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    "mbi" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: Some(v), hicn: None, carrier: None, account: None, group: None, member_id: None)
+    "hicn" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: Some(v), carrier: None, account: None, group: None, member_id: None)
+    "carrier" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: Some(v), account: None, group: None, member_id: None)
+    "account" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: Some(v), group: None, member_id: None)
+    "group" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: Some(v), member_id: None)
+    "member_id" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: Some(v))
+    _ -> b
+
+# A value tried against a rule, as a record with it would be judged; the
+# rule as it is sent, whether kept or not, and on or off.
+pub def tried(r: dq.DqRule, value: Str) -> Tried or Error:
+  dq.check(r)?
+  on = dq.DqRule(code: r.code, field: r.field, check: r.check, expr: r.expr, severity: r.severity, source: None, active: true,
+    description: r.description, preset: r.preset)
+  ready = dq.ready([on])?
+  ssn = if r.field == "ssn": value else: ""
+  rec = with_field(r.field, value)
+  found = dq.findings(ready, raw_values(rec, ssn), kept_values(rec, ssn), source_of(rec.source_object_id))
+  held = unreadable(rec).filter { |f| f.field == r.field }.map { |f| f.message }.first
+  kept: Str? = if r.field == "ssn": None else: kept_values(rec, ssn)[r.field]
+  match found.first:
+    Some(f) -> Ok(Tried(passes: f.kind == "fixed", kind: Some(f.kind), message: Some(f.message), kept: kept, held: held))
+    None -> Ok(Tried(passes: true, kind: None, message: None, kept: kept, held: held))
+
+test "a value tried against a rule":
+  zip = dq.DqRule(code: "zip", field: "zip", check: "format", expr: Some("^[0-9]{5}(-[0-9]{4})?$"), severity: "warn", source: Some("EHR"),
+    active: false, description: "a ZIP is 5 or 9 digits", preset: Some("zip"))
+  ok = tried(zip, "2134")!
+  assert ok.passes
+  assert ok.kind == Some("fixed")
+  assert ok.kept == Some("02134")
+  bad = tried(zip, "123")!
+  assert not bad.passes
+  assert bad.message == Some("a ZIP is 5 or 9 digits: `123`")
+  fake = dq.DqRule(code: "fake", field: "ssn", check: "not_one_of", expr: Some("123456789"), severity: "warn", source: None, active: true,
+    description: "a placeholder", preset: Some("placeholder"))
+  s = tried(fake, "123-45-6789")!
+  assert not s.passes
+  assert s.kept == None
+  assert not s.message.or("").contains?("6789")
+  born = dq.DqRule(code: "born", field: "dob", check: "range", expr: Some("1900-01-01..today"), severity: "fatal", source: None, active: true,
+    description: "a birth date in the past", preset: Some("date_range"))
+  assert tried(born, "02/30/1971")!.held != None
+  assert tried(born, "04/17/2031")!.passes == false
+  assert tried(born, "1980-01-15")!.passes

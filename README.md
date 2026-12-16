@@ -143,27 +143,129 @@ merges nothing; the rules decide that. Reviews from before a load had a
 model are listed after, by their rule's score. `docs/SCALE.md` says how it
 does with twins, juniors and namesakes in the queue.
 
-## Data-quality rules
+## Data quality
 
-What a batch checks each row for is a list of rules an admin keeps on the
-*Data quality* page, as Verity's `ref_dq_rules` keeps them. Each looks at
-one field of a row — its name, first and last together, too — for every
-source or for one:
+Every record is checked before it is kept, however it comes: a row of a
+batch, a record sent alone to `POST /api/records` or from *Add a record*, a
+row of a file `load`ed afresh, a row of quarantine fixed. `POST /api/match`
+checks one as it would be kept, and keeps nothing.
+
+What cannot be read at all holds a record whatever the rules say: no id, a
+birth date that is no day (`1980-02-30`), a state that is none of the
+United States', a row of the wrong length, an id another record has.
+
+Then the data-quality rules look at its values, as Verity's `ref_dq_rules`
+do. Each looks at one field — its name, first and last together, too — for
+every source or for one:
 
 - **it is there** (`required`);
 - **it has a shape**, a regular expression (`format`): a ZIP of 5 or 9
   digits, an MBI as CMS issues them, an SSN in an area the SSA issues;
-- **a date falls in a range** (`range`): `1900-01-01..today`.
+- **a date falls in a range** (`range`): `1900-01-01..today`;
+- **it is one of a list**, or **none of one** (`one_of`, `not_one_of`),
+  their case aside: an SSN that is a placeholder, as `123-45-6789`.
 
-A `fatal` rule holds the row in quarantine; a `warn` or `info` rule keeps
-the record, and the batch lists the row as *noted*, with what was found. A
-row in quarantine says which rule held it, and a fix is checked by the
-rules again. The rules begin as Verity's own whose fields are here — a birth
-date is needed and must be past 1900, a name and a ZIP's, an SSN's and an
-MBI's shape are warned of — from `migrations/003_dq_rules.sql`, with the
-MBI's letters as `migrations/015_mbi_letters.sql` puts them right. What
-cannot be read at all is held whatever the rules say: no id, a birth date or a
-state that is none, a row of the wrong length.
+A rule looks at a value as the record keeps it: a name in lower case, a ZIP
+of four digits given back the leading zero a spreadsheet dropped, an id in
+capitals. A value wrong as it came and right as it is kept is *fixed*, and
+said so — `2134` read as `02134` — but is no problem. One that cannot be
+kept at all, a ZIP of three digits, is judged as it came.
+
+What a rule does when a record breaks it:
+
+- **hold** (`fatal`): the record is not kept. A batch's row, or a loaded
+  file's, waits in quarantine for a steward to fix — it is checked again —
+  or drop; a record sent alone is refused, `422`, with what holds it.
+- **flag** (`warn`): the record is kept, with the problem. An id a rule
+  flags — an SSN, an MBI, a HICN, a carrier, account, group or member id —
+  is *set aside*: kept to be shown, and matched on by no rule, since no
+  block key is made of it. So two records that share the placeholder SSN
+  `123-45-6789`, a birth date and a first name, as twins may, are not
+  merged on it.
+- **note** (`info`): the record is kept, with the problem, and that is all:
+  an id is matched on still.
+
+What the rules find is kept with each record, or each row held, in
+`mdm.finding`: the rule, the field, what it found, and the value as it came
+— never an SSN's, which is kept only as its hash, set aside with it.
+`GET /api/people/{id}` and a master's records say which ids are set aside.
+
+### The Rules page, and checking every record again
+
+Anyone signed in reads the rules on the *Rules* page (`/quality/rules`,
+under *Quality*); only an admin changes them. Each is written as a
+sentence — "ZIP code must be 5 digits, or 9 as 02134-0001 — or it is
+flagged" — with what that does to a record, who changed it last and when,
+and a switch to turn it off or on. The rules that cannot be turned off, the
+ones that hold whatever the rules say, are listed under *Always checked*.
+
+A rule is made from a field and a ready-made check (`preset`): it is filled
+in; a date in a range; a ZIP, an SSN, an MBI, a HICN or a state of the
+right shape; an SSN the SSA issues; no placeholder; one of a list or none
+of one; or, for an expert, a pattern of one's own. As one is made, *Try a
+value* says what a value sent would come to (`POST /api/dq-rules/try`,
+`{rule, value}`): passes, is fixed and kept as what, has a problem, or is
+held whatever the rule says. *Look* says what the rule would find in the
+records kept (`POST /api/dq-rules/preview`, `{rule}`): how many, by source,
+and five of them, judging every record, or 100,000 chosen at random where
+there are more, and saying so. An SSN is kept only as its hash, so a rule
+for one cannot be tried on the records kept.
+
+A rule saved, turned off or on, or removed has every record kept checked
+again, in the background, as a batch is read: the page shows how far it
+has come, and an admin can ask for it (`POST /api/quality/recheck`;
+`GET /api/quality/summary` says how the last one went, as `recheck`). It
+judges each record by today's rules, replaces what was found in it, and
+sets its ids aside or gives them back, with their block keys. It merges
+and splits nothing: a record whose MBI is given back is matched on it by
+the next record that shares it. It reads the values as they came, kept for
+the values that were fixed or set aside (`mdm.person.came`), so a rule
+turned off and on again finds what it found before. An SSN rule changed
+judges the records that come after it, though one turned off gives back
+the SSNs it set aside. A re-check stopped by a restart goes on from where
+it was; one asked for as another runs takes its place.
+
+`GET /api/dq-rules` lists each rule with its `preset`, `updated_by` and
+`updated_at`, and the built-in ones with `built_in: true`.
+
+Anyone signed in sees what was found, under *Quality* in the menu:
+
+- **Overview** (`/quality`, `GET /api/quality/summary`, `?source=` for one):
+  the share of records no rule found a problem in; the rows held, waiting
+  for a steward; the records flagged, and how many ids are set aside; the
+  values fixed. Then each source with its share clean, its rows held and
+  the rule that found most in it; each field, how many records have a value
+  in it and how many of those pass every rule; and the rules that found
+  most. Each number taps through to the problems behind it.
+- **Problems** (`/quality/problems`, `GET /api/quality/problems`): each
+  problem found and each value fixed, the latest first and fifty at a time,
+  with its record and master, or the line and batch of a row held. A
+  search finds a record id, a name, a rule, or a master's number (`#23`);
+  `source`, `field`, `rule`, `severity`, `kind` (`problem` or `fixed`) and
+  `held` (`true` for rows held, `false` for records kept) narrow it. A row
+  held is listed until a steward fixes or drops it.
+  `GET /api/quality/rules` counts what each rule found.
+- **On a master's page**, a *Data quality* card lists each record's
+  problems, and an id set aside is struck through where the ids are shown.
+- The **dashboard** shows the share clean, and a batch's page marks the
+  fields that held a row when a steward opens it to fix.
+
+An SSN is never shown in any of them: what a rule found in one says
+`(not shown)`.
+
+The rules begin as Verity's own whose fields are here — a birth date is
+needed and must be past 1900; a name, and a ZIP's, an SSN's and an MBI's
+shape are flagged — from `migrations/003_dq_rules.sql`, with the MBI's
+letters as `migrations/015_mbi_letters.sql` puts them right.
+`migrations/016_quality.sql` takes an MBI with the dashes CMS prints it
+with (`1EG4-TE5-MK73`), and adds two rules for an SSN, both flags: one
+written in place of a real one, a digit nine times or `123-45-6789`; and
+one the SSA never issues, with a group of `00` or a serial of `0000`.
+`migrations/017_rules_recheck.sql` gives each rule its ready-made check and
+asks for one re-check, so the records kept before this release are judged
+once, at the first start after it. The demo loader (`scripts/demo_data.py`)
+turns the second SSN rule off, since the demo's SSNs are ones the SSA never
+issues, so that none of its people could be real.
 
 ## A master's history, and undoing it
 
@@ -276,21 +378,18 @@ to be changed as needed. The source names where the records come from, and
 begins each record's id (`CLINIC_NORTH-p-100`).
 
 The file is then read in a batch, a row at a time, as other requests are
-answered; its page shows how far it has got. Each row is checked first:
+answered; its page shows how far it has got. Each row is checked first, as
+every record is (*Data quality*, above). A row that cannot be read, or that
+a rule holds, waits in quarantine with the reasons, for a steward to fix —
+it is checked again — or drop. One a rule only flags or notes is kept, with
+what was found, and the batch lists it as *noted*. A ZIP of four digits
+gets back the leading zero a spreadsheet dropped, `2134` as `02134`; one of
+fewer is kept as no ZIP, as Verity keeps it.
 
-- an id, and a first or a last name;
-- a birth date that is one, as `1980-01-15` or `01/15/1980`;
-- an SSN, if it has one, of nine digits and a number that is issued;
-- a state that is one of the United States' (a ZIP of four digits gets
-  back the leading zero a spreadsheet dropped, `2134` as `02134`; one of
-  fewer is kept as no ZIP, as Verity keeps it);
-- an id no record has already.
-
-A row that passes is kept, and merged as Verity's batches merge: into a
-master, or a master of its own, put to a steward if a rule finds it like
-another. A row that fails waits in quarantine with the reasons, for a
-steward to fix — it is checked again — or drop. An SSN is never kept as it
-came: a row in quarantine keeps only its hash, as a record does. Two
+A row that is kept is merged as Verity's batches merge: into a master, or a
+master of its own, put to a steward if a rule finds it like another. An SSN
+is never kept as it came: a row in quarantine keeps only its hash, as a
+record does. Two
 stewards fixing or dropping one row at once: one of them does, and the other
 is told it was done.
 

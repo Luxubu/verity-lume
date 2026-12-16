@@ -49,15 +49,103 @@ export interface Summary {
   by_size: { size: number; count: number }[]
 }
 
+// What a data-quality rule found in a record (quality.lume): a problem, or
+// a value it read right only as it was kept, as a ZIP given back its zero.
+// `rule` is a rule's code, or a built-in's, as `builtin_unreadable_dob`.
+export interface Finding {
+  rule: string
+  field: string
+  severity: 'fatal' | 'warn' | 'info'
+  kind: 'problem' | 'fixed'
+  message: string
+}
+
+// The ids a rule found wrong, set aside: kept to be shown, and matched on by
+// no rule. Each by its field, with its value; an SSN's is never shown.
+export type SetAside = Partial<Record<keyof Ids | 'ssn', string | null>>
+
+// What the rules found, kept: a record's, with its master, or a row held,
+// with its batch and line (findings.lume).
+export interface Problem extends Finding {
+  id: number
+  set_aside: boolean
+  source: string
+  found_ms: number
+  record: string | null
+  name: string | null
+  master: number | null
+  quarantine: number | null
+  batch: number | null
+  line: number | null
+}
+
+// How things stand: records kept, those no rule found a problem in, those
+// flagged, those with an id set aside, values fixed as they were kept, and
+// rows held in quarantine.
+export interface QualityTiles {
+  records: number
+  clean: number
+  flagged: number
+  set_aside: number
+  fixed: number
+  held: number
+}
+
+export interface QualitySource extends QualityTiles {
+  source: string
+  // the rule that found the most problems in it, and how many
+  top_rule: string | null
+  top_count: number
+}
+
+// A field: records with a value in it (kept, or an id set aside), of those
+// the ones no rule found wrong, and the records a rule found a problem in it.
+export interface QualityField {
+  field: string
+  records: number
+  filled: number
+  valid: number
+  problems: number
+}
+
+export interface TopProblem {
+  rule: string
+  field: string
+  severity: Finding['severity']
+  says: string
+  records: number
+  held: number
+}
+
+export interface QualitySummary {
+  recheck: Recheck | null
+  source: string | null
+  tiles: QualityTiles
+  sources: QualitySource[]
+  fields: QualityField[]
+  top: TopProblem[]
+}
+
+// What a look through the problems asks for; each part left blank is any.
+export interface ProblemSearch {
+  q: string
+  source: string
+  field: string
+  rule: string
+  severity: Finding['severity'] | ''
+  kind: Finding['kind'] | ''
+  held: '' | 'true' | 'false'
+}
+
 export interface MasterDetail {
   master: Master
-  records: { record: Person; joined_by: string | null; join_event: number | null }[]
+  records: { record: Person; joined_by: string | null; join_event: number | null; set_aside: SetAside; problems: Problem[] }[]
   // how each kind of field of the master's record was chosen, in words
   chosen: Record<TrustField, string>
 }
 
 export const DQ_FIELDS = ['source_object_id', 'name', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
-export const DQ_CHECKS = ['required', 'format', 'range'] as const
+export const DQ_CHECKS = ['required', 'format', 'range', 'one_of', 'not_one_of'] as const
 export const DQ_SEVERITIES = ['fatal', 'warn', 'info'] as const
 
 export interface DqRule {
@@ -69,6 +157,52 @@ export interface DqRule {
   source: string | null
   active: boolean
   description: string
+  // the ready-made check it was made from; null for one written by hand
+  preset?: string | null
+}
+
+// a rule as the Rules page reads it: who changed it last and when; a
+// built-in holds a record whatever the rules say, and cannot be changed
+export interface RuleRow extends Omit<DqRule, 'check'> {
+  check: DqRule['check'] | 'built_in'
+  built_in: boolean
+  updated_by?: string
+  updated_at?: number
+}
+
+// a value tried against a rule
+export interface Tried {
+  passes: boolean
+  kind: 'problem' | 'fixed' | null
+  message: string | null
+  kept: string | null
+  held: string | null
+}
+
+// a rule tried on the records kept
+export interface RulePreview {
+  checked: number
+  of: number
+  sampled: boolean
+  flagged: number
+  held: number
+  sources: { source: string; checked: number; flagged: number }[]
+  examples: { record: string; master: number | null; value: string | null; message: string }[]
+  note: string | null
+}
+
+// the records checked again by the rules as they are now
+export interface Recheck {
+  id: number
+  reason: string
+  asked_by: string
+  asked_ms: number
+  state: 'queued' | 'running' | 'done' | 'failed' | 'superseded'
+  total: number | null
+  done: number
+  changed: number
+  finished_ms: number | null
+  error: string | null
 }
 
 export const TRUST_FIELDS = ['name', 'dob', 'address'] as const
@@ -179,6 +313,9 @@ export interface MatchResult {
   block_keys: number
   candidates: number
   best: Candidate[]
+  // what the rules found in it, and the ids it would be kept without
+  problems: Finding[]
+  set_aside: SetAside
 }
 
 export interface NewRecord {
@@ -203,6 +340,15 @@ export interface Added {
   id: string
   master: number
   how: string
+  problems: Finding[]
+  set_aside: SetAside
+}
+
+// A record the rules held, refused with 422: what holds it, and all they found.
+export interface HeldBack {
+  error: string
+  held: string[]
+  problems: Finding[]
 }
 
 export interface User {
@@ -310,10 +456,13 @@ export interface Held {
   has_ssn: boolean
   reasons: string[]
   state: 'open' | 'fixed' | 'dropped' | 'noted'
+  // the fields a rule found a problem in, as the rules name them
+  fields: string[]
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  // the answer's body, where it was JSON
+  constructor(public status: number, message: string, public body?: unknown) {
     super(message)
   }
 }
@@ -341,12 +490,14 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const text = await resp.text()
   if (!resp.ok) {
     let message = text
+    let body: unknown
     try {
-      message = JSON.parse(text).error ?? text
+      body = JSON.parse(text)
+      message = (body as { error?: string }).error ?? text
     } catch {
       // the body was not JSON: keep it as it came
     }
-    throw new ApiError(resp.status, message || `${resp.status} ${resp.statusText}`)
+    throw new ApiError(resp.status, message || `${resp.status} ${resp.statusText}`, body)
   }
   return (text ? JSON.parse(text) : null) as T
 }
@@ -390,7 +541,10 @@ export const api = {
   masters: (q: string, limit: number, offset: number) =>
     call<{ total: number; masters: Master[] }>(`/masters?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
   master: (id: number) => call<MasterDetail>(`/masters/${id}`),
-  dqRules: () => call<DqRule[]>('/dq-rules'),
+  dqRules: () => call<RuleRow[]>('/dq-rules'),
+  tryRule: (rule: DqRule, value: string) => call<Tried>('/dq-rules/try', { method: 'POST', body: JSON.stringify({ rule, value }) }),
+  previewRule: (rule: DqRule) => call<RulePreview>('/dq-rules/preview', { method: 'POST', body: JSON.stringify({ rule }) }),
+  recheck: () => call<{ recheck: number }>('/quality/recheck', { method: 'POST', body: '{}' }),
   saveDqRule: (r: DqRule) => call<DqRule>(`/dq-rules/${encodeURIComponent(r.code)}`, { method: 'PUT', body: JSON.stringify(r) }),
   removeDqRule: (code: string) => del(`/dq-rules/${encodeURIComponent(code)}`),
   survivorship: () => call<{ policy: Policy; sources: string[] }>('/survivorship'),
@@ -414,6 +568,14 @@ export const api = {
     return call<{ total: number; merges: FoundMerge[] }>(`/merges?${p}`)
   },
   mergeRules: () => call<Count[]>('/merges/rules'),
+  qualitySummary: (source: string) => call<QualitySummary>(`/quality/summary${source ? `?source=${encodeURIComponent(source)}` : ''}`),
+  problems: (s: ProblemSearch, limit: number, offset: number) => {
+    const p = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+    for (const k of ['source', 'field', 'rule', 'severity', 'kind', 'held'] as const) if (s[k]) p.set(k, s[k])
+    if (s.q.trim()) p.set('q', s.q.trim())
+    return call<{ total: number; problems: Problem[] }>(`/quality/problems?${p}`)
+  },
+  qualityRules: () => call<Count[]>('/quality/rules'),
   match: (r: NewRecord) => post<MatchResult>('/match', r),
   add: (r: NewRecord) => post<Added>('/records', r),
   me: () => call<User>('/me'),

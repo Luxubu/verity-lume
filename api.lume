@@ -13,8 +13,13 @@
 #   POST /api/merges/<id>/undo        {"reason"?}: a joining undone: a steward's merge, or a rule's join
 #   GET  /api/survivorship            which source is trusted for which field, and the sources
 #   PUT  /api/survivorship            an admin's policy: every master's record made again
-#   GET  /api/dq-rules                what a batch checks each row for, and how much it matters
-#   PUT  /api/dq-rules/<code>, DELETE an admin's: a rule kept, changed, or removed
+#   GET  /api/dq-rules                what a record is checked for, and how much it matters: each
+#                                     rule, who changed it last and when, and the built-ins, last
+#   PUT  /api/dq-rules/<code>, DELETE an admin's: a rule kept, changed, turned on or off, or
+#                                     removed; the records kept are checked again
+#   POST /api/dq-rules/try            an admin's {"rule", "value"}: whether the value passes the rule
+#   POST /api/dq-rules/preview        an admin's {"rule"}: what it would find in the records kept
+#   POST /api/quality/recheck         an admin's: every record kept checked again, in the background
 #   GET  /api/people/<id>             one record, as it was kept
 #   POST /api/match                   a record as JSON: the records it may be
 #   POST /api/records                 a record as JSON, kept: merged, or a master of its own
@@ -88,6 +93,8 @@ import survive
 import survive.Policy
 import dq
 import dq.DqRule
+import quality
+import recheck
 import log
 import feed
 import feed.Feed
@@ -95,6 +102,7 @@ import audit
 import crypto
 import sso
 import sso.Sso
+import findings
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -104,6 +112,14 @@ import sso.Sso
 struct SignIn:
   username: Str
   password: Str
+
+# a rule tried, on a value or on the records kept
+struct TryIn:
+  rule: DqRule
+  value: Str
+
+struct PreviewIn:
+  rule: DqRule
 
 # a user added: with a password, or, with none, to sign in through single
 # sign-on alone
@@ -158,7 +174,7 @@ struct BatchIn:
 
 # a row in quarantine, fixed; a new SSN, or the one it had
 struct FixIn:
-  record: ingest.Record
+  record: quality.Record
   ssn: Str?
 
 # a record as a source sends it: Verity's column names, each optional
@@ -188,13 +204,15 @@ def title(s: Str?) -> Str = s.or("").split(" ").map { |w| w.capitalize }.join(" 
 
 def source_of(id: Str) -> Str = id.split("-").first.or(id)
 
-pub def person_json(p: Person) -> Json =
-  json.obj([
+pub def person_json(p: Person) -> Json = json.obj(person_fields(p))
+
+def person_fields(p: Person) -> [(Str, Json)] =
+  [
     ("id", p.id.to_json), ("source", source_of(p.id).to_json), ("has_ssn", (p.ssn_hash != None).to_json),
     ("first_name", p.first_name.to_json), ("last_name", p.last_name.to_json), ("dob", p.dob.to_json),
     ("address", p.address.to_json), ("city_state", p.city_state.to_json), ("zip", p.zip.to_json),
     ("ids", p.ids.to_json),
-  ])
+  ]
 
 def master_json(m: Master) -> Json:
   r = m.record
@@ -236,8 +254,54 @@ def incoming(r: RecordIn, id: Str) -> Person:
   )
   person.with_ids(p, person.ids_of(r.mbi.or(""), r.hicn.or(""), r.carrier.or(""), r.account.or(""), r.group.or(""), r.member_id.or("")))
 
+# A record sent alone as the checks read it.
+def record_in(r: RecordIn, id: Str) -> quality.Record =
+  quality.Record(
+    source_object_id: id, first_name: r.first_name.or(""), last_name: r.last_name.or(""), dob: r.dob.or(""),
+    addr_line1: r.addr_line1.or(""), city: r.city.or(""), state: r.state.or(""), zip: r.zip.or(""),
+    mbi: r.mbi, hicn: r.hicn, carrier: r.carrier, account: r.account, group: r.group, member_id: r.member_id,
+  )
+
+# What the data-quality rules that are on find in a record sent alone, as
+# they find it in a batch's row: its source is what its id begins with.
+def judged(db: Db, r: RecordIn, id: Str) -> [dq.Finding] or Error =
+  Ok(quality.judge(dq.ready(dq.rules(db)?)?, record_in(r, id), r.ssn.or(""), source_of(id)))
+
+def problems_json(found: [dq.Finding]) -> Json = found.map(quality.finding_doc).to_list.to_json
+
+# The ids set aside, as an answer shows them: each by its field, an SSN's
+# value never.
+def aside_json(aside: [(Str, Str)]) -> Json = quality.aside_doc(aside.map { |f, v| (f, if f == "ssn": None else: Some(v)) }.to_list)
+
+# A record sent alone, checked as a batch's row is: refused with what holds
+# it, 422; or kept, with what the rules found in it and the ids they set
+# aside, matched on by no rule.
+def add_record(db: Db, r: RecordIn, id: Str, by: Str) -> http.Reply:
+  found = match judged(db, r, id):
+    Ok(f) -> f
+    Error(e) -> return problem(500, e.message)
+  why = quality.held(found)
+  if not why.empty?:
+    return http.reply_json(422, json.obj([
+      ("error", "the data-quality rules hold this record: #{why.join("; ")}".to_json), ("held", why.to_json), ("problems", problems_json(found)),
+    ]))
+  (p, aside) = quality.set_aside(incoming(r, id), found)
+  added = db.transaction do |tx|
+    a = store.add_in(tx, p, by, false)?
+    quality.note_aside(tx, p.id, aside)?
+    quality.keep(tx, found, Some(p.id), None, None, source_of(id), aside)?
+    Ok(a)
+  match added:
+    Ok(a) -> http.reply_json(201, json.obj([
+      ("id", p.id.to_json), ("master", a.master.to_json), ("how", a.how.to_json), ("problems", problems_json(found)), ("set_aside", aside_json(aside)),
+    ]))
+    Error(e) if e.message.contains?("already") -> problem(409, e.message)
+    Error(e) -> problem(500, e.message)
+
 def match_record(db: Db, r: RecordIn) -> Json or Error:
-  p = incoming(r, "incoming")
+  # judged as it would be kept: an id a rule finds wrong is matched on by none
+  seen = judged(db, r, r.source_object_id.map { |s| s.trim }.and_then { |s| if s.empty?: None else: Some(s) }.or("incoming"))?
+  (p, aside) = quality.set_aside(incoming(r, "incoming"), seen)
   keys = p.block_keys
   found = store.candidates(db, keys)?
   var scored: [(Str, Int, Pass)] = []
@@ -251,6 +315,8 @@ def match_record(db: Db, r: RecordIn) -> Json or Error:
     ("block_keys", keys.len.to_json),
     ("candidates", found.len.to_json),
     ("best", best.map { |id, m, v| pass_json(id, m, v) }.to_list.to_json),
+    ("problems", problems_json(seen)),
+    ("set_aside", aside_json(aside)),
   ]))
 
 def number(req: http.Incoming, name: Str, default: Int, most: Int) -> Int =
@@ -274,6 +340,43 @@ def merges(db: Db, req: http.Incoming) -> http.Reply:
   find = store.Find(q: http.value(req.params.or([]), "q").or(""), kind: kind, rule: given(req, "rule"), since_ms: since)
   page = store.merges(db, find, number(req, "limit", 50, 200).max(1), number(req, "offset", 0, 100000000))
   ok_json(page.map { |found, total| json.obj([("total", total.to_json), ("merges", found.to_json)]) })
+
+# The rules as the Rules page reads them: each with who changed it last, and
+# when; then the built-ins, which hold a record whatever the rules say, and
+# cannot be changed.
+def rules_json(kept: [(DqRule, Str, Int)]) -> Json:
+  ours = kept.map { |k| json.obj(k.0.to_json.pairs + [("updated_by", k.1.to_json), ("updated_at", k.2.to_json), ("built_in", false.to_json)]) }.to_list
+  theirs = findings.BUILT_INS.map { |b| json.obj([
+    ("code", b.0.to_json), ("field", b.1.to_json), ("check", "built_in".to_json), ("expr", Json.Null), ("severity", "fatal".to_json),
+    ("source", Json.Null), ("active", true.to_json), ("description", b.2.to_json), ("preset", Json.Null), ("built_in", true.to_json),
+  ]) }.to_list
+  (ours + theirs).to_json
+
+# The overview, with the latest re-check: whether its numbers are those of
+# the rules as they are.
+def summary_json(db: Db, source: Str?) -> Json or Error:
+  q = findings.summary(db, source)?
+  again = recheck.latest(db)?
+  Ok(json.obj(q.to_json.pairs + [("recheck", again.to_json)]))
+
+# What the data-quality rules found, a page of it, the latest first
+# (findings.problems), and how much there is in all.
+def quality_problems(db: Db, req: http.Incoming) -> http.Reply:
+  severity = given(req, "severity")
+  return problem(400, "`severity` is fatal, warn or info") if severity.map { |v| not dq.SEVERITIES.contains?(v) }.or(false)
+  kind = given(req, "kind")
+  return problem(400, "`kind` is problem or fixed") if kind.map { |k| not ["problem", "fixed"].contains?(k) }.or(false)
+  field = given(req, "field")
+  return problem(400, "`field` is one of #{dq.FIELDS.join(", ")}") if field.map { |f| not dq.FIELDS.contains?(f) }.or(false)
+  held: Bool? = match given(req, "held"):
+    None -> None
+    Some("true") -> Some(true)
+    Some("false") -> Some(false)
+    Some(_) -> return problem(400, "`held` is true or false")
+  look = findings.Look(q: http.value(req.params.or([]), "q").or(""), source: given(req, "source"), field: field, rule: given(req, "rule"),
+    severity: severity, kind: kind, held: held)
+  page = findings.problems(db, look, number(req, "limit", 50, 200).max(1), number(req, "offset", 0, 100000000))
+  ok_json(page.map { |found, total| json.obj([("total", total.to_json), ("problems", found.to_json)]) })
 
 def ok_json(r: Json or Error) -> http.Reply:
   match r:
@@ -502,24 +605,35 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
             Ok(_) -> http.reply(204, "")
             Error(e) -> problem(400, e.message)
     ("GET", ["survivorship"]) -> ok_json(survivorship(db))
-    ("GET", ["dq-rules"]) -> ok_json(dq.rules(db).map { |rs| rs.to_json })
+    ("GET", ["dq-rules"]) -> ok_json(dq.kept(db).map(rules_json))
     ("GET", ["events"]) -> ok_json(changes(db, req))
     ("POST", ["events", "ticket"]) ->
       match auth.ticket(db, u):
         Ok((t, until)) -> http.reply_json(201, json.obj([("ticket", t.to_json), ("until", until.to_json)]))
         Error(e) -> problem(500, e.message)
-    ("PUT" | "DELETE", ["dq-rules", _]) if not u.role.may_admin? -> denied(u, "only an admin keeps the data-quality rules")
+    ("PUT" | "DELETE" | "POST", ["dq-rules", _]) if not u.role.may_admin? -> denied(u, "only an admin keeps the data-quality rules")
+    ("POST", ["dq-rules", "try"]) ->
+      match req.json.and_then { |d| TryIn.from_json(d) }.and_then { |t| quality.tried(t.rule, t.value) }:
+        Ok(t) -> ok_json(Ok(t.to_json))
+        Error(e) -> problem(400, e.message)
+    ("POST", ["dq-rules", "preview"]) ->
+      match req.json.and_then { |d| PreviewIn.from_json(d) }.and_then { |p| recheck.preview(db, p.rule) }:
+        Ok(v) -> ok_json(Ok(v.to_json))
+        Error(e) -> problem(400, e.message)
     ("PUT", ["dq-rules", code]) ->
       match req.json.and_then { |d| DqRule.from_json(d) }:
         Error(e) -> problem(400, e.message)
         Ok(r) if r.code != code -> problem(400, "the rule says its code is `#{r.code}`, and the path `#{code}`")
         Ok(r) ->
-          match dq.save(db, r, u.username):
+          match dq.save(db, r, u.username).and_then { |_| recheck.ask(db, u.username, "rule #{r.code} saved") }:
             Ok(_) -> http.reply_json(200, r.to_json)
             Error(e) -> problem(400, e.message)
     ("DELETE", ["dq-rules", code]) ->
       match dq.remove(db, code):
-        Ok(true) -> http.reply(204, "")
+        Ok(true) ->
+          match recheck.ask(db, u.username, "rule #{code} removed"):
+            Ok(_) -> http.reply(204, "")
+            Error(e) -> problem(500, e.message)
         Ok(false) -> problem(404, "no rule `#{code}`")
         Error(e) -> problem(500, e.message)
     ("PUT", ["survivorship"]) ->
@@ -566,7 +680,17 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Ok(n) ->
           match store.master(db, n):
             Ok(Some((m, members))) ->
-              recs = members.map { |p, how, ev| json.obj([("record", person_json(p)), ("joined_by", how.to_json), ("join_event", ev.to_json)]) }.to_list
+              ids = members.map { |p, _, _| p.id }.to_list
+              asides = match quality.set_aside_of(db, ids):
+                Ok(x) -> x
+                Error(e) -> return problem(500, e.message)
+              found = match findings.of_records(db, ids):
+                Ok(x) -> x
+                Error(e) -> return problem(500, e.message)
+              recs = members.map { |p, how, ev|
+                json.obj([("record", person_json(p)), ("joined_by", how.to_json), ("join_event", ev.to_json), ("set_aside", quality.aside_doc(asides[p.id].or([]))),
+                  ("problems", found[p.id].or([]).to_json)])
+              }.to_list
               match survive.policy(db):
                 Ok(policy) ->
                   why = survive.chosen(members.map { |p, _, _| p }.to_list, policy)
@@ -576,7 +700,10 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
             Error(e) -> problem(500, e.message)
     ("GET", ["people", id]) ->
       match store.find(db, id):
-        Ok(Some(p)) -> http.reply_json(200, person_json(p))
+        Ok(Some(p)) ->
+          match quality.set_aside_of(db, [p.id]):
+            Ok(asides) -> http.reply_json(200, json.obj(person_fields(p) + [("set_aside", quality.aside_doc(asides[p.id].or([])))]))
+            Error(e) -> problem(500, e.message)
         Ok(None)    -> problem(404, "no record #{id}")
         Error(e)    -> problem(500, e.message)
     ("POST", ["match"]) ->
@@ -587,12 +714,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
       match req.json.and_then { |d| RecordIn.from_json(d) }:
         Error(e) -> problem(400, e.message)
         Ok(r) if r.source_object_id.or("").trim == "" -> problem(400, "`source_object_id` is missing")
-        Ok(r) ->
-          p = incoming(r, r.source_object_id.or("").trim)
-          match store.add(db, p, u.username, false):
-            Ok(a) -> http.reply_json(201, json.obj([("id", p.id.to_json), ("master", a.master.to_json), ("how", a.how.to_json)]))
-            Error(e) if e.message.contains?("already") -> problem(409, e.message)
-            Error(e) -> problem(500, e.message)
+        Ok(r) -> add_record(db, r, r.source_object_id.or("").trim, u.username)
     ("GET", ["reviews"]) ->
       order = if http.value(req.params.or([]), "order") == Some("unlikeliest"): store.Order.Unlikeliest else: store.Order.Likeliest
       page = store.reviews(db, number(req, "limit", 20, 100).max(1), number(req, "offset", 0, 1000000), order)
@@ -611,7 +733,15 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
       ok_json(store.history(db, number(req, "limit", 50, 500).max(1)).map { |ds| ds.to_json })
     ("GET", ["merges"]) -> merges(db, req)
     ("GET", ["merges", "rules"]) -> ok_json(store.merge_rules(db).map { |rs| rs.to_json })
-    (_, ["masters"] | ["records"] | ["reviews"] | ["match"] | ["merges"] | ["merges", "rules"]) -> problem(405, "#{req.method} is not one of this path's methods")
+    ("GET", ["quality", "summary"]) -> ok_json(summary_json(db, given(req, "source")))
+    ("POST", ["quality", "recheck"]) ->
+      return denied(u, "only an admin asks for the records to be checked again") if not u.role.may_admin?
+      match recheck.ask(db, u.username, "asked for by #{u.username}"):
+        Ok(n) -> http.reply_json(202, json.obj([("recheck", n.to_json)]))
+        Error(e) -> problem(500, e.message)
+    ("GET", ["quality", "problems"]) -> quality_problems(db, req)
+    ("GET", ["quality", "rules"]) -> ok_json(findings.found_rules(db).map { |rs| rs.to_json })
+    (_, ["masters"] | ["records"] | ["reviews"] | ["match"] | ["merges"] | ["merges", "rules"] | ["quality", "summary"] | ["quality", "problems"] | ["quality", "rules"] | ["quality", "recheck"]) -> problem(405, "#{req.method} is not one of this path's methods")
     _ -> problem(404, "no such API: #{req.method} #{req.path}")
 
 # The policy set, and the sources there are to rank.

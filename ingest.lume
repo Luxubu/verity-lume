@@ -1,9 +1,9 @@
 # ingest.lume — a file of records, as a source sends one: uploaded, its
 # columns mapped to Verity's, then read a row at a time in a batch. Each
-# row is checked first; one that passes is kept, and merged as Verity's
-# batches merge (rules.bulk); one that does not waits in quarantine for a steward to fix
-# or drop. An SSN is never kept as it came: a row in quarantine keeps only
-# its hash, as a record does.
+# row is checked first (quality.lume); one that passes is kept, and merged
+# as Verity's batches merge (rules.bulk); one that does not waits in
+# quarantine for a steward to fix or drop. An SSN is never kept as it came:
+# a row in quarantine keeps only its hash, as a record does.
 
 import csv
 import http
@@ -17,7 +17,9 @@ import person.Person
 import store
 import crypto
 import dq
-import rust.regex
+import dq.Finding
+import quality
+import quality.Record
 import log
 import feed
 
@@ -200,70 +202,6 @@ pub def begin(db: Db, upload: Str, source: Str, m: Mapping, by: Str) -> (Int, St
     [file_name.sql, src.sql, by.sql, path.sql, json.show(m.to_json).sql, reader.sql])?.int("id")?
   Ok((id, reader))
 
-# The fields of a row as Verity names them, as they came, but the SSN.
-pub struct Record:
-  source_object_id: Str
-  first_name: Str
-  last_name: Str
-  dob: Str
-  addr_line1: Str
-  city: Str
-  state: Str
-  zip: Str
-  # a health plan's ids, as they came; missing in a row kept before they were
-  mbi: Str?
-  hicn: Str?
-  carrier: Str?
-  account: Str?
-  group: Str?
-  member_id: Str?
-
-# What keeps a record out before any rule is asked: what cannot be read at
-# all — no id, a birth date or a state that is none. The rest is the data-
-# quality rules' to say (dq.lume).
-pub def unreadable(r: Record) -> [Str]:
-  var out: [Str] = []
-  out.push("no id") if r.source_object_id.trim.empty?
-  out.push("the birth date `#{r.dob.trim}` is not one: write it 1980-01-15 or 01/15/1980") if not r.dob.trim.empty? and normalize.dob(r.dob) == None
-  out.push("the state `#{r.state.trim}` is not one of the United States'") if not r.state.trim.empty? and normalize.city_state("x", r.state) == None
-  out
-
-# A row's fields as the rules read them: as it came, but a birth date as a
-# date, an SSN as its digits, and `name`, its first and last together.
-pub def values_of(r: Record, ssn: Str) -> {Str: Str} =
-  {
-    "source_object_id": r.source_object_id, "name": "#{r.first_name.trim} #{r.last_name.trim}".trim,
-    "first_name": r.first_name, "last_name": r.last_name, "dob": normalize.dob(r.dob).or(r.dob),
-    "ssn": ssn.chars.filter { |c| c.digit? }.map { |c| c.to_s }.join(""),
-    "addr_line1": r.addr_line1, "city": r.city, "state": r.state, "zip": r.zip,
-    "mbi": r.mbi.or(""), "hicn": r.hicn.or(""), "carrier": r.carrier.or(""), "account": r.account.or(""),
-    "group": r.group.or(""), "member_id": r.member_id.or(""),
-  }
-
-# What a rule found, in words, with the rule's code.
-def said(f: (dq.DqRule, Str)) -> Str = "#{f.1} (rule #{f.0.code})"
-
-# The verdict on a record: what holds it — what cannot be read, and what a
-# `fatal` rule finds — and what is only noted, a `warn` or `info` rule's.
-pub def judge(rules: ([dq.DqRule], {Str: regex.Regex}), r: Record, ssn: Str, source: Str) -> ([Str], [Str]):
-  found = dq.findings(rules, values_of(r, ssn), source)
-  held = unreadable(r) + found.filter { |f| f.0.severity == "fatal" }.map(said).to_list
-  noted = found.filter { |f| f.0.severity != "fatal" }.map(said).to_list
-  (held, noted)
-
-pub def person_of(r: Record, ssn_hash: Str?) -> Person =
-  Person(
-    id: r.source_object_id.trim,
-    ssn_hash: ssn_hash,
-    first_name: normalize.first_name(r.first_name),
-    last_name: normalize.last_name(r.last_name),
-    dob: normalize.dob(r.dob),
-    address: normalize.address(r.addr_line1, ""),
-    city_state: normalize.city_state(r.city, r.state),
-    zip: normalize.zip(r.zip),
-    ids: person.ids_of(r.mbi.or(""), r.hicn.or(""), r.carrier.or(""), r.account.or(""), r.group.or(""), r.member_id.or("")),
-  )
-
 # A record's id: the file's, after its source unless it has it already; or,
 # with no column of ids, one made of the batch and the line.
 def id_for(source: Str, raw: Str?, batch: Int, line: Int) -> Str:
@@ -273,12 +211,11 @@ def id_for(source: Str, raw: Str?, batch: Int, line: Int) -> Str:
       t = r.trim
       if t.empty? or t.upcase.starts_with?("#{source}-"): t else: "#{source}-#{t}"
 
-# `state` is `open`, for a steward to fix or drop, or `noted`: kept, with
-# what a rule noted
-def held(tx: Db, batch: Int, line: Int, r: Record, ssn_hash: Str?, why: [Str], state: Str) -> () or Error:
-  tx.execute("INSERT INTO mdm.quarantine (batch_id, line, record, ssn_hash, reasons, state) VALUES ($1, $2, $3, $4, $5, $6)",
-    [batch.sql, line.sql, json.show(r.to_json).sql, ssn_hash.sql, why.join("\n").sql, state.sql])?
-  ()
+# A row kept in quarantine, and its number. `state` is `open`, for a
+# steward to fix or drop, or `noted`: kept, with what a rule noted.
+def held(tx: Db, batch: Int, line: Int, r: Record, ssn_hash: Str?, why: [Str], state: Str) -> Int or Error =
+  tx.query_one("INSERT INTO mdm.quarantine (batch_id, line, record, ssn_hash, reasons, state) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+    [batch.sql, line.sql, json.show(r.to_json).sql, ssn_hash.sql, why.join("\n").sql, state.sql])?.int("id")
 
 # What a batch has done so far.
 struct Tally:
@@ -358,8 +295,8 @@ def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, fr
     )
     ssn = cell(row, at, "ssn")
     hash = normalize.ssn_hash(ssn, person.salt())
-    (why, noted) = if row.len != header.len: (["the row has #{row.len} fields, and the header #{header.len}"], []) else: judge(rules, r, ssn, source)
-    kept = db.transaction { |tx| keep_row(tx, batch, reader, line, r, hash, why, noted, t) }?
+    found = if row.len != header.len: [quality.misshapen(row.len, header.len)] else: quality.judge(rules, r, ssn, source)
+    kept = db.transaction { |tx| keep_row(tx, batch, reader, line, r, hash, found, source, t) }?
     match kept:
       Some(n) -> t = n
       None -> return Ok(false)
@@ -369,21 +306,28 @@ def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, fr
 # A row kept, with the batch's count and the line it got to, at once: the
 # service stopping leaves none kept and not counted, none counted and not
 # kept. The batch is held first, so its rows are kept one at a time; `None`
-# where another reads it now.
-def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, why: [Str], noted: [Str], t: Tally) -> Tally? or Error:
+# where another reads it now. What was found in the row is kept with the
+# record, or with the row held, and an id a rule found wrong is set aside.
+def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, found: [Finding], source: Str, t: Tally) -> Tally? or Error:
   b = tx.query_one("SELECT reader FROM mdm.batch WHERE id = $1 FOR UPDATE", [batch.sql])?
   return Ok(None) if b.opt_str("reader")? != Some(reader)
   var n = Tally(rows: t.rows + 1, merged: t.merged, new_masters: t.new_masters, for_review: t.for_review, quarantined: t.quarantined, noted: t.noted)
+  why = quality.held(found)
+  noted = quality.noted(found)
   if not why.empty?:
     # what holds it, then what the rules only noted
-    held(tx, batch, line, r, hash, why + noted, "open")?
+    q = held(tx, batch, line, r, hash, why + noted, "open")?
+    quality.keep(tx, found, None, Some(q), Some(batch), source, [])?
     n.quarantined += 1
   else:
-    match store.add_in(tx, person_of(r, hash), "batch #{batch}", true):
+    (p, aside) = quality.set_aside(quality.person_of(r, hash), found)
+    match store.add_in(tx, p, "batch #{batch}", true):
       Ok(a) ->
+        quality.note_aside(tx, p.id, aside)?
+        quality.keep(tx, found, Some(p.id), None, Some(batch), source, aside)?
         # kept, with what the rules noted
         if not noted.empty?:
-          held(tx, batch, line, r, hash, noted, "noted")?
+          _ = held(tx, batch, line, r, hash, noted, "noted")?
           n.noted += 1
         if a.kind == "merged":
           n.merged += 1
@@ -392,7 +336,8 @@ def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, 
         else:
           n.for_review += 1
       Error(e) if e.message.contains?("already") ->
-        held(tx, batch, line, r, hash, [e.message], "open")?
+        q = held(tx, batch, line, r, hash, [e.message], "open")?
+        quality.keep(tx, [quality.taken(e.message, p.id)] + found, None, Some(q), Some(batch), source, [])?
         n.quarantined += 1
       Error(e) -> return Error(e.message)
   tx.execute("""
@@ -460,15 +405,21 @@ pub struct Held:
   reasons: [Str]
   # `open`, `fixed` or `dropped`
   state: Str
+  # the fields a rule found a problem in, for a steward to fix
+  fields: [Str]
 
 def held_of(r: Row) -> Held or Error =
   Ok(Held(
     id: r.int("id")?, batch: r.int("batch_id")?, line: r.int("line")?, record: Record.from_json(json.parse(r.str("record")?)?)?,
-    has_ssn: r.opt_str("ssn_hash")? != None, reasons: r.str("reasons")?.split("\n").to_list, state: r.str("state")?,
+    has_ssn: r.opt_str("ssn_hash")? != None, reasons: r.str("reasons")?.split("\n").to_list, state: r.str("state")?, fields: r.strs("fields")?,
   ))
 
 pub def quarantine(db: Db, batch: Int) -> [Held] or Error =
-  db.query("SELECT id, batch_id, line, record, ssn_hash, reasons, state FROM mdm.quarantine WHERE batch_id = $1 ORDER BY line", [batch.sql])?.try_map(held_of)
+  db.query("""
+    SELECT q.id, q.batch_id, q.line, q.record, q.ssn_hash, q.reasons, q.state,
+      ARRAY(SELECT DISTINCT f.field FROM mdm.finding f WHERE f.quarantine_id = q.id AND f.kind = 'problem' ORDER BY 1) AS fields
+    FROM mdm.quarantine q WHERE q.batch_id = $1 ORDER BY q.line
+    """, [batch.sql])?.try_map(held_of)
 
 # A row in quarantine, fixed: checked again as it is now, then kept as any
 # record is. A new SSN takes the place of the one it had. The row is held
@@ -481,13 +432,32 @@ pub def fix(db: Db, id: Int, r: Record, ssn: Str?, by: Str) -> store.Added or Er
     given = ssn.or("").trim
     hash = if given.empty?: row.opt_str("ssn_hash")? else: normalize.ssn_hash(given, person.salt())
     batch_row = tx.query_one("SELECT source FROM mdm.batch WHERE id = $1 FOR UPDATE", [row.int("batch_id")?.sql])?
-    (why, _) = judge(dq.ready(dq.rules(tx)?)?, r, given, batch_row.str("source")?)
+    # a row of a file loaded afresh is of the source its id says
+    source = if batch_row.str("source")? == store.LOAD_SOURCE: quality.source_of(r.source_object_id.trim) else: batch_row.str("source")?
+    rules = dq.ready(dq.rules(tx)?)?
+    # the SSN it came with is kept as its hash only: what a rule that is on
+    # still found in it then is found in it now
+    earlier: [Finding] = if given.empty?: ssn_found(tx, id, rules.0.map { |x| x.code }.to_list)? else: []
+    found = quality.judge(rules, r, given, source) + earlier
+    why = quality.held(found)
     return Error(why.join("; ")) if not why.empty?
-    a = store.add_in(tx, person_of(r, hash), by, true)?
+    (p, aside) = quality.set_aside(quality.person_of(r, hash), found)
+    a = store.add_in(tx, p, by, true)?
+    quality.note_aside(tx, p.id, aside)?
+    quality.keep(tx, found, Some(p.id), None, Some(row.int("batch_id")?), source, aside)?
     col = if a.kind == "merged": "merged" elif a.kind == "new": "new_masters" else: "for_review"
     tx.execute("UPDATE mdm.quarantine SET state = 'fixed', record = $2, ssn_hash = $3 WHERE id = $1", [id.sql, json.show(r.to_json).sql, hash.sql])?
     tx.execute("UPDATE mdm.batch SET #{col} = #{col} + 1 WHERE id = $1", [row.int("batch_id")?.sql])?
     Ok(a)
+
+# What the rules `on` found in a row's SSN when it was held.
+def ssn_found(tx: Db, row: Int, on: [Str]) -> [Finding] or Error:
+  found = tx.query("""
+    SELECT rule, field, severity, kind, message, value FROM mdm.finding
+    WHERE quarantine_id = $1 AND field = 'ssn' AND kind = 'problem' AND rule = ANY($2) ORDER BY id
+    """, [row.sql, on.sql])?
+  found.try_map { |f| Ok(Finding(rule: f.str("rule")?, field: f.str("field")?, severity: f.str("severity")?, kind: f.str("kind")?,
+    message: f.str("message")?, value: f.opt_str("value")?)) }
 
 # A row in quarantine dropped, its SSN's hash with it: only one still open,
 # waiting for a steward fixing it, if one is.
@@ -505,27 +475,6 @@ test "a header suggests its mapping":
   assert m.addr_line1 == Some("Street")
   assert m.state == Some("St")
   assert m.zip == Some("Zip Code")
-
-test "what cannot be read is held before any rule is asked":
-  ok = Record(source_object_id: "P-1", first_name: "Ada", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "",
-    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-  assert unreadable(ok).empty?
-  bad = Record(source_object_id: "", first_name: " ", last_name: "", dob: "1815-13", addr_line1: "", city: "", state: "Narnia", zip: "123",
-    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-  assert unreadable(bad) == [
-    "no id", "the birth date `1815-13` is not one: write it 1980-01-15 or 01/15/1980", "the state `Narnia` is not one of the United States'",
-  ]
-
-test "the rules hold a record, or note it":
-  dob = dq.DqRule(code: "dob_range", field: "dob", check: "range", expr: Some("1900-01-01..today"), severity: "fatal", source: None, active: true, description: "a birth date in the past")
-  name = dq.DqRule(code: "name", field: "name", check: "required", expr: None, severity: "warn", source: None, active: true, description: "a name")
-  ssn = dq.DqRule(code: "ssn", field: "ssn", check: "format", expr: Some("^[0-9]{9}$"), severity: "warn", source: None, active: true, description: "nine digits")
-  rules = dq.ready([dob, name, ssn])!
-  r = Record(source_object_id: "P-1", first_name: "", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "",
-    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-  (held, noted) = judge(rules, r, "123-45", "P")
-  assert held == ["a birth date in the past: `1815-12-10` (rule dob_range)"]
-  assert noted == ["a name (rule name)", "nine digits: (not shown) (rule ssn)"]
 
 test "a record's id":
   assert id_for("PORTAL", Some("77"), 3, 9) == "PORTAL-77"
