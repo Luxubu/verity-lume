@@ -40,14 +40,33 @@ pub def phonetic(s: Str) -> Str?:
   code.and_then { |c| if c.empty?: None else: Some(c) }
 
 # What rphonetic is given for a value: the value itself when it is ASCII;
-# otherwise the ASCII part of each character's Unicode compatibility
-# decomposition (NFKD), so an accent goes — José is Jose, Zoë is Zoe — with
-# the Latin letters Unicode does not decompose spelled as ASCII spells them
-# (ø o, æ ae, ß ss, ł l, þ th), and anything still not ASCII, another
-# script, left out. Verity's `phonetic::fold`, letter for letter.
+# otherwise the ASCII part of its Unicode compatibility decomposition
+# (NFKD), so an accent goes — José is Jose, Zoë is Zoe. A ç is s, as
+# rphonetic sounds Ç: spelled c, it would sound as K before a, o or u, and
+# François is FRNS, as it always was. The Latin letters Unicode does not
+# decompose are spelled as ASCII spells them (ø o, æ ae, ß ss, ł l, þ th),
+# typographic apostrophes and dashes are the ASCII ' and - (O’Hara sounds as
+# O'Hara), and anything still not ASCII, another script, is left out.
+# Verity's `phonetic::fold`, letter for letter.
 pub def fold(s: Str) -> Str:
   folded: Str = rust:
     {
+      use unicode_normalization::UnicodeNormalization;
+      // The typographic apostrophes and dashes a name can be typed with, as
+      // the ASCII ones: left out, an apostrophe would join the letters
+      // around it, and a dash would glue a double name into one word. Their
+      // small and full-width forms come here through NFKD.
+      fn punctuation(c: char) -> Option<char> {
+        match c {
+          // left and right single quotation marks, high-reversed-9, modifier
+          // letter turned comma (ʻokina) and modifier letter apostrophe
+          '\u{2018}' | '\u{2019}' | '\u{201B}' | '\u{2BB}' | '\u{2BC}' => Some('\''),
+          // hyphen, non-breaking hyphen, figure dash, en and em dash,
+          // horizontal bar, minus sign
+          '\u{2010}'..='\u{2015}' | '\u{2212}' => Some('-'),
+          _ => None,
+        }
+      }
       fn spelled(c: char) -> Option<&'static str> {
         Some(match c {
           'Æ' => "AE",
@@ -79,14 +98,28 @@ pub def fold(s: Str) -> Str:
         s.to_string()
       } else {
         let mut out = String::with_capacity(s.len());
-        for c in s.chars() {
-          unicode_normalization::char::decompose_compatible(c, |d| {
-            if d.is_ascii() {
-              out.push(d);
-            } else if let Some(t) = spelled(d) {
-              out.push_str(t);
+        let mut chars = s[..].nfkd().peekable();
+        while let Some(c) = chars.next() {
+          if c.is_ascii() {
+            // NFKD leaves a letter's marks right after it. A c with a
+            // cedilla among them is ç, which rphonetic sounds as S.
+            let mut cedilla = false;
+            if matches!(c, 'c' | 'C') {
+              while let Some(&mark) = chars.peek().filter(|&&m| unicode_normalization::char::is_combining_mark(m)) {
+                cedilla |= mark == '\u{327}';
+                chars.next();
+              }
             }
-          });
+            out.push(match (c, cedilla) {
+              ('c', true) => 's',
+              ('C', true) => 'S',
+              _ => c,
+            });
+          } else if let Some(t) = spelled(c) {
+            out.push_str(t);
+          } else if let Some(p) = punctuation(c) {
+            out.push(p);
+          }
         }
         out
       }
@@ -253,6 +286,48 @@ test "an accented name sounds as its plain spelling does":
   assert phonetic("José") == Some("HS")
   assert phonetic("Zoë") == Some("S")
   assert phonetic("Öztürk") == Some("ASTRK")
+
+# rphonetic sounds Ç as S itself, and does not stop on these. Folded to a
+# plain c, a ç sounded as K before a, o or u: François as FRNK.
+test "a c with a cedilla is spelled s":
+  assert fold("François") == "Fransois"
+  assert fold("GONÇALO") == "GONSALO"
+  # already decomposed: a c and a combining cedilla, with or without another
+  # mark on the c, in either order
+  assert fold("Franc\u{327}ois") == "Fransois"
+  assert fold("C\u{327}a") == "Sa"
+  assert fold("c\u{301}\u{327}a") == "sa"
+  assert fold("c\u{327}\u{301}a") == "sa"
+  # ḉ: a c with a cedilla and an acute in one character
+  assert fold("\u{1E09}a") == "sa"
+  # a cedilla on another letter goes as any accent does
+  assert fold("Şahin") == "Sahin"
+  for name, code in [("François", "FRNS"), ("Gonçalo", "KNSL"), ("Gonçalves", "KNSLFS"), ("Lourenço", "LRNS"), ("Çelik", "SLK")]:
+    assert phonetic(name) == Some(code)
+    # the code rphonetic gives the name as it is
+    unfolded: Str? = rust:
+      std::panic::catch_unwind(|| rphonetic::DoubleMetaphone::new(None).double_metaphone(&name).primary()).ok()
+    assert unfolded == Some(code)
+  for accented, plain in [("Françoise", "Fransoise"), ("Gonçalo", "Gonsalo"), ("Lourenço", "Lourenso"), ("Barça", "Barsa")]:
+    assert phonetic(accented) == phonetic(plain)
+    for m in [Conservative, Typical, Loose]:
+      assert bucket_key(accented, m) == bucket_key(plain, m)
+
+# Left out, a typographic apostrophe joined the letters on either side of it
+# ("O’Hara" sounded as "OHara", AHR, where "O'Hara" is AR), and a dash glued a
+# double name into one word.
+test "typographic apostrophes and dashes are the ASCII ones":
+  for typed, ascii in [("O\u{2019}Hara", "O'Hara"), ("O\u{2018}Hara", "O'Hara"), ("O\u{201B}Hara", "O'Hara"), ("O\u{2BC}Hara", "O'Hara"),
+      ("Ka\u{2BB}iulani", "Ka'iulani"), ("N\u{2019}Namdi", "N'Namdi"), ("K\u{2019}naan", "K'naan"), ("Ja\u{2019}heim", "Ja'heim"),
+      ("D\u{2019}Ángelo", "D'Angelo"), ("Garcia\u{2010}Hernandez", "Garcia-Hernandez"), ("Garcia\u{2011}Hernandez", "Garcia-Hernandez"),
+      ("Garcia\u{2012}Hernandez", "Garcia-Hernandez"), ("Garcia\u{2013}Hernandez", "Garcia-Hernandez"),
+      ("Garcia\u{2014}Hernandez", "Garcia-Hernandez"), ("Garcia\u{2015}Hernandez", "Garcia-Hernandez"),
+      ("Garcia\u{2212}Hernandez", "Garcia-Hernandez"), ("Garcia\u{FE58}Hernandez", "Garcia-Hernandez"),
+      ("Garcia\u{FE63}Hernandez", "Garcia-Hernandez"), ("Garcia\u{FF0D}Hernandez", "Garcia-Hernandez"), ("O\u{FF07}Hara", "O'Hara")]:
+    assert fold(typed) == ascii
+    assert phonetic(typed) == phonetic(ascii)
+  assert phonetic("O\u{2019}Hara") == Some("AR")
+  assert phonetic("N\u{2019}Namdi") == Some("NNMT")
 
 # The block keys a load keeps are made from these: an ASCII value keeps the
 # code rphonetic 3.0.6 gives it. Verity's fuzzy.rs pins the same.
