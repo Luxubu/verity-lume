@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { CheckCircle2, ChevronLeft, ChevronRight, Search, ShieldOff, Wrench, X } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, Download, Pencil, Search, ShieldOff, Wrench, X } from 'lucide-react'
 import { api, DQ_FIELDS, type Problem, type ProblemSearch } from '../api/client'
 import { AcceptProblem, Advice, ReopenProblem } from '../components/ProblemActions'
+import { CorrectRecord } from '../components/CorrectRecord'
 import { useSession } from '../auth'
 import { Card } from '../components/ui/card'
 import { Input } from '../components/ui/input'
@@ -83,7 +84,7 @@ function Where({ p }: { p: Problem }) {
 }
 
 // How a problem was dealt with, or the buttons to deal with it.
-function Dealt({ p, mayDecide, onAccept }: { p: Problem; mayDecide: boolean; onAccept: () => void }) {
+function Dealt({ p, mayDecide, onAccept, onCorrect }: { p: Problem; mayDecide: boolean; onAccept: () => void; onCorrect: () => void }) {
   if (p.status === 'accepted') {
     return (
       <div className="flex flex-col gap-1.5 sm:items-end">
@@ -97,16 +98,24 @@ function Dealt({ p, mayDecide, onAccept }: { p: Problem; mayDecide: boolean; onA
   }
   if (p.status === 'corrected') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-success-50 px-2 py-0.5 text-xs font-medium text-success-700">
-        <Wrench className="h-3 w-3" /> Corrected
-      </span>
+      <div className="flex flex-col gap-1.5 sm:items-end">
+        <span className="inline-flex items-center gap-1 rounded-full bg-success-50 px-2 py-0.5 text-xs font-medium text-success-700">
+          <Wrench className="h-3 w-3" /> Corrected{p.decided_by ? ` by ${p.decided_by}` : ''}
+        </span>
+        {p.reason && <span className="max-w-xs break-words text-xs italic text-ink-secondary sm:text-right">“{p.reason}”</span>}
+      </div>
     )
   }
   if (p.status !== 'open' || p.record === null || !mayDecide) return null
   return (
-    <Button variant="outline" size="sm" onClick={onAccept}>
-      <CheckCircle2 className="h-3.5 w-3.5" /> Not a problem
-    </Button>
+    <div className="flex flex-wrap gap-1.5 sm:justify-end">
+      <Button size="sm" onClick={onCorrect}>
+        <Pencil className="h-3.5 w-3.5" /> Correct
+      </Button>
+      <Button variant="outline" size="sm" onClick={onAccept}>
+        <CheckCircle2 className="h-3.5 w-3.5" /> Not a problem
+      </Button>
+    </div>
   )
 }
 
@@ -115,6 +124,7 @@ export default function Problems() {
   const { user } = useSession()
   const mayDecide = user.role !== 'viewer'
   const [accepting, setAccepting] = useState<Problem | null>(null)
+  const [correcting, setCorrecting] = useState<Problem | null>(null)
   const statusChip = (params.get('status') ?? 'open') as StatusChip
   const look: ProblemSearch = {
     q: params.get('q') ?? '',
@@ -180,7 +190,17 @@ export default function Problems() {
   const rules_ = rules.data ?? []
 
   return (
-    <Page title="Problems" subtitle="What the data-quality rules found, the latest first, and what to do about each. Deal with a problem by correcting the record, or by accepting it as no problem.">
+    <Page
+      title="Problems"
+      subtitle="What the data-quality rules found, the latest first, and what to do about each. Deal with a problem by correcting the record, or by accepting it as no problem."
+      actions={
+        mayDecide ? (
+          <a href={api.problemsCsvUrl(look)} download className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-all hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400">
+            <Download className="h-4 w-4" /> Download{look.source ? ` for ${look.source}` : ''}
+          </a>
+        ) : undefined
+      }
+    >
       <Card className="space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative min-w-0 flex-1 basis-64">
@@ -264,7 +284,7 @@ export default function Problems() {
                     {p.status === 'open' && p.kind === 'problem' && <Advice text={p.advice} />}
                   </div>
                   <div className="flex flex-shrink-0 flex-col gap-1.5 text-xs text-ink-muted sm:items-end">
-                    <Dealt p={p} mayDecide={mayDecide} onAccept={() => setAccepting(p)} />
+                    <Dealt p={p} mayDecide={mayDecide} onAccept={() => setAccepting(p)} onCorrect={() => setCorrecting(p)} />
                     {p.set_aside && (
                       <span className="inline-flex items-center gap-1 font-medium text-warning-700">
                         <ShieldOff className="h-3 w-3" /> set aside: not matched on
@@ -301,6 +321,7 @@ export default function Problems() {
         </Card>
       )}
       {accepting && <AcceptProblem problem={accepting} onClose={() => setAccepting(null)} />}
+      {correcting?.record && <CorrectRecord record={correcting.record} field={correcting.field} onClose={() => setCorrecting(null)} />}
     </Page>
   )
 }

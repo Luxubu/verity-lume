@@ -286,6 +286,17 @@ def quality_line(what: Str, r: http.Response or Error) -> Str:
         out += "\n  found most: #{text(p, "rule")} (#{text(p, "field")}, #{text(p, "severity")}): records #{num(p, "records")}, held #{num(p, "held")}"
       out
 
+# A correction's answer, shortly: whether it changed the record, the
+# problems it took away and has, the ids set aside, and who it was put to a
+# steward with.
+def corrected_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| if x.status == 200: x.json.ok else: None }:
+    None -> line(what, r)
+    Some(j) ->
+      rules = j.get("problems").map { |ps| ps.items.map { |p| text(p, "rule") }.to_list }.or([]).join(", ")
+      changed = j.get("changed").map { |b| json.show(b) }.or("?")
+      "#{what}\n  -> changed #{changed}, corrected #{num(j, "corrected")}, problems [#{rules}], set aside #{j.get("set_aside").map { |a| json.show(a) }.or("?")}, to a steward with #{text(j, "review_with")}"
+
 # A page of problems: how many in all, then each, where it is.
 def problems_line(what: Str, r: http.Response or Error) -> Str:
   match r.ok.and_then { |x| if x.status == 200: x.json.ok else: None }:
@@ -885,6 +896,74 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(line("POST /api/quality/problems/<her other record's MBI>/reopen, again", post_as(session, "#{api_}/quality/problems/#{hana6}/reopen", json.obj([]))))
   seen.push(line("GET /api/people/CIL-dq-6, its MBI set aside again", as_(session, "GET", "#{api_}/people/CIL-dq-6").send))
   seen.push(quality_line("GET /api/quality/summary?source=CIL, one accepted", as_(session, "GET", "#{api_}/quality/summary?source=CIL").send))
+  # a record corrected: Hana's other record given an MBI CMS gives, by a
+  # steward, and why; the problem it took away kept, marked corrected; now
+  # matching a third record of hers, the two go to a steward, not merged;
+  # the same values again change nothing; values that hold a record are
+  # refused; and the correction put back, by a correction of its own
+  seen.push(line("POST /api/records, Hana again with an MBI CMS gives", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "CIL-dq-10".to_json), ("mbi", "1EG4TE5MK73".to_json)] + record("Hana", "Lind", "1948-09-10", "", "", "", "")))))
+  fixed_mbi = json.obj([("mbi", "1EG4TE5MK73".to_json), ("reason", "the member's new card".to_json)] + record("Hana", "Lind", "1948-09-10", "", "", "", ""))
+  seen.push(line("POST /api/records/CIL-dq-6/correct, the viewer", post_as(viewer_sees, "#{api_}/records/CIL-dq-6/correct", fixed_mbi)))
+  seen.push(line("POST /api/records/CIL-dq-6/correct, no reason", post_as(session, "#{api_}/records/CIL-dq-6/correct",
+    json.obj([("mbi", "1EG4TE5MK73".to_json)] + record("Hana", "Lind", "1948-09-10", "", "", "", "")))))
+  seen.push(line("POST /api/records/CIL-dq-6/correct, a birth date that is none", post_as(session, "#{api_}/records/CIL-dq-6/correct",
+    json.obj([("mbi", "1EG4TE5MK73".to_json), ("reason", "typed".to_json)] + record("Hana", "Lind", "1948-13-45", "", "", "", "")))))
+  seen.push(line("POST /api/records/NOPE-1/correct", post_as(session, "#{api_}/records/NOPE-1/correct", fixed_mbi)))
+  correction_made = post_as(session, "#{api_}/records/CIL-dq-6/correct", fixed_mbi)
+  seen.push(corrected_line("POST /api/records/CIL-dq-6/correct, her MBI", correction_made))
+  fix_id = correction_made.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("correction") }.and_then { |v| v.int }.or(0)
+  seen.push(corrected_line("POST /api/records/CIL-dq-6/correct, the same again", post_as(session, "#{api_}/records/CIL-dq-6/correct", fixed_mbi)))
+  seen.push(line("GET /api/people/CIL-dq-6, corrected", as_(session, "GET", "#{api_}/people/CIL-dq-6").send))
+  seen.push(problems_line("GET /api/quality/problems?q=CIL-dq-6&status=corrected", as_(session, "GET", "#{api_}/quality/problems?q=CIL-dq-6&status=corrected").send))
+  seen.push(problems_line("GET /api/quality/problems?q=CIL-dq-6", as_(session, "GET", "#{api_}/quality/problems?q=CIL-dq-6").send))
+  corrected_after = as_(session, "GET", "#{api_}/reviews?limit=100").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("reviews") }.map { |rs| rs.items.filter { |x| text(x, "after_change") == "correction" }
+    .map { |x| "#{text(x.get("a").or(Json.Null), "id")} and #{text(x.get("b").or(Json.Null), "id")} by #{text(x, "rule")}" }.to_list }.or([])
+  seen.push("GET /api/reviews, those after a correction\n  -> #{corrected_after.join("; ")}")
+  seen.push(line("POST /api/corrections/<it>/put-back, no reason", post_as(session, "#{api_}/corrections/#{fix_id}/put-back", json.obj([("reason", "".to_json)]))))
+  seen.push(line("POST /api/corrections/999999/put-back", post_as(session, "#{api_}/corrections/999999/put-back", json.obj([("reason", "x".to_json)]))))
+  seen.push(corrected_line("POST /api/corrections/<it>/put-back", post_as(session, "#{api_}/corrections/#{fix_id}/put-back", json.obj([("reason", "the wrong card".to_json)]))))
+  seen.push(line("GET /api/people/CIL-dq-6, put back", as_(session, "GET", "#{api_}/people/CIL-dq-6").send))
+  seen.push(quality_line("GET /api/quality/summary?source=CIL, corrected and put back", as_(session, "GET", "#{api_}/quality/summary?source=CIL").send))
+  # a source fixes at home: a record sent again by the API corrects it; a
+  # file loaded to update corrects those it has, counts those the same, and
+  # adds the new; loaded plainly, the same file's are held as twice sent;
+  # and the problems are downloaded for the source to fix, an SSN never in it
+  moved = json.obj([("source_object_id", "HOSP-h-1".to_json)] + record("Conor", "Ryan", "1954-10-04", "12 Quay St", "Salem", "OR", "97301"))
+  seen.push(line("PUT /api/records/HOSP-h-1, the viewer", as_(viewer_sees, "PUT", "#{api_}/records/HOSP-h-1").with_body(json.show(moved), "application/json").send))
+  seen.push(line("PUT /api/records/NOPE-2", as_(session, "PUT", "#{api_}/records/NOPE-2").with_body(json.show(json.obj(record("Conor", "Ryan", "1954-10-04", "", "", "", ""))), "application/json").send))
+  seen.push(line("PUT /api/records/HOSP-h-2, the body's id another", as_(session, "PUT", "#{api_}/records/HOSP-h-2").with_body(json.show(moved), "application/json").send))
+  seen.push(corrected_line("PUT /api/records/HOSP-h-1, moved", as_(session, "PUT", "#{api_}/records/HOSP-h-1").with_body(json.show(moved), "application/json").send))
+  File.write(".lume/check/hospital-again.csv", [
+    "Record ID,First Name,Last Name,Date of Birth,SSN,Street,City,State,Zip Code,Email",
+    "h-2,Wren,Okafor,02/03/1990,,1 Elm St,Salem,OR,97301,",
+    "h-3,Ida,Moss,12/31/1990,,,,,,",
+    "h-8,Pia,Lund,1977-03-03,,,,,,",
+  ].join("\n") + "\n")?
+  for updating in [false, true]:
+    up2 = as_(session, "POST", "#{api_}/uploads").with_upload([], [("file", ".lume/check/hospital-again.csv", "text/csv")]).send
+    doc2 = up2.ok.and_then { |r| r.json.ok }.or(Json.Null)
+    asked2 = json.obj([("upload", doc2.get("upload").or(Json.Null)), ("source", "hosp".to_json), ("mapping", doc2.get("mapping").or(Json.Null)),
+      ("updates", updating.to_json)])
+    b2 = first_of(post_as(session, "#{api_}/batches", asked2), "id")
+    var state2 = "reading"
+    var tries2 = 0
+    var got2 = Json.Null
+    while state2 == "reading" and tries2 < 300:
+      await Time.sleep(50)
+      got2 = as_(session, "GET", "#{api_}/batches/#{b2}").send.ok.and_then { |r| r.json.ok }.or(Json.Null)
+      state2 = got2.get("state").and_then { |j| j.str }.or("?")
+      tries2 += 1
+    seen.push("POST /api/batches, hospital-again.csv, updates #{updating}\n  -> #{state2}: #{counts(got2)}, updates #{got2.get("updates").map { |j| json.show(j) }.or("?")}, updated #{num(got2, "updated")}, unchanged #{num(got2, "unchanged")}")
+  seen.push(line("GET /api/people/HOSP-h-2, its ZIP from the file", as_(session, "GET", "#{api_}/people/HOSP-h-2").send))
+  seen.push(line("GET /api/quality/problems.csv?source=HOSP, the viewer", as_(viewer_sees, "GET", "#{api_}/quality/problems.csv?source=HOSP").send))
+  problem_sheet = as_(session, "GET", "#{api_}/quality/problems.csv?source=HOSP&status=open").send
+  sheet_lines = problem_sheet.map { |r| r.body.lines.to_list }.or([])
+  seen.push("GET /api/quality/problems.csv?source=HOSP&status=open\n  -> #{problem_sheet.map { |r| r.status }.or(0)} #{problem_sheet.ok.and_then { |r| r.header("content-type") }.or("?")}, #{problem_sheet.ok.and_then { |r| r.header("content-disposition") }.or("?")}, #{sheet_lines.len} lines")
+  # each line without the time it was found, which differs each run
+  for l in sheet_lines.take(4):
+    seen.push("  #{l.split(",").to_list.take(6).join(",")}")
+  seen.push("  the SSN's digits in it: #{problem_sheet.map { |r| r.body.contains?(ssn.replace("-", "")) or r.body.contains?(ssn) }.or(true)}")
   # nicknames: rules 3 and 4 count one as the same first name; an admin
   # adds a pair, or switches one off, and a viewer only reads them
   seen.push(pairs_line("GET /api/nicknames?q=bob&limit=2", as_(session, "GET", "#{api_}/nicknames?q=bob&limit=2").send))
@@ -1027,7 +1106,7 @@ def batch(db: Db, path: Str, source: Str) -> () or Error:
   Dir.make(ingest.upload_dir(up))?
   File.write(Path.join(ingest.upload_dir(up), "1-#{Path.base(path)}"), File.read(path)?)?
   seen = ingest.look(up, Path.base(path))?
-  (id, reader) = ingest.begin(db, up, source, seen.mapping, "the command line")?
+  (id, reader) = ingest.begin(db, up, source, seen.mapping, "the command line", false)?
   t = Time.now_ms
   ingest.run(db, id, reader)?
   b = ingest.batch(db, id)?.or_error("batch #{id} is gone")?

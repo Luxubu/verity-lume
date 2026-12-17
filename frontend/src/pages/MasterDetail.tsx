@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, GitMerge, MapPin, Network, Scissors, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, GitMerge, MapPin, Network, Scissors, Pencil, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
 import { api, type MasterDetail as Detail, type MergeEvent, type Person, type SetAside } from '../api/client'
 import { ConfirmReason } from '../components/ConfirmReason'
 import { Button } from '../components/ui/button'
@@ -13,6 +13,7 @@ import { Failed, Loading, Page, RuleChip, SourceChip } from '../components/bits'
 import { formatDob, fullName, percent, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 import { Findings } from '../components/quality'
+import { CorrectRecord, Corrections } from '../components/CorrectRecord'
 import { Tooltip } from '../components/ui/tooltip'
 
 // A record's health-plan ids, where it has any, on one small line; an id a
@@ -59,7 +60,9 @@ function IdLine({ ids, aside }: { ids: Person['ids']; aside: SetAside }) {
 
 // What the data-quality rules found in the master's records, each record's
 // own: a problem flagged, an id set aside, a value read right as it was kept.
-function Quality({ master, records }: { master: number; records: Detail['records'] }) {
+function Quality({ master, records, corrections }: { master: number; records: Detail['records']; corrections: Detail['corrections'] }) {
+  const { mayDecide } = useSession()
+  const [correcting, setCorrecting] = useState<{ record: string; field?: string } | null>(null)
   const found = records.filter((r) => r.problems.length > 0)
   const problems = found.reduce((n, r) => n + r.problems.filter((p) => p.kind === 'problem' && p.status === 'open').length, 0)
   return (
@@ -93,12 +96,28 @@ function Quality({ master, records }: { master: number; records: Detail['records
                 <SourceChip source={r.source} />
                 <span className="font-medium text-ink">{fullName(r.first_name, r.last_name)}</span>
                 <span className="font-mono text-[11px] text-ink-muted">{r.id.split('-').slice(1).join('-')}</span>
+                {mayDecide && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="ml-auto"
+                    onClick={() => setCorrecting({ record: r.id, field: ps.find((p) => p.kind === 'problem' && p.status === 'open')?.field })}
+                  >
+                    <Pencil className="h-3.5 w-3.5" /> Correct
+                  </Button>
+                )}
               </div>
               <Findings problems={ps} setAside={set_aside} />
             </li>
           ))}
         </ul>
       )}
+      {corrections.length > 0 && (
+        <CardContent className="border-t border-border">
+          <Corrections corrections={corrections} mayDecide={mayDecide} />
+        </CardContent>
+      )}
+      {correcting && <CorrectRecord record={correcting.record} field={correcting.field} onClose={() => setCorrecting(null)} />}
     </Card>
   )
 }
@@ -356,7 +375,7 @@ export default function MasterDetail() {
             </TableBody>
           </Table>
         </Card>
-        <Quality master={master.id} records={records} />
+        <Quality master={master.id} records={records} corrections={data.corrections ?? []} />
         <History master={master.id} />
       </div>
       {undo.dialog}

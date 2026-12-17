@@ -598,6 +598,69 @@ GET /api/quality/summary?source=CIL, one accepted
   field dob: a value in 6 of 6, valid 6, problems 0
   field mbi: a value in 6 of 6, valid 5, problems 1
   found most: person_mbi_format (mbi, warn): records 1, held 0
+POST /api/records, Hana again with an MBI CMS gives
+  -> 201 {"id":"CIL-dq-10","master":848,"how":"a master of its own","problems":[],"set_aside":{}}
+POST /api/records/CIL-dq-6/correct, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin corrects a record"}
+POST /api/records/CIL-dq-6/correct, no reason
+  -> 400 {"error":"say why you corrected it: a reason is kept with the correction"}
+POST /api/records/CIL-dq-6/correct, a birth date that is none
+  -> 422 {"error":"the data-quality rules hold this correction: the birth date `1948-13-45` is not one: write it 1980-01-15 or 01/15/1980"}
+POST /api/records/NOPE-1/correct
+  -> 404 {"error":"no record `NOPE-1`"}
+POST /api/records/CIL-dq-6/correct, her MBI
+  -> changed true, corrected 1, problems [], set aside [], to a steward with CIL-dq-10
+POST /api/records/CIL-dq-6/correct, the same again
+  -> changed false, corrected 0, problems [], set aside [], to a steward with -
+GET /api/people/CIL-dq-6, corrected
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":"1EG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"set_aside":{}}
+GET /api/quality/problems?q=CIL-dq-6&status=corrected
+  -> 1 in all
+  person_mbi_format mbi warn problem, set aside [corrected by check-admin: the member's new card]: CIL-dq-6 in master 845: MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `1BG4TE5MK7
+GET /api/quality/problems?q=CIL-dq-6
+  -> 0 in all
+GET /api/reviews, those after a correction
+  -> CIL-dq-10 and CIL-dq-6 by SOW_04_FUZZY_FIRST_DOB_MBI
+POST /api/corrections/<it>/put-back, no reason
+  -> 400 {"error":"say why you put it back: a reason is kept with the correction"}
+POST /api/corrections/999999/put-back
+  -> 404 {"error":"no correction 999999"}
+POST /api/corrections/<it>/put-back
+  -> changed true, corrected 0, problems [person_mbi_format], set aside ["mbi"], to a steward with -
+GET /api/people/CIL-dq-6, put back
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"set_aside":{"mbi":"1BG4TE5MK73"}}
+GET /api/quality/summary?source=CIL, corrected and put back
+  -> records 7, clean 6, flagged 1, set aside 1, fixed 2, held 0, accepted 1, corrected 1
+  source CIL: records 7, clean 6, flagged 1, set aside 1, fixed 2, held 0; most found: person_mbi_format (1)
+  field first_name: a value in 7 of 7, valid 7, problems 0
+  field last_name: a value in 7 of 7, valid 7, problems 0
+  field name: a value in 7 of 7, valid 7, problems 0
+  field dob: a value in 7 of 7, valid 7, problems 0
+  field mbi: a value in 7 of 7, valid 6, problems 1
+  found most: person_mbi_format (mbi, warn): records 1, held 0
+PUT /api/records/HOSP-h-1, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin changes the records"}
+PUT /api/records/NOPE-2
+  -> 404 {"error":"no record `NOPE-2`"}
+PUT /api/records/HOSP-h-2, the body's id another
+  -> 400 {"error":"the record says its id is `HOSP-h-1`, and the path `HOSP-h-2`"}
+PUT /api/records/HOSP-h-1, moved
+  -> changed true, corrected 0, problems [], set aside [], to a steward with CLAIMS-937c7ae3edac1311
+POST /api/batches, hospital-again.csv, updates false
+  -> done: rows 3, merged 0, new_masters 1, for_review 0, quarantined 2, noted 0, fixed 0, dropped 0, updates false, updated 0, unchanged 0
+POST /api/batches, hospital-again.csv, updates true
+  -> done: rows 3, merged 0, new_masters 0, for_review 0, quarantined 0, noted 0, fixed 0, dropped 0, updates true, updated 1, unchanged 2
+GET /api/people/HOSP-h-2, its ZIP from the file
+  -> 200 {"id":"HOSP-h-2","source":"HOSP","has_ssn":false,"first_name":"wren","last_name":"okafor","dob":"1990-02-03","address":"1 elm street","city_state":"SALEM|OR","zip":"97301","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"set_aside":{}}
+GET /api/quality/problems.csv?source=HOSP, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin downloads the problems"}
+GET /api/quality/problems.csv?source=HOSP&status=open
+  -> 200 text/csv; charset=utf-8, attachment; filename="problems-hosp-open.csv", 5 lines
+  record,source,field,rule,severity,status
+  "held: batch 1, line 6",HOSP,source_object_id,builtin_duplicate_id,fatal
+  "held: batch 1, line 7",HOSP,source_object_id,builtin_field_count,fatal
+  "held: batch 2, line 2",HOSP,source_object_id,builtin_duplicate_id,fatal
+  the SSN's digits in it: false
 GET /api/nicknames?q=bob&limit=2
   -> 12 in all: barbara -> bobbie, open_list, on true, note null, by seed / seed; bert -> bob, open_list, on true, note null, by seed / seed
 POST /api/nicknames, the viewer
@@ -609,21 +672,21 @@ POST /api/nicknames, again
 POST /api/nicknames, a name with itself
   -> 400 {"error":"a name is not a nickname of itself"}
 POST /api/records, Quentavious with SSN …01
-  -> 201 {"id":"PORTAL-nick-1","master":848,"how":"a master of its own","problems":[],"set_aside":{}}
+  -> 201 {"id":"PORTAL-nick-1","master":850,"how":"a master of its own","problems":[],"set_aside":{}}
 POST /api/records, Quen with SSN …01
-  -> 201 {"id":"PORTAL-nick-2","master":848,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with PORTAL-nick-1","problems":[],"set_aside":{}}
+  -> 201 {"id":"PORTAL-nick-2","master":850,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with PORTAL-nick-1","problems":[],"set_aside":{}}
 POST /api/records, Robert with SSN …02
-  -> 201 {"id":"PORTAL-nick-3","master":849,"how":"a master of its own","problems":[],"set_aside":{}}
+  -> 201 {"id":"PORTAL-nick-3","master":851,"how":"a master of its own","problems":[],"set_aside":{}}
 POST /api/records, Bob with SSN …02
-  -> 201 {"id":"PORTAL-nick-4","master":849,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with PORTAL-nick-3","problems":[],"set_aside":{}}
+  -> 201 {"id":"PORTAL-nick-4","master":851,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with PORTAL-nick-3","problems":[],"set_aside":{}}
 PUT /api/nicknames/<Quen>, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only an admin keeps the nicknames"}
 PUT /api/nicknames/<Quen>, switched off
   -> 200 quentavious -> quen, admin, on false, note "not this member's", by check-admin / check-admin
 POST /api/records, Quentavious with SSN …03, the pair off
-  -> 201 {"id":"PORTAL-nick-5","master":850,"how":"a master of its own","problems":[],"set_aside":{}}
+  -> 201 {"id":"PORTAL-nick-5","master":852,"how":"a master of its own","problems":[],"set_aside":{}}
 POST /api/records, Quen with SSN …03, the pair off
-  -> 201 {"id":"PORTAL-nick-6","master":851,"how":"a master of its own","problems":[],"set_aside":{}}
+  -> 201 {"id":"PORTAL-nick-6","master":853,"how":"a master of its own","problems":[],"set_aside":{}}
 PUT /api/nicknames/999999
   -> 404 {"error":"no nickname 999999"}
 GET /
@@ -690,6 +753,9 @@ GET /api/audit?user=check-viewer
   session: POST /api/dq-rules/try -> 403, from 127.0.0.1
   session: POST /api/quality/recheck -> 403, from 127.0.0.1
   session: POST /api/quality/problems/1387/accept -> 403, from 127.0.0.1
+  session: POST /api/records/CIL-dq-6/correct -> 403, from 127.0.0.1
+  session: PUT /api/records/HOSP-h-1 -> 403, from 127.0.0.1
+  session: GET /api/quality/problems.csv?source=HOSP -> 403, from 127.0.0.1
   session: POST /api/nicknames -> 403, from 127.0.0.1
   session: PUT /api/nicknames/2824 -> 403, from 127.0.0.1
   sign-in: POST /api/login -> 200, from 127.0.0.1
@@ -838,10 +904,18 @@ GET /api/events, as a stream, while the client works
   problem.accepted {"by":"check-admin","rule":"person_mbi_format","record":"CIL-dq-5","finding":1387,"given_back":["mbi"]}
   problem.accepted {"by":"check-admin","rule":"person_mbi_format","record":"CIL-dq-6","finding":1388,"given_back":["mbi"]}
   problem.reopened {"by":"check-admin","rule":"person_mbi_format","record":"CIL-dq-6","finding":1388,"set_aside":["mbi"]}
-  record.added {"by":"check-admin","kind":"new","rule":null,"master":848,"record":"PORTAL-nick-1"}
-  record.added {"by":"check-admin","kind":"merged","rule":"SOW_03_FUZZY_FIRST_DOB_SSN","master":848,"record":"PORTAL-nick-2"}
-  record.added {"by":"check-admin","kind":"new","rule":null,"master":849,"record":"PORTAL-nick-3"}
-  record.added {"by":"check-admin","kind":"merged","rule":"SOW_03_FUZZY_FIRST_DOB_SSN","master":849,"record":"PORTAL-nick-4"}
-  record.added {"by":"check-admin","kind":"new","rule":null,"master":850,"record":"PORTAL-nick-5"}
-  record.added {"by":"check-admin","kind":"new","rule":null,"master":851,"record":"PORTAL-nick-6"}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":848,"record":"CIL-dq-10"}
+  record.corrected {"by":"check-admin","via":"steward","master":845,"record":"CIL-dq-6","corrected":1,"correction":1,"review_with":"CIL-dq-10"}
+  record.corrected {"by":"check-admin","via":"steward","master":845,"record":"CIL-dq-6","corrected":0,"correction":2,"review_with":null}
+  record.corrected {"by":"check-admin","via":"api","master":372,"record":"HOSP-h-1","corrected":0,"correction":3,"review_with":"CLAIMS-937c7ae3edac1311"}
+  record.added {"by":"batch 2","kind":"new","rule":null,"master":849,"record":"HOSP-h-8"}
+  batch.finished {"rows":3,"batch":2,"noted":0,"state":"done","merged":0,"source":"HOSP","for_review":0,"new_masters":1,"quarantined":2}
+  record.corrected {"by":"batch 3","via":"file","master":838,"record":"HOSP-h-2","corrected":0,"correction":4,"review_with":null}
+  batch.finished {"rows":3,"batch":3,"noted":0,"state":"done","merged":0,"source":"HOSP","for_review":0,"new_masters":0,"quarantined":0}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":850,"record":"PORTAL-nick-1"}
+  record.added {"by":"check-admin","kind":"merged","rule":"SOW_03_FUZZY_FIRST_DOB_SSN","master":850,"record":"PORTAL-nick-2"}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":851,"record":"PORTAL-nick-3"}
+  record.added {"by":"check-admin","kind":"merged","rule":"SOW_03_FUZZY_FIRST_DOB_SSN","master":851,"record":"PORTAL-nick-4"}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":852,"record":"PORTAL-nick-5"}
+  record.added {"by":"check-admin","kind":"new","rule":null,"master":853,"record":"PORTAL-nick-6"}
   each after the one before: true

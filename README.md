@@ -315,6 +315,52 @@ once, at the first start after it. The demo loader (`scripts/demo_data.py`)
 turns the second SSN rule off, since the demo's SSNs are ones the SSA never
 issues, so that none of its people could be real.
 
+### Dealing with a problem
+
+Every problem has a way out, and the Problems page (`/quality/problems`) is
+a work list: it shows the **open** ones first, each with what is wrong,
+**what to do** about it, the record, and buttons for a steward or an admin.
+A viewer sees the same and changes nothing. Its chips show the others:
+**accepted**, **corrected** and **fixed automatically**. The overview counts
+open problems only, with how many were accepted or corrected, and how long
+the oldest open one has waited.
+
+- **What to do.** Each rule says, in a sentence an admin can change on the
+  Rules page: "Check the member's Medicare card. An MBI is 11 characters
+  like 1EG4-TE5-MK73, with no S, L, O, I, B or Z." The ready-made checks
+  begin with one each (`migrations/019_problem_fixes.sql`).
+- **Not a problem.** A steward accepts it, and says why
+  (`POST /api/quality/problems/{id}/accept`, `{"reason": "…"}`). It leaves
+  the open ones, and is kept with who and why, in `mdm.finding_decision`; a
+  re-check keeps it. It is about the value it was found in: if the value
+  changes, the problem is open again. An id it set aside is matched on
+  again. *Reopen* (`…/reopen`) withdraws the acceptance, kept too.
+- **Correct.** A steward changes the record's values, and says why
+  (`POST /api/records/{id}/correct`, the fields of `POST /api/records` and a
+  `reason`; a blank SSN keeps the one it has). The new values are checked as
+  a new record's: a problem that holds a record refuses the correction,
+  `422`. The values it had are kept in `mdm.correction`, with who, how and
+  why — an SSN only as whether it changed, its hash apart, never shown —
+  and a problem the correction took away is kept, marked *corrected*. The
+  master's record is worked out again. A master's page lists its records'
+  corrections, each with *Put back the earlier values*
+  (`POST /api/corrections/{id}/put-back`), a correction of its own.
+- **Fixed at the source.** A source corrects a record it sent with
+  `PUT /api/records/{id}`, as a steward does but with no reason needed; and
+  a file loaded with *Update records already loaded* corrects each record
+  whose id it has, counts the rows with the values a record already has as
+  *unchanged*, and adds the rest. Without it, such a row waits in quarantine
+  as a record sent twice. *Download* on the Problems page
+  (`GET /api/quality/problems.csv`, the same filters) writes the problems
+  found as a file to send to the source; an SSN is never in it.
+
+A record a correction or an acceptance gives a matching id may now match
+another master's. The pair goes to the Review queue, marked "Matched after
+a correction" (or "after a problem was accepted"), even under a rule that
+merges on its own: a typo in an ID must not join two people unseen. Nothing
+merges, and a master is never split by a correction; *Undo* on its history
+takes a record out.
+
 ## A master's history, and undoing it
 
 Each time records come together is kept, as Verity's `merge_event` keeps

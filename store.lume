@@ -192,7 +192,9 @@ SCHEMA = """
     reason    text,
     batch_id  int,
     before    jsonb NOT NULL,
-    after     jsonb NOT NULL
+    after     jsonb NOT NULL,
+    -- the SSN's hash before, to put it back; never shown
+    ssn_hash_before text
   );
   """
 
@@ -841,6 +843,9 @@ pub def lock_keys(tx: Db, keys: [Str]) -> () or Error:
     SELECT pg_advisory_xact_lock(1650166, k) FROM (SELECT DISTINCT hashtext(x) AS k FROM unnest($1::text[]) AS x) s ORDER BY k
     """, [keys.sql])?
   ()
+
+# Holds the master a record is in until the transaction ends, and gives it.
+pub def lock_master_of(tx: Db, id: Str) -> Int or Error = Ok(lock_masters(tx, [id], None)?.at(0))
 
 # Holds the masters these records are in until the transaction ends, by
 # their numbers in order, and gives each record's master. A record moved

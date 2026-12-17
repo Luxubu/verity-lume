@@ -172,7 +172,48 @@ export interface MasterDetail {
   records: { record: Person; joined_by: string | null; join_event: number | null; set_aside: SetAside; problems: Problem[] }[]
   // how each kind of field of the master's record was chosen, in words
   chosen: Record<TrustField, string>
+  // its records' corrections, newest first
+  corrections: Correction[]
 }
+
+// A record's values as a correction keeps them: an SSN only as whether it
+// has one and whether it changed, never its digits.
+export type CorrectionValues = Partial<Record<CorrectField, string>> & { has_ssn: boolean; ssn_changed: boolean }
+
+export const CORRECT_FIELDS = ['first_name', 'last_name', 'dob', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
+export type CorrectField = (typeof CORRECT_FIELDS)[number]
+
+// A correction of a record: by a steward, or sent by its source by the API
+// or a file.
+export interface Correction {
+  id: number
+  record: string
+  via: 'steward' | 'api' | 'file'
+  by: string
+  at: string
+  reason: string | null
+  batch: number | null
+  before: CorrectionValues
+  after: CorrectionValues
+}
+
+// What a correction came to.
+export interface Corrected {
+  record: string
+  master: number
+  // false: the values were those it had, and nothing was kept
+  changed: boolean
+  correction: number | null
+  problems: Finding[]
+  set_aside: string[]
+  // the problems it took away
+  corrected: number
+  // the record it now matches, put to a steward with it
+  review_with: string | null
+}
+
+// A record's new values; a blank SSN keeps the one it has.
+export type CorrectIn = Partial<Record<CorrectField, string>> & { ssn?: string; reason: string }
 
 export const DQ_FIELDS = ['source_object_id', 'name', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
 export const DQ_CHECKS = ['required', 'format', 'range', 'one_of', 'not_one_of'] as const
@@ -484,6 +525,11 @@ export interface Batch {
   fixed: number
   dropped: number
   error: string | null
+  // whether a row whose record is kept already corrected it; how many did,
+  // and how many had the values it had
+  updates: boolean
+  updated: number
+  unchanged: number
 }
 
 export interface HeldRecord {
@@ -639,6 +685,9 @@ export const api = {
   acceptProblem: (id: number, reason: string) =>
     call<ProblemDecided>(`/quality/problems/${id}/accept`, { method: 'POST', body: JSON.stringify({ reason }) }),
   reopenProblem: (id: number) => call<ProblemDecided>(`/quality/problems/${id}/reopen`, { method: 'POST', body: '{}' }),
+  personWithAside: (id: string) => call<Person & { set_aside: SetAside }>(`/people/${encodeURIComponent(id)}`),
+  correctRecord: (id: string, body: CorrectIn) => post<Corrected>(`/records/${encodeURIComponent(id)}/correct`, body),
+  putBack: (correction: number, reason: string) => post<Corrected>(`/corrections/${correction}/put-back`, { reason }),
   nicknames: (q: string, limit: number, offset: number) =>
     call<Nicknames>(`/nicknames?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
   addNickname: (full_name: string, nickname: string, note: string) => post<NicknamePair>('/nicknames', { full_name, nickname, note: note || null }),
@@ -665,11 +714,18 @@ export const api = {
   audit: (user: string, before: number, limit: number) =>
     call<AuditRow[]>(`/audit?user=${encodeURIComponent(user)}&before=${before}&limit=${limit}`),
   upload: (file: File) => send_file<Upload>('/uploads', file),
-  startBatch: (upload: string, source: string, mapping: Mapping) => post<Batch>('/batches', { upload, source, mapping }),
+  startBatch: (upload: string, source: string, mapping: Mapping, updates = false) => post<Batch>('/batches', { upload, source, mapping, updates }),
   batches: () => call<Batch[]>('/batches'),
   batch: (id: number) => call<Batch>(`/batches/${id}`),
   quarantine: (id: number) => call<Held[]>(`/batches/${id}/quarantine`),
   fix: (id: number, record: HeldRecord, ssn: string) => post<{ master: number; how: string }>(`/quarantine/${id}/fix`, ssn ? { record, ssn } : { record }),
   drop: (id: number) => call<null>(`/quarantine/${id}/drop`, { method: 'POST' }),
   exportUrl: '/api/export/masters.csv',
+  // the problems a search finds, as a file for their source to fix them
+  problemsCsvUrl: (s: ProblemSearch) => {
+    const p = new URLSearchParams()
+    for (const k of ['source', 'field', 'rule', 'severity', 'kind', 'held', 'status'] as const) if (s[k]) p.set(k, s[k])
+    if (s.q.trim()) p.set('q', s.q.trim())
+    return `/api/quality/problems.csv?${p}`
+  },
 }

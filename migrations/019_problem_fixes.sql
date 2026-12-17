@@ -62,7 +62,9 @@ BEGIN
       reason    text,
       batch_id  int,
       before    jsonb NOT NULL,
-      after     jsonb NOT NULL
+      after     jsonb NOT NULL,
+      -- the SSN's hash before, to put it back; never shown
+      ssn_hash_before text
     );
     CREATE INDEX IF NOT EXISTS correction_person ON mdm.correction (person_id);
   END IF;

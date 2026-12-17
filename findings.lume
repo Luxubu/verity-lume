@@ -373,10 +373,12 @@ SHOWN = """
   nullif(trim(coalesce(p.first_name, '') || ' ' || coalesce(p.last_name, '')), '') AS name,
   (SELECT d.advice FROM mdm_config.dq_rule d WHERE d.code = f.rule) AS advice,
   (#{STATUS}) AS status,
-  (SELECT d.decided_by FROM mdm.finding_decision d WHERE d.person_id = f.person_id AND d.rule = f.rule AND d.field = f.field
-     AND d.withdrawn_at IS NULL AND d.value_key = (#{VALUE_KEY}) ORDER BY d.id DESC LIMIT 1) AS decided_by,
-  (SELECT d.reason FROM mdm.finding_decision d WHERE d.person_id = f.person_id AND d.rule = f.rule AND d.field = f.field
-     AND d.withdrawn_at IS NULL AND d.value_key = (#{VALUE_KEY}) ORDER BY d.id DESC LIMIT 1) AS reason
+  CASE WHEN f.corrected_by IS NOT NULL THEN (SELECT c.made_by FROM mdm.correction c WHERE c.id = f.corrected_by)
+  ELSE (SELECT d.decided_by FROM mdm.finding_decision d WHERE d.person_id = f.person_id AND d.rule = f.rule AND d.field = f.field
+     AND d.withdrawn_at IS NULL AND d.value_key = (#{VALUE_KEY}) ORDER BY d.id DESC LIMIT 1) END AS decided_by,
+  CASE WHEN f.corrected_by IS NOT NULL THEN (SELECT coalesce(c.reason, 'sent by the source (' || c.via || ')') FROM mdm.correction c WHERE c.id = f.corrected_by)
+  ELSE (SELECT d.reason FROM mdm.finding_decision d WHERE d.person_id = f.person_id AND d.rule = f.rule AND d.field = f.field
+     AND d.withdrawn_at IS NULL AND d.value_key = (#{VALUE_KEY}) ORDER BY d.id DESC LIMIT 1) END AS reason
   """
 
 def problem_of(r: Row) -> Problem or Error =
@@ -410,3 +412,34 @@ pub def of_records(db: Db, ids: [Str]) -> {Str: [Problem]} or Error:
     had.push(p)
     out[id] = had
   Ok(out)
+
+# The problems a look finds, as a file for their source to fix them at
+# home: a line each, oldest first, up to `most`. An SSN's value is never
+# written, nor a message about one quoting it.
+pub CSV_HEADER = ["record", "source", "field", "rule", "severity", "status", "what is wrong", "value as it came", "what to do", "found at"]
+
+pub def problems_csv(db: Db, look: Look, most: Int) -> [[Str]] or Error:
+  (n, pattern) = store.looked_for(look.q)
+  asked = [n.sql, pattern.sql, look.source.sql, look.field.sql, look.rule.sql, look.severity.sql, look.kind.sql, look.held.sql, look.status.sql]
+  rows = db.query("""
+    SELECT #{SHOWN}, q.line, f.value, f.found_at::text AS found_text
+    FROM mdm.finding f
+    LEFT JOIN mdm.person p ON p.id = f.person_id
+    LEFT JOIN mdm.quarantine q ON q.id = f.quarantine_id
+    WHERE #{WHERE}
+    ORDER BY f.id LIMIT $10
+    """, asked + [most.sql])?
+  rows.try_map(csv_line)
+
+def csv_line(r: Row) -> [Str] or Error:
+  field = r.str("field")?
+  ssn = field == "ssn"
+  at = match r.opt_str("person_id")?:
+    Some(id) -> id
+    None -> "held: batch #{r.opt_int("batch_id")?.or(0)}, line #{r.opt_int("line")?.or(0)}"
+  Ok([
+    at, r.str("source")?, field, r.str("rule")?, r.str("severity")?, r.str("status")?,
+    if ssn: "the SSN: #{r.str("rule")?} (not shown)" else: r.str("message")?,
+    if ssn: "(SSN not shown)" else: r.opt_str("value")?.or(""),
+    r.opt_str("advice")?.or(""), r.str("found_text")?,
+  ])

@@ -289,7 +289,7 @@ async def cases(db: Db, api: Str, password: Str) -> [Str] or Error:
   file = Path.join(ingest.upload_dir(up), "1-race.csv")
   File.write(file, batch_file(10))?
   seen_file = ingest.look(up, "race.csv")?
-  (rb, first) = ingest.begin(db, up, "RRB", seen_file.mapping, "the race test")?
+  (rb, first) = ingest.begin(db, up, "RRB", seen_file.mapping, "the race test", false)?
   ingest.run(db, rb, first)?
   db.execute("UPDATE mdm.batch SET state = 'reading', reader = $2, beat = now() - interval '3 minutes' WHERE id = $1", [rb.sql, first.sql])?
   File.write(file, batch_file(30))?

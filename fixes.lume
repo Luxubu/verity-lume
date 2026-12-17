@@ -13,9 +13,13 @@ import json
 import postgres
 import postgres.Db
 import dq
+import dq.Finding
 import feed
 import findings
 import nickname
+import normalize
+import person
+import quality
 import recheck
 import store
 
@@ -80,3 +84,200 @@ pub def reopen(db: Db, finding: Int, by: Str) -> Decided or Error:
     aside = has.reject { |x| had.contains?(x) }.to_list
     feed.note(tx, "problem.reopened", [("finding", finding), ("record", id), ("rule", f.str("rule")?), ("set_aside", aside), ("by", by)])?
     Ok(Decided(finding: finding, record: id, master: master, status: "open", given_back: [], set_aside: aside, review_with: None))
+
+# ---- a record corrected ------------------------------------------------------
+#
+# A steward, or the source by the API or a file, may correct a record's
+# values. The new values are judged as a new record's are: a problem that
+# holds a record refuses the correction. What it had is kept, in
+# mdm.correction, with who, how and why, so nothing is lost and it can be
+# put back; an SSN only as whether it changed, its hash apart, never shown.
+# A problem the correction took away is kept, marked corrected by it. The
+# master's record is worked out again. A record that now matches another
+# master's goes to a steward with it, marked, and is never merged by a rule;
+# nor is its master ever split by a correction.
+
+# What a correction came to: `changed` false when the values were those it
+# had, and nothing was kept; the problems it has now; the ids set aside; the
+# problems it took away; the record it was put to a steward with, if any.
+pub struct Corrected:
+  record: Str
+  master: Int
+  changed: Bool
+  correction: Int?
+  problems: [Finding]
+  set_aside: [Str]
+  corrected: Int
+  review_with: Str?
+
+# What becomes of a record's SSN: `keep` it as it is, `given` the digits in
+# `ssn`, or `restore` the hash `hash` (putting a correction back).
+pub struct Ssn:
+  how: Str
+  digits: Str
+  hash: Str?
+
+pub def keep_ssn() -> Ssn = Ssn(how: "keep", digits: "", hash: None)
+
+# An SSN as sent: blank keeps the one it has.
+pub def ssn_given(s: Str?) -> Ssn =
+  match s:
+    Some(x) if not x.trim.empty? -> Ssn(how: "given", digits: x.trim, hash: None)
+    _ -> keep_ssn()
+
+# the fields a correction keeps, before and after, in this order
+SHOWN_FIELDS = ["first_name", "last_name", "dob", "addr_line1", "city", "state", "zip", "mbi", "hicn", "carrier", "account", "group", "member_id"]
+
+def shown(values: {Str: Str}) -> [(Str, Str)] =
+  SHOWN_FIELDS.filter { |k| values[k] != None }.map { |k| (k, values[k].or("")) }.to_list
+
+def opt(m: {Str: Str}, k: Str) -> Str? = m[k]
+
+# A record's values as a correction keeps them, made a record again.
+pub def record_of(id: Str, m: {Str: Str}) -> quality.Record =
+  quality.Record(
+    source_object_id: id, first_name: m["first_name"].or(""), last_name: m["last_name"].or(""), dob: m["dob"].or(""),
+    addr_line1: m["addr_line1"].or(""), city: m["city"].or(""), state: m["state"].or(""), zip: m["zip"].or(""),
+    mbi: opt(m, "mbi"), hicn: opt(m, "hicn"), carrier: opt(m, "carrier"), account: opt(m, "account"), group: opt(m, "group"),
+    member_id: opt(m, "member_id"),
+  )
+
+def values_json(v: [(Str, Str)], has_ssn: Bool, ssn_changed: Bool) -> Str =
+  json.show(json.obj(v.map { |k, x| (k, x.to_json) }.to_list + [("has_ssn", has_ssn.to_json), ("ssn_changed", ssn_changed.to_json)]))
+
+# A record corrected, in a transaction the caller keeps: `r` its new values,
+# `ssn` what becomes of its SSN; `via` is `steward`, `api` or `file`, `by`
+# who, `reason` why (a steward must say), `batch` the file's batch.
+pub def correct_in(tx: Db, id: Str, r: quality.Record, ssn: Ssn, via: Str, by: Str, reason: Str?, batch: Int?) -> Corrected or Error:
+  why = match reason:
+    Some(x) if not x.trim.empty? -> Some(x.trim)
+    _ -> None
+  return Error("say why you corrected it: a reason is kept with the correction") if via == "steward" and why == None
+  row = tx.query_opt("SELECT #{store.COLUMNS}, p.set_aside::text AS aside, p.came::text AS came FROM mdm.person p WHERE p.id = $1", [id.sql])?
+    .or_error("no record `#{id}`")?
+  old = store.from_row(row)?
+  aside = recheck.aside_of(row.opt_str("aside")?)?
+  (whole, _) = recheck.placed(old, aside, [])
+  # what it was found with before: the SSN's carried over when it is kept
+  var numbered: [(Int, Finding)] = []
+  for f in tx.query("SELECT id, rule, field, severity, kind, message, value FROM mdm.finding WHERE person_id = $1 AND corrected_by IS NULL ORDER BY id", [id.sql])?:
+    numbered.push((f.int("id")?, Finding(rule: f.str("rule")?, field: f.str("field")?, severity: f.str("severity")?, kind: f.str("kind")?,
+      message: f.str("message")?, value: f.opt_str("value")?)))
+  ready = dq.ready(dq.rules(tx)?)?
+  (rules, _) = ready
+  source = quality.source_of(id)
+  rec = quality.Record(source_object_id: id, first_name: r.first_name, last_name: r.last_name, dob: r.dob, addr_line1: r.addr_line1,
+    city: r.city, state: r.state, zip: r.zip, mbi: r.mbi, hicn: r.hicn, carrier: r.carrier, account: r.account, group: r.group,
+    member_id: r.member_id)
+  hash = match ssn.how:
+    "given" -> normalize.ssn_hash(ssn.digits, person.salt())
+    "restore" -> ssn.hash
+    _ -> whole.ssn_hash
+  var found = quality.judge(ready, rec, if ssn.how == "given": ssn.digits else: "", source)
+  if ssn.how != "given":
+    # an SSN kept as its hash is judged by no rule again: what its rules
+    # found stays, while they are on, if the SSN is the one it had
+    found = found.filter { |f| f.field != "ssn" }.to_list
+    if hash == whole.ssn_hash:
+      for h in numbered:
+        f = h.1
+        next if f.field != "ssn"
+        match rules.find { |x| x.code == f.rule and (x.source == None or x.source == Some(source)) }:
+          Some(x) -> found.push(Finding(rule: f.rule, field: f.field, severity: x.severity, kind: f.kind, message: f.message, value: None))
+          None -> ()
+  held = quality.held(found)
+  return Error("the data-quality rules hold this correction: #{held.join("; ")}") if not held.empty?
+  given = quality.person_of(rec, hash)
+  ssn_changed = hash != whole.ssn_hash
+  before = shown(recheck.values_of(old, aside, recheck.aside_of(row.opt_str("came")?)?.to_list).1)
+  after = shown(recheck.values_of(given, {}, quality.came_of(found)).1)
+  if before == after and not ssn_changed:
+    master = tx.query_one("SELECT master_id FROM mdm.person WHERE id = $1", [id.sql])?.int("master_id")?
+    return Ok(Corrected(record: id, master: master, changed: false, correction: None, problems: found.filter { |f| f.kind == "problem" }.to_list,
+      set_aside: aside.keys.to_list.sort, corrected: 0, review_with: None))
+  decisions = recheck.accepted_of(tx, [id])?[id].or([])
+  (now, set) = quality.set_aside(given, recheck.unaccepted(found, decisions, given, {}))
+  store.lock_keys(tx, old.block_keys + whole.block_keys + now.block_keys + ["ID:#{id}"])?
+  master = store.lock_master_of(tx, id)?
+  c = tx.query_one("""
+    INSERT INTO mdm.correction (person_id, via, made_by, reason, batch_id, before, after, ssn_hash_before)
+    VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8) RETURNING id
+    """, [id.sql, via.sql, by.sql, why.sql, batch.sql, values_json(before, whole.ssn_hash != None, false).sql,
+      values_json(after, hash != None, ssn_changed).sql, whole.ssn_hash.sql])?.int("id")?
+  # a problem the new values have not is one the correction took away
+  var gone: [Int] = []
+  var kept: [(Int, Finding)] = []
+  for h in numbered:
+    if h.1.kind == "problem" and not found.contains?(h.1):
+      gone.push(h.0)
+    else:
+      kept.push(h)
+  tx.execute("UPDATE mdm.finding SET corrected_by = $2 WHERE id = ANY($1)", [gone.sql, c.sql])? if not gone.empty?
+  tx.execute("""
+    UPDATE mdm.person SET ssn_hash = $2, first_name = $3, last_name = $4, dob = $5, address = $6, city_state = $7, zip = $8,
+      mbi = $9, hicn = $10, carrier = $11, account = $12, group_id = $13, member_id = $14, set_aside = $15::text::jsonb, came = NULL
+    WHERE id = $1
+    """, [id.sql, now.ssn_hash.sql, now.first_name.sql, now.last_name.sql, now.dob.sql, now.address.sql, now.city_state.sql, now.zip.sql,
+      now.ids.mbi.sql, now.ids.hicn.sql, now.ids.carrier.sql, now.ids.account.sql, now.ids.group.sql, now.ids.member_id.sql,
+      quality.aside_json(set).sql])?
+  if now.block_keys != old.block_keys:
+    tx.execute("DELETE FROM mdm.block WHERE person_id = $1", [id.sql])?
+    tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [now.block_keys.sql, id.sql])?
+  # `replace` keeps what it found the same, and notes what the values came as
+  quality.replace(tx, id, kept, found, set)?
+  store.regild(tx, master)?
+  review = store.rematch_in(tx, now, master, "correction", nickname.load(tx)?)?
+  feed.note(tx, "record.corrected", [("record", id), ("master", master), ("correction", c), ("via", via), ("by", by), ("corrected", gone.len),
+    ("review_with", review)])?
+  Ok(Corrected(record: id, master: master, changed: true, correction: Some(c), problems: found.filter { |f| f.kind == "problem" }.to_list,
+    set_aside: set.map { |a| a.0 }.to_list.sort, corrected: gone.len, review_with: review))
+
+pub def correct(db: Db, id: Str, r: quality.Record, ssn: Ssn, via: Str, by: Str, reason: Str?) -> Corrected or Error =
+  db.transaction { |tx| correct_in(tx, id, r, ssn, via, by, reason, None) }
+
+# A correction put back: the values it replaced, its SSN's hash too, as a
+# correction of its own, by a steward, and why.
+pub def put_back(db: Db, correction: Int, by: Str, reason: Str) -> Corrected or Error:
+  db.transaction do |tx|
+    c = tx.query_opt("SELECT person_id, before::text AS before, ssn_hash_before FROM mdm.correction WHERE id = $1", [correction.sql])?
+      .or_error("no correction #{correction}")?
+    id = c.str("person_id")?
+    was = recheck.aside_of(Some(c.str("before")?))?
+    correct_in(tx, id, record_of(id, was), Ssn(how: "restore", digits: "", hash: c.opt_str("ssn_hash_before")?), "steward", by,
+      Some(if reason.trim.empty?: "" else: "put back correction #{correction}: #{reason.trim}"), None)
+
+# A correction as the API shows it: what it had and has, an SSN only as
+# whether it has one and whether it changed.
+pub def corrected_json(c: Corrected) -> json.Json =
+  json.obj([
+    ("record", c.record.to_json), ("master", c.master.to_json), ("changed", c.changed.to_json), ("correction", c.correction.to_json),
+    ("problems", c.problems.map(quality.finding_doc).to_list.to_json), ("set_aside", c.set_aside.to_json),
+    ("corrected", c.corrected.to_json), ("review_with", c.review_with.to_json),
+  ])
+
+# The corrections of these records, newest first: who, how, when, why, and
+# the values before and after.
+pub def corrections_of(db: Db, ids: [Str]) -> [json.Json] or Error:
+  rows = db.query("""
+    SELECT id, person_id, via, made_by, made_at::text AS made_at, reason, batch_id, before::text AS before, after::text AS after
+    FROM mdm.correction WHERE person_id = ANY($1) ORDER BY id DESC LIMIT 200
+    """, [ids.sql])?
+  rows.try_map { |r|
+    Ok(json.obj([
+      ("id", r.int("id")?.to_json), ("record", r.str("person_id")?.to_json), ("via", r.str("via")?.to_json), ("by", r.str("made_by")?.to_json),
+      ("at", r.str("made_at")?.to_json), ("reason", r.opt_str("reason")?.to_json), ("batch", r.opt_int("batch_id")?.to_json),
+      ("before", json.parse(r.str("before")?)?), ("after", json.parse(r.str("after")?)?),
+    ]))
+  }
+
+test "a blank SSN sent with a correction keeps the one the record has":
+  assert ssn_given(None).how == "keep"
+  assert ssn_given(Some("  ")).how == "keep"
+  s = ssn_given(Some(" 512-34-6701 "))
+  assert s.how == "given" and s.digits == "512-34-6701"
+
+test "the values a correction keeps make the record again, to put it back":
+  kept = shown({"first_name": "hana", "last_name": "lind", "dob": "1948-09-10", "mbi": "1BG4TE5MK73", "source_object_id": "CIL-1", "name": "hana lind"})
+  assert kept == [("first_name", "hana"), ("last_name", "lind"), ("dob", "1948-09-10"), ("mbi", "1BG4TE5MK73")]
+  r = record_of("CIL-1", {"first_name": "hana", "dob": "1948-09-10", "mbi": "1BG4TE5MK73"})
+  assert r.source_object_id == "CIL-1" and r.first_name == "hana" and r.last_name == "" and r.mbi == Some("1BG4TE5MK73") and r.hicn == None

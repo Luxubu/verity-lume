@@ -71,8 +71,9 @@ function MapColumns({ upload, onBack }: { upload: Upload; onBack: () => void }) 
   const navigate = useNavigate()
   const [mapping, setMapping] = useState<Mapping>(upload.mapping)
   const [source, setSource] = useState(sourceFrom(upload.file_name))
+  const [updates, setUpdates] = useState(false)
   const start = useMutation({
-    mutationFn: () => api.startBatch(upload.upload, source, mapping),
+    mutationFn: () => api.startBatch(upload.upload, source, mapping, updates),
     onSuccess: (b) => navigate(`/batches/${b.id}`),
   })
   const used = new Set(Object.values(mapping).filter(Boolean))
@@ -119,6 +120,17 @@ function MapColumns({ upload, onBack }: { upload: Upload; onBack: () => void }) 
                 <Input value={source} onChange={(e) => setSource(e.target.value.toUpperCase())} placeholder="PORTAL" required />
               </label>
             </div>
+            <label className="flex items-start gap-2 rounded-lg border border-border px-3 py-2 text-sm">
+              <input type="checkbox" checked={updates} onChange={(e) => setUpdates(e.target.checked)} className="mt-0.5 h-4 w-4 accent-brand-600" />
+              <span>
+                <span className="font-medium text-ink">Update records already loaded</span>
+                <span className="block text-xs text-ink-secondary">
+                  For a file of corrections from the source. A row whose record id is loaded already corrects that record: the old values are kept, its problems are
+                  checked again, and a new match goes to the Review queue. Rows with the values a record already has count as unchanged. Left off, such a row waits in
+                  quarantine as a record sent twice.
+                </span>
+              </span>
+            </label>
             {start.error && <Failed error={start.error} />}
             <div className="flex flex-wrap justify-end gap-2">
               <Button type="button" variant="ghost" onClick={onBack}>Another file</Button>
