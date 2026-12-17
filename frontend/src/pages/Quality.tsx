@@ -255,9 +255,27 @@ export default function Quality() {
               hint="Values read right as they were kept, such as a ZIP given back its leading zero"
               icon={<Wand2 className="h-4 w-4" />}
               tone="bg-brand-50 text-brand-600"
-              to={t.fixed > 0 ? problemsLink({ kind: 'fixed', source }) : undefined}
+              to={t.fixed > 0 ? problemsLink({ status: 'fixed', source }) : undefined}
             />
           </div>
+          <Card className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 text-sm text-ink-secondary sm:px-6">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">Dealt with</span>
+            <Link className="hover:underline" to={problemsLink({ status: 'corrected', source })}>
+              <span className="font-semibold tabular-nums text-ink">{t.corrected.toLocaleString()}</span> corrected
+            </Link>
+            <Link className="hover:underline" to={problemsLink({ status: 'accepted', source })}>
+              <span className="font-semibold tabular-nums text-ink">{t.accepted.toLocaleString()}</span> accepted as no problem
+            </Link>
+            <span>
+              {t.oldest_open_days === null ? (
+                'No problem is open'
+              ) : (
+                <>
+                  Oldest open problem: <span className="font-semibold tabular-nums text-ink">{t.oldest_open_days === 0 ? 'today' : `${t.oldest_open_days} day${t.oldest_open_days === 1 ? '' : 's'}`}</span>
+                </>
+              )}
+            </span>
+          </Card>
           <Sources rows={all.data?.sources ?? data.sources} chosen={source} />
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <Fields rows={data.fields} source={source} />

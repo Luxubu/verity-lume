@@ -77,6 +77,30 @@ export interface Problem extends Finding {
   quarantine: number | null
   batch: number | null
   line: number | null
+  // what to do about it
+  advice: string | null
+  // open: still to deal with; accepted: a steward said it is no problem;
+  // corrected: a correction took it away; fixed: a value kept fixed
+  status: ProblemStatus
+  // who accepted it, and why
+  decided_by: string | null
+  reason: string | null
+  // the correction that took it away
+  correction: number | null
+}
+
+export type ProblemStatus = 'open' | 'accepted' | 'corrected' | 'fixed'
+
+// what accepting a problem, or withdrawing that, came to (fixes.lume)
+export interface ProblemDecided {
+  finding: number
+  record: string
+  master: number
+  status: ProblemStatus
+  given_back: string[]
+  set_aside: string[]
+  // the record it was put to a steward with, if the id given back matches one
+  review_with: string | null
 }
 
 // How things stand: records kept, those no rule found a problem in, those
@@ -89,6 +113,11 @@ export interface QualityTiles {
   set_aside: number
   fixed: number
   held: number
+  // problems a steward accepted as none, and those a correction took away
+  accepted: number
+  corrected: number
+  // how many days the oldest open problem has waited
+  oldest_open_days: number | null
 }
 
 export interface QualitySource extends QualityTiles {
@@ -135,6 +164,7 @@ export interface ProblemSearch {
   severity: Finding['severity'] | ''
   kind: Finding['kind'] | ''
   held: '' | 'true' | 'false'
+  status: ProblemStatus | ''
 }
 
 export interface MasterDetail {
@@ -142,7 +172,48 @@ export interface MasterDetail {
   records: { record: Person; joined_by: string | null; join_event: number | null; set_aside: SetAside; problems: Problem[] }[]
   // how each kind of field of the master's record was chosen, in words
   chosen: Record<TrustField, string>
+  // its records' corrections, newest first
+  corrections: Correction[]
 }
+
+// A record's values as a correction keeps them: an SSN only as whether it
+// has one and whether it changed, never its digits.
+export type CorrectionValues = Partial<Record<CorrectField, string>> & { has_ssn: boolean; ssn_changed: boolean }
+
+export const CORRECT_FIELDS = ['first_name', 'last_name', 'dob', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
+export type CorrectField = (typeof CORRECT_FIELDS)[number]
+
+// A correction of a record: by a steward, or sent by its source by the API
+// or a file.
+export interface Correction {
+  id: number
+  record: string
+  via: 'steward' | 'api' | 'file'
+  by: string
+  at: string
+  reason: string | null
+  batch: number | null
+  before: CorrectionValues
+  after: CorrectionValues
+}
+
+// What a correction came to.
+export interface Corrected {
+  record: string
+  master: number
+  // false: the values were those it had, and nothing was kept
+  changed: boolean
+  correction: number | null
+  problems: Finding[]
+  set_aside: string[]
+  // the problems it took away
+  corrected: number
+  // the record it now matches, put to a steward with it
+  review_with: string | null
+}
+
+// A record's new values; a blank SSN keeps the one it has.
+export type CorrectIn = Partial<Record<CorrectField, string>> & { ssn?: string; reason: string }
 
 export const DQ_FIELDS = ['source_object_id', 'name', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
 export const DQ_CHECKS = ['required', 'format', 'range', 'one_of', 'not_one_of'] as const
@@ -168,6 +239,8 @@ export interface RuleRow extends Omit<DqRule, 'check'> {
   built_in: boolean
   updated_by?: string
   updated_at?: number
+  // what to do about what it finds
+  advice?: string | null
 }
 
 // a value tried against a rule
@@ -287,6 +360,9 @@ export interface Review {
   evidence: Evidence[]
   // the two first names, folded, when the nickname table links them
   nickname: { full: string; nick: string } | null
+  // a pair found after a steward corrected a record, or accepted a problem
+  // and gave an id back: never merged by a rule
+  after_change: 'correction' | 'accepted' | null
 }
 
 export type ReviewOrder = 'likeliest' | 'unlikeliest'
@@ -449,6 +525,11 @@ export interface Batch {
   fixed: number
   dropped: number
   error: string | null
+  // whether a row whose record is kept already corrected it; how many did,
+  // and how many had the values it had
+  updates: boolean
+  updated: number
+  unchanged: number
 }
 
 export interface HeldRecord {
@@ -565,7 +646,12 @@ export const api = {
   tryRule: (rule: DqRule, value: string) => call<Tried>('/dq-rules/try', { method: 'POST', body: JSON.stringify({ rule, value }) }),
   previewRule: (rule: DqRule) => call<RulePreview>('/dq-rules/preview', { method: 'POST', body: JSON.stringify({ rule }) }),
   recheck: () => call<{ recheck: number }>('/quality/recheck', { method: 'POST', body: '{}' }),
-  saveDqRule: (r: DqRule) => call<DqRule>(`/dq-rules/${encodeURIComponent(r.code)}`, { method: 'PUT', body: JSON.stringify(r) }),
+  // `advice` left out keeps what the rule says to do; null or '' says nothing
+  saveDqRule: (r: DqRule, advice?: string | null) =>
+    call<DqRule>(`/dq-rules/${encodeURIComponent(r.code)}`, {
+      method: 'PUT',
+      body: JSON.stringify(advice === undefined ? r : { ...r, advice }),
+    }),
   removeDqRule: (code: string) => del(`/dq-rules/${encodeURIComponent(code)}`),
   survivorship: () => call<{ policy: Policy; sources: string[] }>('/survivorship'),
   setSurvivorship: (p: Policy) => call<{ policy: Policy; changed: number }>('/survivorship', { method: 'PUT', body: JSON.stringify(p) }),
@@ -591,11 +677,17 @@ export const api = {
   qualitySummary: (source: string) => call<QualitySummary>(`/quality/summary${source ? `?source=${encodeURIComponent(source)}` : ''}`),
   problems: (s: ProblemSearch, limit: number, offset: number) => {
     const p = new URLSearchParams({ limit: String(limit), offset: String(offset) })
-    for (const k of ['source', 'field', 'rule', 'severity', 'kind', 'held'] as const) if (s[k]) p.set(k, s[k])
+    for (const k of ['source', 'field', 'rule', 'severity', 'kind', 'held', 'status'] as const) if (s[k]) p.set(k, s[k])
     if (s.q.trim()) p.set('q', s.q.trim())
     return call<{ total: number; problems: Problem[] }>(`/quality/problems?${p}`)
   },
   qualityRules: () => call<Count[]>('/quality/rules'),
+  acceptProblem: (id: number, reason: string) =>
+    call<ProblemDecided>(`/quality/problems/${id}/accept`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  reopenProblem: (id: number) => call<ProblemDecided>(`/quality/problems/${id}/reopen`, { method: 'POST', body: '{}' }),
+  personWithAside: (id: string) => call<Person & { set_aside: SetAside }>(`/people/${encodeURIComponent(id)}`),
+  correctRecord: (id: string, body: CorrectIn) => post<Corrected>(`/records/${encodeURIComponent(id)}/correct`, body),
+  putBack: (correction: number, reason: string) => post<Corrected>(`/corrections/${correction}/put-back`, { reason }),
   nicknames: (q: string, limit: number, offset: number) =>
     call<Nicknames>(`/nicknames?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
   addNickname: (full_name: string, nickname: string, note: string) => post<NicknamePair>('/nicknames', { full_name, nickname, note: note || null }),
@@ -622,11 +714,18 @@ export const api = {
   audit: (user: string, before: number, limit: number) =>
     call<AuditRow[]>(`/audit?user=${encodeURIComponent(user)}&before=${before}&limit=${limit}`),
   upload: (file: File) => send_file<Upload>('/uploads', file),
-  startBatch: (upload: string, source: string, mapping: Mapping) => post<Batch>('/batches', { upload, source, mapping }),
+  startBatch: (upload: string, source: string, mapping: Mapping, updates = false) => post<Batch>('/batches', { upload, source, mapping, updates }),
   batches: () => call<Batch[]>('/batches'),
   batch: (id: number) => call<Batch>(`/batches/${id}`),
   quarantine: (id: number) => call<Held[]>(`/batches/${id}/quarantine`),
   fix: (id: number, record: HeldRecord, ssn: string) => post<{ master: number; how: string }>(`/quarantine/${id}/fix`, ssn ? { record, ssn } : { record }),
   drop: (id: number) => call<null>(`/quarantine/${id}/drop`, { method: 'POST' }),
   exportUrl: '/api/export/masters.csv',
+  // the problems a search finds, as a file for their source to fix them
+  problemsCsvUrl: (s: ProblemSearch) => {
+    const p = new URLSearchParams()
+    for (const k of ['source', 'field', 'rule', 'severity', 'kind', 'held', 'status'] as const) if (s[k]) p.set(k, s[k])
+    if (s.q.trim()) p.set('q', s.q.trim())
+    return `/api/quality/problems.csv?${p}`
+  },
 }

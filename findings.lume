@@ -32,6 +32,11 @@ pub struct Tiles:
   fixed: Int
   # rows held in quarantine, for a steward to fix or drop
   held: Int
+  # problems a steward accepted as none, and those a correction took away
+  accepted: Int
+  corrected: Int
+  # how many days the oldest open problem has waited, if one is open
+  oldest_open_days: Int?
 
 pub struct SourceRow:
   source: Str
@@ -41,6 +46,9 @@ pub struct SourceRow:
   set_aside: Int
   fixed: Int
   held: Int
+  accepted: Int
+  corrected: Int
+  oldest_open_days: Int?
   # the rule that found the most problems in this source, and how many
   top_rule: Str?
   top_count: Int
@@ -71,6 +79,19 @@ pub struct Summary:
   sources: [SourceRow]
   fields: [FieldRow]
   top: [TopProblem]
+
+# What to do about what each built-in check finds.
+pub BUILT_IN_ADVICE = [
+  ("builtin_no_id", "Ask the source to send each record with its own id, then fix the row or drop it."),
+  ("builtin_unreadable_dob", "Correct the birth date to a real day, as 1980-01-15, checking it with the source."),
+  ("builtin_unknown_state", "Use the state's two-letter code, as MA, checking it against the city and ZIP code."),
+  ("builtin_field_count", "The row has too many or too few fields, often a comma inside a value. Fix the row, or the file and load it again."),
+  ("builtin_duplicate_id", "The id is another record's. If this row corrects that record, load the file with \"Update records already loaded\"; if not, ask the source for its own id."),
+]
+
+# what to do about what a rule finds: its own words, or a built-in's
+pub def advice_of(rule: Str, kept: Str?) -> Str? =
+  if kept != None: kept else: BUILT_IN_ADVICE.find { |c, _| c == rule }.map { |_, a| a }
 
 # The built-in holds, which no one writes: what each says.
 pub BUILT_INS = [
@@ -104,6 +125,25 @@ FIELD_HAS = [
 # a finding that counts as a problem: a note does not
 PROBLEM = "f.kind = 'problem' AND f.severity <> 'info'"
 
+# the value a finding is about, as a steward's decision on it keeps it: an
+# SSN's hash, set aside or not, else the value as it came; `f` a finding and
+# `p` its record
+pub VALUE_KEY = "CASE WHEN f.field = 'ssn' THEN coalesce(p.set_aside ->> 'ssn', p.ssn_hash, '') ELSE coalesce(f.value, '') END"
+
+# a finding of a record that a steward accepted as no problem, for the value
+# it is about now: a value changed since opens it again
+pub ACCEPTED = """EXISTS (SELECT 1 FROM mdm.finding_decision d WHERE d.person_id = f.person_id AND d.rule = f.rule
+  AND d.field = f.field AND d.withdrawn_at IS NULL AND d.value_key = (#{VALUE_KEY}))"""
+
+# a problem still open: not taken away by a correction, nor accepted
+OPEN = "#{PROBLEM} AND f.corrected_by IS NULL AND NOT #{ACCEPTED}"
+
+# what a finding is now: `open`, `accepted`, `corrected` or `fixed`; a note
+# is open as a problem is
+STATUS = """CASE WHEN f.corrected_by IS NOT NULL THEN 'corrected' WHEN f.kind = 'fixed' THEN 'fixed'
+  WHEN f.person_id IS NOT NULL AND #{ACCEPTED} THEN 'accepted' ELSE 'open' END"""
+pub STATUSES = ["open", "accepted", "corrected", "fixed"]
+
 # a row held, as it stands: open, not fixed or dropped
 HELD_OPEN = """
   SELECT q.id, coalesce((SELECT f.source FROM mdm.finding f WHERE f.quarantine_id = q.id ORDER BY f.id LIMIT 1), b.source) AS source
@@ -119,17 +159,26 @@ pub def summary(db: Db, source: Str?) -> Summary or Error:
   asked = [source.sql]
   per = db.query("""
     WITH p AS MATERIALIZED (#{PEOPLE}),
-    bad AS (SELECT DISTINCT f.person_id FROM mdm.finding f JOIN p ON p.id = f.person_id WHERE #{PROBLEM}),
-    warned AS (SELECT DISTINCT f.person_id FROM mdm.finding f JOIN p ON p.id = f.person_id WHERE #{PROBLEM} AND f.severity = 'warn'),
-    fixed AS (SELECT f.person_id, count(*) AS n FROM mdm.finding f JOIN p ON p.id = f.person_id WHERE f.kind = 'fixed' GROUP BY 1),
+    bad AS (SELECT DISTINCT f.person_id FROM mdm.finding f JOIN p ON p.id = f.person_id WHERE #{OPEN}),
+    warned AS (SELECT DISTINCT f.person_id FROM mdm.finding f JOIN p ON p.id = f.person_id WHERE #{OPEN} AND f.severity = 'warn'),
+    fixed AS (SELECT f.person_id, count(*) AS n FROM mdm.finding f JOIN p ON p.id = f.person_id WHERE f.kind = 'fixed' AND f.corrected_by IS NULL GROUP BY 1),
+    dealt AS (
+      SELECT f.person_id, count(*) FILTER (WHERE f.corrected_by IS NULL AND #{ACCEPTED}) AS accepted,
+        count(*) FILTER (WHERE f.corrected_by IS NOT NULL) AS corrected,
+        min(f.found_at) FILTER (WHERE f.corrected_by IS NULL AND NOT #{ACCEPTED}) AS oldest
+      FROM mdm.finding f JOIN p ON p.id = f.person_id WHERE #{PROBLEM} GROUP BY 1
+    ),
     held AS (#{HELD_OPEN}),
     each AS (
       SELECT #{SOURCE_OF_PERSON} AS source, count(*)::int AS records,
         count(*) FILTER (WHERE bad.person_id IS NULL)::int AS clean,
         count(*) FILTER (WHERE warned.person_id IS NOT NULL)::int AS flagged,
         count(*) FILTER (WHERE p.set_aside IS NOT NULL AND p.set_aside <> '{}'::jsonb)::int AS set_aside,
-        coalesce(sum(fixed.n), 0)::int AS fixed
+        coalesce(sum(fixed.n), 0)::int AS fixed,
+        coalesce(sum(dealt.accepted), 0)::int AS accepted, coalesce(sum(dealt.corrected), 0)::int AS corrected,
+        (extract(epoch FROM now() - min(dealt.oldest)) / 86400)::int AS oldest_open_days
       FROM p
+      LEFT JOIN dealt ON dealt.person_id = p.id
       LEFT JOIN bad ON bad.person_id = p.id
       LEFT JOIN warned ON warned.person_id = p.id
       LEFT JOIN fixed ON fixed.person_id = p.id
@@ -138,7 +187,8 @@ pub def summary(db: Db, source: Str?) -> Summary or Error:
     holds AS (SELECT source, count(*)::int AS held FROM held WHERE $1::text IS NULL OR source = $1 GROUP BY 1)
     SELECT coalesce(each.source, holds.source) AS source, coalesce(each.records, 0) AS records, coalesce(each.clean, 0) AS clean,
       coalesce(each.flagged, 0) AS flagged, coalesce(each.set_aside, 0) AS set_aside, coalesce(each.fixed, 0) AS fixed,
-      coalesce(holds.held, 0) AS held
+      coalesce(holds.held, 0) AS held, coalesce(each.accepted, 0) AS accepted, coalesce(each.corrected, 0) AS corrected,
+      each.oldest_open_days
     FROM each FULL JOIN holds ON holds.source = each.source
     ORDER BY 2 DESC, 1
     """, asked)?
@@ -149,9 +199,10 @@ pub def summary(db: Db, source: Str?) -> Summary or Error:
     top = tops[s]
     sources.push(SourceRow(
       source: s, records: r.int("records")?, clean: r.int("clean")?, flagged: r.int("flagged")?, set_aside: r.int("set_aside")?,
-      fixed: r.int("fixed")?, held: r.int("held")?, top_rule: top.map { |t| t.0 }, top_count: top.map { |t| t.1 }.or(0),
+      fixed: r.int("fixed")?, held: r.int("held")?, accepted: r.int("accepted")?, corrected: r.int("corrected")?,
+      oldest_open_days: r.opt_int("oldest_open_days")?, top_rule: top.map { |t| t.0 }, top_count: top.map { |t| t.1 }.or(0),
     ))
-  var tiles = Tiles(records: 0, clean: 0, flagged: 0, set_aside: 0, fixed: 0, held: 0)
+  var tiles = Tiles(records: 0, clean: 0, flagged: 0, set_aside: 0, fixed: 0, held: 0, accepted: 0, corrected: 0, oldest_open_days: None)
   for s in sources:
     tiles.records += s.records
     tiles.clean += s.clean
@@ -159,6 +210,11 @@ pub def summary(db: Db, source: Str?) -> Summary or Error:
     tiles.set_aside += s.set_aside
     tiles.fixed += s.fixed
     tiles.held += s.held
+    tiles.accepted += s.accepted
+    tiles.corrected += s.corrected
+    match s.oldest_open_days:
+      Some(d) -> tiles.oldest_open_days = Some(tiles.oldest_open_days.map { |t| t.max(d) }.or(d))
+      None -> ()
   Ok(Summary(source: source, tiles: tiles, sources: sources, fields: fields(db, source)?, top: top(db, source, 10)?))
 
 # Each source's rule that found the most problems, records and rows held
@@ -167,8 +223,8 @@ def top_by_source(db: Db, source: Str?) -> {Str: (Str, Int)} or Error:
   var out: {Str: (Str, Int)} = {}
   for r in db.query("""
     WITH found AS (
-      SELECT split_part(f.person_id, '-', 1) AS source, f.rule FROM mdm.finding f
-      WHERE f.person_id IS NOT NULL AND #{PROBLEM}
+      SELECT split_part(f.person_id, '-', 1) AS source, f.rule FROM mdm.finding f JOIN mdm.person p ON p.id = f.person_id
+      WHERE #{OPEN}
       UNION ALL
       SELECT f.source, f.rule FROM mdm.finding f JOIN mdm.quarantine q ON q.id = f.quarantine_id
       WHERE q.state = 'open' AND #{PROBLEM}
@@ -187,7 +243,7 @@ pub def fields(db: Db, source: Str?) -> [FieldRow] or Error:
   order = FIELD_HAS.map { |f, _| f }.to_list
   rows = db.query("""
     WITH p AS MATERIALIZED (#{PEOPLE}),
-    bad AS (SELECT DISTINCT f.person_id, f.field FROM mdm.finding f JOIN p ON p.id = f.person_id WHERE #{PROBLEM}),
+    bad AS (SELECT DISTINCT f.person_id, f.field FROM mdm.finding f JOIN p ON p.id = f.person_id WHERE #{OPEN}),
     v AS (SELECT p.id, x.field, x.has FROM p CROSS JOIN LATERAL (VALUES #{has}) AS x (field, has))
     SELECT v.field, count(*)::int AS records, count(*) FILTER (WHERE v.has)::int AS filled,
       count(*) FILTER (WHERE v.has AND b.person_id IS NULL)::int AS valid, count(b.person_id)::int AS problems
@@ -206,8 +262,8 @@ pub def fields(db: Db, source: Str?) -> [FieldRow] or Error:
 pub def top(db: Db, source: Str?, most: Int) -> [TopProblem] or Error:
   rows = db.query("""
     WITH found AS (
-      SELECT f.rule, f.field, f.severity, f.person_id, NULL::int AS held FROM mdm.finding f
-      WHERE f.person_id IS NOT NULL AND #{PROBLEM} AND ($1::text IS NULL OR split_part(f.person_id, '-', 1) = $1)
+      SELECT f.rule, f.field, f.severity, f.person_id, NULL::int AS held FROM mdm.finding f JOIN mdm.person p ON p.id = f.person_id
+      WHERE #{OPEN} AND ($1::text IS NULL OR split_part(f.person_id, '-', 1) = $1)
       UNION ALL
       SELECT f.rule, f.field, f.severity, NULL, f.quarantine_id FROM mdm.finding f JOIN mdm.quarantine q ON q.id = f.quarantine_id
       WHERE q.state = 'open' AND #{PROBLEM} AND ($1::text IS NULL OR f.source = $1)
@@ -242,6 +298,9 @@ pub struct Look:
   kind: Str?
   # true: only rows held; false: only records kept
   held: Bool?
+  # `open`, `accepted`, `corrected` or `fixed` (STATUSES); none for every
+  # finding but those a correction took away
+  status: Str?
 
 # A finding, with where it is: its record and the record's master, or the
 # row held and its batch.
@@ -261,6 +320,14 @@ pub struct Problem:
   quarantine: Int?
   batch: Int?
   line: Int?
+  # what to do about it
+  advice: Str?
+  # `open`, `accepted`, `corrected` or `fixed`
+  status: Str
+  # a steward's who accepted it, and why; the correction that took it away
+  decided_by: Str?
+  reason: Str?
+  correction: Int?
 
 # which findings a look finds: $1 a number, $2 a name's pattern, $3 to $8
 # the source, field, rule, severity, kind and whether held. A row held is
@@ -273,6 +340,7 @@ WHERE = """
   AND ($6::text IS NULL OR f.severity = $6)
   AND ($7::text IS NULL OR f.kind = $7)
   AND ($8::bool IS NULL OR (f.person_id IS NULL) = $8)
+  AND (CASE WHEN $9::text IS NULL THEN f.corrected_by IS NULL ELSE (#{STATUS}) = $9 END)
   AND ($1::bigint IS NULL OR p.master_id = $1 OR f.quarantine_id = $1)
   AND ($2::text IS NULL OR lower(f.person_id) LIKE $2 OR lower(f.rule) LIKE $2
     OR lower(coalesce(p.first_name, '') || ' ' || coalesce(p.last_name, '')) LIKE $2)
@@ -280,16 +348,14 @@ WHERE = """
 
 pub def problems(db: Db, look: Look, limit: Int, offset: Int) -> ([Problem], Int) or Error:
   (n, pattern) = store.looked_for(look.q)
-  asked = [n.sql, pattern.sql, look.source.sql, look.field.sql, look.rule.sql, look.severity.sql, look.kind.sql, look.held.sql]
+  asked = [n.sql, pattern.sql, look.source.sql, look.field.sql, look.rule.sql, look.severity.sql, look.kind.sql, look.held.sql, look.status.sql]
   rows = db.query("""
-    SELECT f.id::int AS id, f.rule, f.field, f.severity, f.kind, f.message, f.set_aside, f.source, f.found_at,
-      f.person_id, f.quarantine_id, f.batch_id, p.master_id, q.line,
-      nullif(trim(coalesce(p.first_name, '') || ' ' || coalesce(p.last_name, '')), '') AS name
+    SELECT #{SHOWN}, q.line
     FROM mdm.finding f
     LEFT JOIN mdm.person p ON p.id = f.person_id
     LEFT JOIN mdm.quarantine q ON q.id = f.quarantine_id
     WHERE #{WHERE}
-    ORDER BY f.id DESC LIMIT $9 OFFSET $10
+    ORDER BY f.id DESC LIMIT $10 OFFSET $11
     """, asked + [limit.sql, offset.sql])?
   found = rows.try_map(problem_of)?
   total = if store.pages_total?(found.len, limit, offset): offset + found.len else: db.query_one("""
@@ -300,12 +366,28 @@ pub def problems(db: Db, look: Look, limit: Int, offset: Int) -> ([Problem], Int
     """, asked)?.int("n")?
   Ok((found, total))
 
+# a finding's columns as a page shows it, `f` the finding and `p` its record
+SHOWN = """
+  f.id::int AS id, f.rule, f.field, f.severity, f.kind, f.message, f.set_aside, f.source, f.found_at,
+  f.person_id, f.quarantine_id, f.batch_id, p.master_id, f.corrected_by,
+  nullif(trim(coalesce(p.first_name, '') || ' ' || coalesce(p.last_name, '')), '') AS name,
+  (SELECT d.advice FROM mdm_config.dq_rule d WHERE d.code = f.rule) AS advice,
+  (#{STATUS}) AS status,
+  CASE WHEN f.corrected_by IS NOT NULL THEN (SELECT c.made_by FROM mdm.correction c WHERE c.id = f.corrected_by)
+  ELSE (SELECT d.decided_by FROM mdm.finding_decision d WHERE d.person_id = f.person_id AND d.rule = f.rule AND d.field = f.field
+     AND d.withdrawn_at IS NULL AND d.value_key = (#{VALUE_KEY}) ORDER BY d.id DESC LIMIT 1) END AS decided_by,
+  CASE WHEN f.corrected_by IS NOT NULL THEN (SELECT coalesce(c.reason, 'sent by the source (' || c.via || ')') FROM mdm.correction c WHERE c.id = f.corrected_by)
+  ELSE (SELECT d.reason FROM mdm.finding_decision d WHERE d.person_id = f.person_id AND d.rule = f.rule AND d.field = f.field
+     AND d.withdrawn_at IS NULL AND d.value_key = (#{VALUE_KEY}) ORDER BY d.id DESC LIMIT 1) END AS reason
+  """
+
 def problem_of(r: Row) -> Problem or Error =
   Ok(Problem(
     id: r.int("id")?, rule: r.str("rule")?, field: r.str("field")?, severity: r.str("severity")?, kind: r.str("kind")?,
     message: r.str("message")?, set_aside: r.bool("set_aside")?, source: r.str("source")?, found_ms: r.time_ms("found_at")?,
     record: r.opt_str("person_id")?, name: r.opt_str("name")?, master: r.opt_int("master_id")?, quarantine: r.opt_int("quarantine_id")?,
-    batch: r.opt_int("batch_id")?, line: r.opt_int("line")?,
+    batch: r.opt_int("batch_id")?, line: r.opt_int("line")?, advice: advice_of(r.str("rule")?, r.opt_str("advice")?),
+    status: r.str("status")?, decided_by: r.opt_str("decided_by")?, reason: r.opt_str("reason")?, correction: r.opt_int("corrected_by")?,
   ))
 
 # The rules and fields there are findings of, for a page's filters.
@@ -319,11 +401,9 @@ pub def found_rules(db: Db) -> [store.Count] or Error =
 pub def of_records(db: Db, ids: [Str]) -> {Str: [Problem]} or Error:
   var out: {Str: [Problem]} = {}
   for r in db.query("""
-    SELECT f.id::int AS id, f.rule, f.field, f.severity, f.kind, f.message, f.set_aside, f.source, f.found_at,
-      f.person_id, f.quarantine_id, f.batch_id, p.master_id, NULL::int AS line,
-      nullif(trim(coalesce(p.first_name, '') || ' ' || coalesce(p.last_name, '')), '') AS name
+    SELECT #{SHOWN}, NULL::int AS line
     FROM mdm.finding f JOIN mdm.person p ON p.id = f.person_id
-    WHERE f.person_id = ANY($1)
+    WHERE f.person_id = ANY($1) AND f.corrected_by IS NULL
     ORDER BY f.person_id, f.id DESC
     """, [ids.sql])?:
     p = problem_of(r)?
@@ -332,3 +412,34 @@ pub def of_records(db: Db, ids: [Str]) -> {Str: [Problem]} or Error:
     had.push(p)
     out[id] = had
   Ok(out)
+
+# The problems a look finds, as a file for their source to fix them at
+# home: a line each, oldest first, up to `most`. An SSN's value is never
+# written, nor a message about one quoting it.
+pub CSV_HEADER = ["record", "source", "field", "rule", "severity", "status", "what is wrong", "value as it came", "what to do", "found at"]
+
+pub def problems_csv(db: Db, look: Look, most: Int) -> [[Str]] or Error:
+  (n, pattern) = store.looked_for(look.q)
+  asked = [n.sql, pattern.sql, look.source.sql, look.field.sql, look.rule.sql, look.severity.sql, look.kind.sql, look.held.sql, look.status.sql]
+  rows = db.query("""
+    SELECT #{SHOWN}, q.line, f.value, f.found_at::text AS found_text
+    FROM mdm.finding f
+    LEFT JOIN mdm.person p ON p.id = f.person_id
+    LEFT JOIN mdm.quarantine q ON q.id = f.quarantine_id
+    WHERE #{WHERE}
+    ORDER BY f.id LIMIT $10
+    """, asked + [most.sql])?
+  rows.try_map(csv_line)
+
+def csv_line(r: Row) -> [Str] or Error:
+  field = r.str("field")?
+  ssn = field == "ssn"
+  at = match r.opt_str("person_id")?:
+    Some(id) -> id
+    None -> "held: batch #{r.opt_int("batch_id")?.or(0)}, line #{r.opt_int("line")?.or(0)}"
+  Ok([
+    at, r.str("source")?, field, r.str("rule")?, r.str("severity")?, r.str("status")?,
+    if ssn: "the SSN: #{r.str("rule")?} (not shown)" else: r.str("message")?,
+    if ssn: "(SSN not shown)" else: r.opt_str("value")?.or(""),
+    r.opt_str("advice")?.or(""), r.str("found_text")?,
+  ])

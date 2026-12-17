@@ -157,6 +157,14 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
           <Likelihood value={r.likelihood} />
           <RuleChip code={r.rule} />
           <ScoreBar score={r.score} />
+          {r.after_change && (
+            <span
+              className="inline-flex items-center rounded-full bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-700"
+              title="A steward changed one of these records, and it now matches the other. A change never merges records on its own."
+            >
+              {r.after_change === 'correction' ? 'Matched after a correction' : 'Matched after a problem was accepted'}
+            </span>
+          )}
         </div>
         <span className="text-xs text-ink-muted">
           {fullName(r.a.first_name, r.a.last_name)} · review #{r.id}

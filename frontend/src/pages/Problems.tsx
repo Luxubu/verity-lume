@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Search, ShieldOff, X } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, Download, Pencil, Search, ShieldOff, Wrench, X } from 'lucide-react'
 import { api, DQ_FIELDS, type Problem, type ProblemSearch } from '../api/client'
+import { AcceptProblem, Advice, ReopenProblem } from '../components/ProblemActions'
+import { CorrectRecord } from '../components/CorrectRecord'
+import { useSession } from '../auth'
 import { Card } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { Button } from '../components/ui/button'
@@ -13,11 +16,23 @@ import { cn } from '../lib/utils'
 
 const PAGE = 50
 
-const KINDS = [
-  { value: '', label: 'All' },
-  { value: 'problem', label: 'Problems' },
+// what a problem is now; open, the ones still to deal with, first
+const STATUSES = [
+  { value: 'open', label: 'Open' },
+  { value: 'accepted', label: 'Accepted' },
+  { value: 'corrected', label: 'Corrected' },
   { value: 'fixed', label: 'Fixed automatically' },
+  { value: 'all', label: 'All' },
 ] as const
+type StatusChip = (typeof STATUSES)[number]['value']
+
+const EMPTY: Record<StatusChip, string> = {
+  open: 'No open problems: every one has been dealt with.',
+  accepted: 'No problem has been accepted as none yet.',
+  corrected: 'No problem has been taken away by a correction yet.',
+  fixed: 'No value has been fixed as it was kept.',
+  all: 'No problems found: the rules found nothing wrong yet.',
+}
 
 const SEVERITIES = [
   { value: '', label: 'Any' },
@@ -68,8 +83,49 @@ function Where({ p }: { p: Problem }) {
   )
 }
 
+// How a problem was dealt with, or the buttons to deal with it.
+function Dealt({ p, mayDecide, onAccept, onCorrect }: { p: Problem; mayDecide: boolean; onAccept: () => void; onCorrect: () => void }) {
+  if (p.status === 'accepted') {
+    return (
+      <div className="flex flex-col gap-1.5 sm:items-end">
+        <span className="inline-flex items-center gap-1 rounded-full bg-success-50 px-2 py-0.5 text-xs font-medium text-success-700">
+          <CheckCircle2 className="h-3 w-3" /> Accepted by {p.decided_by}
+        </span>
+        {p.reason && <span className="max-w-xs break-words text-xs italic text-ink-secondary sm:text-right">“{p.reason}”</span>}
+        {mayDecide && <ReopenProblem problem={p} />}
+      </div>
+    )
+  }
+  if (p.status === 'corrected') {
+    return (
+      <div className="flex flex-col gap-1.5 sm:items-end">
+        <span className="inline-flex items-center gap-1 rounded-full bg-success-50 px-2 py-0.5 text-xs font-medium text-success-700">
+          <Wrench className="h-3 w-3" /> Corrected{p.decided_by ? ` by ${p.decided_by}` : ''}
+        </span>
+        {p.reason && <span className="max-w-xs break-words text-xs italic text-ink-secondary sm:text-right">“{p.reason}”</span>}
+      </div>
+    )
+  }
+  if (p.status !== 'open' || p.record === null || !mayDecide) return null
+  return (
+    <div className="flex flex-wrap gap-1.5 sm:justify-end">
+      <Button size="sm" onClick={onCorrect}>
+        <Pencil className="h-3.5 w-3.5" /> Correct
+      </Button>
+      <Button variant="outline" size="sm" onClick={onAccept}>
+        <CheckCircle2 className="h-3.5 w-3.5" /> Not a problem
+      </Button>
+    </div>
+  )
+}
+
 export default function Problems() {
   const [params, setParams] = useSearchParams()
+  const { user } = useSession()
+  const mayDecide = user.role !== 'viewer'
+  const [accepting, setAccepting] = useState<Problem | null>(null)
+  const [correcting, setCorrecting] = useState<Problem | null>(null)
+  const statusChip = (params.get('status') ?? 'open') as StatusChip
   const look: ProblemSearch = {
     q: params.get('q') ?? '',
     source: params.get('source') ?? '',
@@ -78,15 +134,21 @@ export default function Problems() {
     severity: (params.get('severity') ?? '') as ProblemSearch['severity'],
     kind: (params.get('kind') ?? '') as ProblemSearch['kind'],
     held: (params.get('held') ?? '') as ProblemSearch['held'],
+    status: statusChip === 'all' ? '' : statusChip,
   }
   const pageNo = Math.max(1, Number(params.get('page') ?? '1') || 1)
   const [typed, setTyped] = useState(look.q)
   const sent = useRef(look.q)
 
-  // the look as it is now, with one part changed, from its first page
-  const set = (change: Partial<ProblemSearch>) => {
-    const next: Record<string, string> = { ...look, ...change }
-    setParams(Object.fromEntries(Object.entries(next).filter(([, v]) => v !== '')))
+  // the look as it is now, with one part changed, from its first page; open
+  // is what a look shows unless it says otherwise, and `all` every one
+  const set = (change: Partial<ProblemSearch> & { chip?: StatusChip }) => {
+    const { chip, ...rest } = change
+    const next: Record<string, string> = { ...look, ...rest, status: '' }
+    const out = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== ''))
+    const st = chip ?? statusChip
+    if (st !== 'open') out.status = st
+    setParams(out)
   }
 
   useEffect(() => {
@@ -119,7 +181,7 @@ export default function Problems() {
   })
 
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE))
-  const narrowed = Object.values(look).some((v) => v !== '')
+  const narrowed = Object.entries(look).some(([k, v]) => k !== 'status' && v !== '')
   const go = (p: number) => {
     setParams({ ...Object.fromEntries(params), page: String(p) })
     document.querySelector('main')?.scrollTo({ top: 0 })
@@ -128,7 +190,17 @@ export default function Problems() {
   const rules_ = rules.data ?? []
 
   return (
-    <Page title="Problems" subtitle="Each problem the data-quality rules found, and each value they fixed, the latest first.">
+    <Page
+      title="Problems"
+      subtitle="What the data-quality rules found, the latest first, and what to do about each. Deal with a problem by correcting the record, or by accepting it as no problem."
+      actions={
+        mayDecide ? (
+          <a href={api.problemsCsvUrl(look)} download className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-all hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400">
+            <Download className="h-4 w-4" /> Download{look.source ? ` for ${look.source}` : ''}
+          </a>
+        ) : undefined
+      }
+    >
       <Card className="space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative min-w-0 flex-1 basis-64">
@@ -184,7 +256,7 @@ export default function Problems() {
           </select>
         </div>
         <div className="flex flex-wrap gap-x-6 gap-y-2">
-          <Chips label="Show" options={KINDS} value={look.kind} onChange={(v) => set({ kind: v })} />
+          <Chips label="Show" options={STATUSES} value={statusChip} onChange={(v) => set({ chip: v, kind: '' })} />
           <Chips label="What it does" options={SEVERITIES} value={look.severity} onChange={(v) => set({ severity: v })} />
           <Chips label="Where" options={WHERES} value={look.held} onChange={(v) => set({ held: v })} />
         </div>
@@ -209,8 +281,10 @@ export default function Problems() {
                     <p className="text-xs text-ink-muted">
                       <Where p={p} />
                     </p>
+                    {p.status === 'open' && p.kind === 'problem' && <Advice text={p.advice} />}
                   </div>
-                  <div className="flex flex-shrink-0 flex-col gap-1 text-xs text-ink-muted sm:items-end">
+                  <div className="flex flex-shrink-0 flex-col gap-1.5 text-xs text-ink-muted sm:items-end">
+                    <Dealt p={p} mayDecide={mayDecide} onAccept={() => setAccepting(p)} onCorrect={() => setCorrecting(p)} />
                     {p.set_aside && (
                       <span className="inline-flex items-center gap-1 font-medium text-warning-700">
                         <ShieldOff className="h-3 w-3" /> set aside: not matched on
@@ -224,7 +298,7 @@ export default function Problems() {
             </ul>
           ) : (
             <p className="px-6 py-12 text-center text-sm text-ink-muted">
-              {narrowed ? 'Nothing found. Try fewer words, or another source, field or rule.' : 'No problems found: the rules found nothing wrong yet.'}
+              {narrowed ? 'Nothing found. Try fewer words, or another source, field or rule.' : EMPTY[statusChip]}
             </p>
           )}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3 text-sm text-ink-secondary">
@@ -246,6 +320,8 @@ export default function Problems() {
           </div>
         </Card>
       )}
+      {accepting && <AcceptProblem problem={accepting} onClose={() => setAccepting(null)} />}
+      {correcting?.record && <CorrectRecord record={correcting.record} field={correcting.field} onClose={() => setCorrecting(null)} />}
     </Page>
   )
 }

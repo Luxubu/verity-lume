@@ -22,6 +22,7 @@ import quality
 import quality.Record
 import log
 import feed
+import fixes
 import nickname
 import nickname.Nicknames
 
@@ -150,9 +151,14 @@ pub struct Batch:
   fixed: Int
   dropped: Int
   error: Str?
+  # whether a row whose record is kept already corrects it, and how many did,
+  # or had the values it had
+  updates: Bool
+  updated: Int
+  unchanged: Int
 
 BATCH_COLUMNS = """
-  b.id, b.file_name, b.source, b.made_by, b.made_at, b.state, b.rows, b.merged, b.new_masters, b.for_review, b.quarantined, b.noted, b.error,
+  b.id, b.file_name, b.source, b.made_by, b.made_at, b.state, b.rows, b.merged, b.new_masters, b.for_review, b.quarantined, b.noted, b.error, b.updates, b.updated, b.unchanged,
   (SELECT count(*)::int FROM mdm.quarantine q WHERE q.batch_id = b.id AND q.state = 'fixed') AS fixed,
   (SELECT count(*)::int FROM mdm.quarantine q WHERE q.batch_id = b.id AND q.state = 'dropped') AS dropped
   """
@@ -162,6 +168,7 @@ def batch_of(r: Row) -> Batch or Error =
     id: r.int("id")?, file_name: r.str("file_name")?, source: r.str("source")?, made_by: r.str("made_by")?, made_ms: r.time_ms("made_at")?,
     state: r.str("state")?, rows: r.int("rows")?, merged: r.int("merged")?, new_masters: r.int("new_masters")?, for_review: r.int("for_review")?,
     quarantined: r.int("quarantined")?, noted: r.int("noted")?, fixed: r.int("fixed")?, dropped: r.int("dropped")?, error: r.opt_str("error")?,
+    updates: r.bool("updates")?, updated: r.int("updated")?, unchanged: r.int("unchanged")?,
   ))
 
 pub def batches(db: Db) -> [Batch] or Error = db.query("SELECT #{BATCH_COLUMNS} FROM mdm.batch b ORDER BY b.id DESC", [])?.try_map(batch_of)
@@ -187,8 +194,10 @@ def name_of(path: Str) -> Str:
     None -> base
 
 # A batch begun: its number, and who reads it — a name of its own, which
-# `run` is given. The columns mapped must be in the file.
-pub def begin(db: Db, upload: Str, source: Str, m: Mapping, by: Str) -> (Int, Str) or Error:
+# `run` is given. The columns mapped must be in the file. With `updates`, a
+# row whose record is kept already corrects it (fixes.correct_in), as its
+# source sends it; without, it is held, as a second record of one id.
+pub def begin(db: Db, upload: Str, source: Str, m: Mapping, by: Str, updates: Bool) -> (Int, Str) or Error:
   path = file_of(upload).or_error("there is no upload `#{upload}`")?
   src = source_name(source)?
   file_name = name_of(path)
@@ -200,8 +209,8 @@ pub def begin(db: Db, upload: Str, source: Str, m: Mapping, by: Str) -> (Int, St
   if m.first_name == None and m.last_name == None:
     return Error("map a first or a last name: a record needs one")
   reader = crypto.token(12)
-  id = db.query_one("INSERT INTO mdm.batch (file_name, source, made_by, path, mapping, reader) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-    [file_name.sql, src.sql, by.sql, path.sql, json.show(m.to_json).sql, reader.sql])?.int("id")?
+  id = db.query_one("INSERT INTO mdm.batch (file_name, source, made_by, path, mapping, reader, updates) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    [file_name.sql, src.sql, by.sql, path.sql, json.show(m.to_json).sql, reader.sql, updates.sql])?.int("id")?
   Ok((id, reader))
 
 # A record's id: the file's, after its source unless it has it already; or,
@@ -227,6 +236,8 @@ struct Tally:
   for_review: Int
   quarantined: Int
   noted: Int
+  updated: Int
+  unchanged: Int
 
 # a row's id for one of Verity's columns: `None` for one not mapped, or empty
 def id_cell(row: [Str], at: {Str: Int}, field: Str) -> Str? =
@@ -271,11 +282,13 @@ pub def run(db: Db, batch: Int, reader: Str) -> () or Error:
 def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, from: Int) -> Bool or Error:
   var header: [Str] = []
   var at: {Str: Int} = {}
-  so_far = db.query_one("SELECT rows, merged, new_masters, for_review, quarantined, noted FROM mdm.batch WHERE id = $1", [batch.sql])?
+  so_far = db.query_one("SELECT rows, merged, new_masters, for_review, quarantined, noted, updates, updated, unchanged FROM mdm.batch WHERE id = $1", [batch.sql])?
   var t = Tally(
     rows: so_far.int("rows")?, merged: so_far.int("merged")?, new_masters: so_far.int("new_masters")?,
     for_review: so_far.int("for_review")?, quarantined: so_far.int("quarantined")?, noted: so_far.int("noted")?,
+    updated: so_far.int("updated")?, unchanged: so_far.int("unchanged")?,
   )
+  updates = so_far.bool("updates")?
   rules = dq.ready(dq.rules(db)?)?
   # the nicknames, read once for the batch: a change applies to the next one
   nicks = nickname.load(db)?
@@ -300,7 +313,7 @@ def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, fr
     ssn = cell(row, at, "ssn")
     hash = normalize.ssn_hash(ssn, person.salt())
     found = if row.len != header.len: [quality.misshapen(row.len, header.len)] else: quality.judge(rules, r, ssn, source)
-    kept = db.transaction { |tx| keep_row(tx, batch, reader, line, r, hash, found, source, t, nicks) }?
+    kept = db.transaction { |tx| keep_row(tx, batch, reader, line, r, ssn, hash, found, source, t, nicks, updates) }?
     match kept:
       Some(n) -> t = n
       None -> return Ok(false)
@@ -312,10 +325,12 @@ def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, fr
 # kept. The batch is held first, so its rows are kept one at a time; `None`
 # where another reads it now. What was found in the row is kept with the
 # record, or with the row held, and an id a rule found wrong is set aside.
-def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, found: [Finding], source: Str, t: Tally, nicks: Nicknames) -> Tally? or Error:
+def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, ssn: Str, hash: Str?, found: [Finding], source: Str, t: Tally, nicks: Nicknames,
+    updates: Bool) -> Tally? or Error:
   b = tx.query_one("SELECT reader FROM mdm.batch WHERE id = $1 FOR UPDATE", [batch.sql])?
   return Ok(None) if b.opt_str("reader")? != Some(reader)
-  var n = Tally(rows: t.rows + 1, merged: t.merged, new_masters: t.new_masters, for_review: t.for_review, quarantined: t.quarantined, noted: t.noted)
+  var n = Tally(rows: t.rows + 1, merged: t.merged, new_masters: t.new_masters, for_review: t.for_review, quarantined: t.quarantined, noted: t.noted,
+    updated: t.updated, unchanged: t.unchanged)
   why = quality.held(found)
   noted = quality.noted(found)
   if not why.empty?:
@@ -323,6 +338,13 @@ def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, 
     q = held(tx, batch, line, r, hash, why + noted, "open")?
     quality.keep(tx, found, None, Some(q), Some(batch), source, [])?
     n.quarantined += 1
+  elif updates and kept_already(tx, r.source_object_id)?:
+    # its source's correction of a record it sent before
+    c = fixes.correct_in(tx, r.source_object_id, r, fixes.ssn_given(Some(ssn)), "file", "batch #{batch}", None, Some(batch))?
+    if c.changed:
+      n.updated += 1
+    else:
+      n.unchanged += 1
   else:
     (p, aside) = quality.set_aside(quality.person_of(r, hash), found)
     match store.add_in(tx, p, "batch #{batch}", true, nicks):
@@ -345,10 +367,15 @@ def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, 
         n.quarantined += 1
       Error(e) -> return Error(e.message)
   tx.execute("""
-    UPDATE mdm.batch SET rows = $2, merged = $3, new_masters = $4, for_review = $5, quarantined = $6, noted = $7, line = $8, beat = now()
+    UPDATE mdm.batch SET rows = $2, merged = $3, new_masters = $4, for_review = $5, quarantined = $6, noted = $7, line = $8, beat = now(),
+      updated = $9, unchanged = $10
     WHERE id = $1
-    """, [batch.sql, n.rows.sql, n.merged.sql, n.new_masters.sql, n.for_review.sql, n.quarantined.sql, n.noted.sql, line.sql])?
+    """, [batch.sql, n.rows.sql, n.merged.sql, n.new_masters.sql, n.for_review.sql, n.quarantined.sql, n.noted.sql, line.sql, n.updated.sql,
+      n.unchanged.sql])?
   Ok(Some(n))
+
+# whether a record of this id is kept already
+def kept_already(tx: Db, id: Str) -> Bool or Error = Ok(tx.query_opt("SELECT 1 FROM mdm.person WHERE id = $1", [id.trim.sql])? != None)
 
 # How long a batch being read may keep no row before another may read it on:
 # its reader stopped, or is stuck. A row takes some milliseconds.
@@ -435,9 +462,18 @@ pub def fix(db: Db, id: Int, r: Record, ssn: Str?, by: Str) -> store.Added or Er
     return Error("row #{id} was #{row.str("state")?} already") if row.str("state")? != "open"
     given = ssn.or("").trim
     hash = if given.empty?: row.opt_str("ssn_hash")? else: normalize.ssn_hash(given, person.salt())
-    batch_row = tx.query_one("SELECT source FROM mdm.batch WHERE id = $1 FOR UPDATE", [row.int("batch_id")?.sql])?
+    batch_row = tx.query_one("SELECT source, updates FROM mdm.batch WHERE id = $1 FOR UPDATE", [row.int("batch_id")?.sql])?
     # a row of a file loaded afresh is of the source its id says
     source = if batch_row.str("source")? == store.LOAD_SOURCE: quality.source_of(r.source_object_id.trim) else: batch_row.str("source")?
+    if batch_row.bool("updates")? and kept_already(tx, r.source_object_id)?:
+      # an update's row fixed corrects the record, as the file would have
+      # an SSN the row came with is kept as its hash; none keeps the record's
+      ssn_now = if not given.empty?: fixes.ssn_given(Some(given)) elif hash != None: fixes.Ssn(how: "restore", digits: "", hash: hash) else: fixes.keep_ssn()
+      c = fixes.correct_in(tx, r.source_object_id.trim, r, ssn_now, "file", by, Some("fixed in quarantine"), Some(row.int("batch_id")?))?
+      tx.execute("UPDATE mdm.quarantine SET state = 'fixed', record = $2, ssn_hash = $3 WHERE id = $1", [id.sql, json.show(r.to_json).sql, hash.sql])?
+      col_u = if c.changed: "updated" else: "unchanged"
+      tx.execute("UPDATE mdm.batch SET #{col_u} = #{col_u} + 1 WHERE id = $1", [row.int("batch_id")?.sql])?
+      return Ok(store.Added(master: c.master, how: if c.changed: "corrected the record kept already" else: "the values the record had", kind: "updated"))
     rules = dq.ready(dq.rules(tx)?)?
     # the SSN it came with is kept as its hash only: what a rule that is on
     # still found in it then is found in it now

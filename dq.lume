@@ -34,6 +34,28 @@ pub PRESETS = [
   "required", "date_range", "zip", "ssn", "ssn_issued", "placeholder", "mbi", "hicn", "state", "one_of", "not_one_of", "custom",
 ]
 
+# What to do about what a rule made from each ready-made check finds, said
+# to whoever reads the problem: a rule keeps its own (`advice`), an admin's
+# to change; a new one is given its check's, and one written by hand none.
+# migrations/019 gives the rules kept before the same words.
+pub PRESET_ADVICE = [
+  ("required", "Ask the source for the missing value, or correct the record here if you know it."),
+  ("date_range", "Check the date with the source: it is likely mistyped, as a year of 1901 for 2001."),
+  ("zip", "Check the ZIP code against the address: five digits, or five and four as 02134-1234."),
+  ("ssn", "Check the SSN with the member or the enrolling source. It is 9 digits, and never begins 000, 666 or 9."),
+  ("ssn_issued", "This SSN is one the SSA never issues. Ask the source for the member's real SSN; if the source has none, accept the problem."),
+  ("placeholder", "A placeholder stands where the real value is missing. Ask the source for the real one; if there is none, accept the problem."),
+  ("mbi", "Check the member's Medicare card. An MBI is 11 characters, as 1EG4-TE5-MK73, with no S, L, O, I, B or Z."),
+  ("hicn", "Check the HICN on the member's older Medicare card: 9 digits and a letter, as 123456789A."),
+  ("state", "Use the state's two-letter code, as MA. Check it against the city and ZIP code."),
+  ("one_of", "Change the value to one the rule lists, or ask an admin to add it to the list."),
+  ("not_one_of", "Ask the source for the real value; if this one is right, accept the problem."),
+]
+
+# what a ready-made check's rule says to do, if it says anything
+pub def preset_advice(preset: Str?) -> Str? =
+  preset.and_then { |p| PRESET_ADVICE.find { |k, _| k == p }.map { |_, a| a } }
+
 # the fields that are ids: one a `warn` rule finds wrong is set aside
 pub ID_FIELDS = ["ssn", "mbi", "hicn", "carrier", "account", "group", "member_id"]
 
@@ -199,16 +221,33 @@ pub def save(db: Db, r: DqRule, by: Str) -> () or Error:
       r.preset.sql, by.sql])?
   ()
 
-# Each rule with who changed it last and when, in milliseconds.
-pub def kept(db: Db) -> [(DqRule, Str, Int)] or Error =
+# Each rule with who changed it last and when, in milliseconds, and what it
+# says to do about what it finds.
+pub def kept(db: Db) -> [(DqRule, Str, Int, Str?)] or Error =
   db.query("SELECT *, (extract(epoch FROM updated_at) * 1000)::bigint AS at_ms FROM mdm_config.dq_rule ORDER BY field, code", [])?
-    .try_map { |r| rule_of(r).map { |x| (x, r.str("updated_by").or(""), r.int("at_ms").or(0)) } }
+    .try_map { |r| rule_of(r).map { |x| (x, r.str("updated_by").or(""), r.int("at_ms").or(0), r.opt_str("advice").or(None)) } }
+
+# What a rule says to do about what it finds: `Some` an admin's words, blank
+# for none; `None` keeps what it says, or gives a new rule its check's.
+pub def advise(db: Db, code: Str, advice: Str?, preset: Str?) -> () or Error:
+  match advice:
+    Some(a) -> db.execute("UPDATE mdm_config.dq_rule SET advice = $2 WHERE code = $1", [code.sql, (if a.trim.empty?: None else: Some(a.trim)).sql])?
+    None -> db.execute("UPDATE mdm_config.dq_rule SET advice = coalesce(advice, $2) WHERE code = $1", [code.sql, preset_advice(preset).sql])?
+  ()
 
 pub def remove(db: Db, code: Str) -> Bool or Error =
   Ok(db.execute("DELETE FROM mdm_config.dq_rule WHERE code = $1", [code.sql])? > 0)
 
 def rule(code: Str, field: Str, check: Str, expr: Str?, severity: Str, description: Str) -> DqRule =
   DqRule(code: code, field: field, check: check, expr: expr, severity: severity, source: None, active: true, description: description, preset: None)
+
+test "each ready-made check but `custom` says what to do about what it finds":
+  for p in PRESETS:
+    if p != "custom":
+      assert preset_advice(Some(p)) != None
+  assert preset_advice(Some("custom")) == None
+  assert preset_advice(None) == None
+  assert preset_advice(Some("mbi")).or("").contains?("Medicare card")
 
 test "a field that must be there":
   rs = ready([rule("dob_required", "dob", "required", None, "fatal", "a birth date is needed")])!

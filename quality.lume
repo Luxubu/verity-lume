@@ -204,6 +204,24 @@ pub def keep(tx: Db, found: [Finding], person_id: Str?, quarantine: Int?, batch:
     _ -> 0
   ()
 
+# A kept record's findings replaced by what was found now (`found`), its
+# ids set aside as `aside`: each the same as one it had keeps that one, and
+# its number, which a steward's page names it by; the rest are removed, and
+# the new kept. `had` are those it had, by their numbers, but any a
+# correction took away, which stay.
+pub def replace(tx: Db, person_id: Str, had: [(Int, Finding)], found: [Finding], aside: [(Str, Str)]) -> () or Error:
+  var left = had
+  var fresh: [Finding] = []
+  for f in found:
+    match left.find { |h| h.1 == f }:
+      Some(h) ->
+        left = left.reject { |x| x.0 == h.0 }.to_list
+        tx.execute("UPDATE mdm.finding SET set_aside = $2 WHERE id = $1 AND set_aside <> $2", [h.0.sql, was_set_aside(f, aside).sql])?
+      None -> fresh.push(f)
+  gone = left.map { |h| h.0 }.to_list
+  tx.execute("DELETE FROM mdm.finding WHERE id = ANY($1)", [gone.sql])? if not gone.empty?
+  keep(tx, fresh, Some(person_id), None, None, source_of(person_id), aside)
+
 # The values a record came with that a rule found wrong, or kept fixed, by
 # their fields, as mdm.person.came keeps them: a re-check judges them again
 # as they came, though the rule that found them is off for a while. Never an

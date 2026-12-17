@@ -273,6 +273,9 @@ export function BatchPage() {
         <Stat label="Merged" value={b.merged.toLocaleString()} hint="into a master already kept" icon={<GitMerge className="h-5 w-5" />} tone="emerald" />
         <Stat label="New masters" value={(b.new_masters + b.for_review).toLocaleString()} hint={`${b.for_review} for a steward to compare`} icon={<Sparkles className="h-5 w-5" />} />
         <Stat label="Kept out" value={open.toLocaleString()} hint={`${b.fixed} fixed, ${b.dropped} dropped, of ${b.quarantined}; ${b.noted} kept with a note`} icon={<AlertTriangle className="h-5 w-5" />} tone="amber" />
+        {b.updates && (
+          <Stat label="Updated" value={b.updated.toLocaleString()} hint={`records corrected; ${b.unchanged.toLocaleString()} had the same values`} icon={<Wrench className="h-5 w-5" />} tone="emerald" />
+        )}
       </div>
       <Quarantine batch={b} />
     </Page>

@@ -52,7 +52,10 @@ export function FindingTag({ finding }: { finding: Pick<Finding, 'kind' | 'sever
 // What the data-quality rules found in a record, each with what it did:
 // held the record, flagged it, only noted it, or read a value right as it
 // was kept. An id set aside says so: it is kept, and matched on by no rule.
-export function Findings({ problems, setAside, empty }: { problems: Finding[]; setAside?: SetAside; empty?: string }) {
+// a finding as a record's page has it: what it is now, and what to do
+type Shown = Finding & { status?: string; advice?: string | null; decided_by?: string | null }
+
+export function Findings({ problems, setAside, empty }: { problems: Shown[]; setAside?: SetAside; empty?: string }) {
   if (problems.length === 0) {
     return empty ? (
       <p className="flex items-center gap-2 text-sm text-ink-muted">
@@ -67,7 +70,17 @@ export function Findings({ problems, setAside, empty }: { problems: Finding[]; s
         <li key={`${f.rule}-${f.field}-${i}`} className="flex flex-wrap items-start gap-x-3 gap-y-1 text-sm">
           <FindingTag finding={f} />
           <span className="font-medium text-ink">{fieldWords(f.field)}</span>
-          <span className="min-w-0 flex-1 text-ink-secondary">{f.message}</span>
+          <span className="min-w-0 flex-1 text-ink-secondary">
+            {f.message}
+            {f.status === 'open' && f.kind === 'problem' && f.advice && (
+              <span className="mt-0.5 block text-xs"><span className="font-semibold text-ink">What to do:</span> {f.advice}</span>
+            )}
+          </span>
+          {f.status === 'accepted' && (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-success-700">
+              <CheckCircle2 className="h-3 w-3" /> accepted by {f.decided_by}
+            </span>
+          )}
           {f.kind === 'problem' && f.field in aside && (
             <span className="inline-flex items-center gap-1 text-xs font-medium text-warning-700">
               <ShieldOff className="h-3 w-3" /> set aside: not matched on
