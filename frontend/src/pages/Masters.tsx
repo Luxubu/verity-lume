@@ -87,7 +87,7 @@ const GRID = 'sm:grid sm:grid-cols-[minmax(0,2.4fr)_minmax(0,1.3fr)_minmax(0,1.3
 
 function Actions({ m, name }: { m: ListedMaster; name: string }) {
   return (
-    <div className="relative z-10 flex items-center justify-end gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+    <div className="relative z-10 flex items-center justify-end gap-0.5 transition-opacity sm:opacity-60 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
       {ACTIONS.map(({ label, icon: Icon, to }) => (
         <Tooltip key={label} content={label} side="top">
           <Link
@@ -139,7 +139,7 @@ function Header({ sort, onSort }: { sort: MasterSort; onSort: (s: MasterSort) =>
       <SortHead label="Born" value="born" sort={sort} onSort={onSort} hint="oldest first" />
       <span className="uppercase tracking-wider">Lives in</span>
       <SortHead label="Records" value="records" sort={sort} onSort={onSort} hint="most records first" />
-      <span className="sr-only">Actions</span>
+      <span className="text-right uppercase tracking-wider">Actions</span>
     </div>
   )
 }
