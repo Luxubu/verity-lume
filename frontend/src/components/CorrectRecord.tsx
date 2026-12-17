@@ -24,6 +24,9 @@ const LABELS: Record<CorrectField, string> = {
   account: 'Account',
   group: 'Group',
   member_id: 'Member id',
+  phone: 'Phone',
+  email: 'Email',
+  language: 'Preferred language',
 }
 
 const IDS = ['mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
@@ -42,6 +45,9 @@ function valuesOf(p: Person & { set_aside: SetAside }): Record<CorrectField, str
     city: titled(city?.toLowerCase() ?? ''),
     state: state ?? '',
     zip: p.zip ?? '',
+    phone: p.phone_shown ?? p.phone ?? '',
+    email: p.email ?? '',
+    language: p.language_name ?? p.language ?? '',
   } as Record<CorrectField, string>
   for (const k of IDS) out[k] = p.ids[k] ?? p.set_aside[k] ?? ''
   return out

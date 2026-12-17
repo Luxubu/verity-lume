@@ -27,6 +27,9 @@ const LABELS: Record<Field, string> = {
   account: 'Account',
   group: 'Group',
   member_id: 'Member id',
+  phone: 'Phone',
+  email: 'Email',
+  language: 'Preferred language',
 }
 
 // a source's name from a file's: `hospital-2026.csv` -> HOSPITAL_2026

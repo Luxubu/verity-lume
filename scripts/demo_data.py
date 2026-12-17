@@ -165,24 +165,73 @@ EMPLOYERS = ["E2001", "E2002", "E2003", "E2004", "E2005", "E2006"]
 MBI_ALPHA = "ACEFGHJKMNPRTVWXY"
 DIGITS = "0123456789"
 
+# Phones: a state's area code, and mobiles from wherever the phone was bought
+AREA_CODES = {"WA": "206", "OR": "503", "CA": "415", "MA": "617", "NC": "919", "TX": "512", "IL": "312",
+              "NY": "212", "FL": "305", "GA": "404", "CO": "303", "AZ": "602", "MN": "612", "OH": "614",
+              "PA": "215", "MI": "313", "VA": "804", "NJ": "201", "TN": "615", "WI": "414",
+              "MO": "816", "CT": "860", "RI": "401"}
+MOBILE_AREAS = ["206", "425", "503", "617", "646", "312", "415", "919", "512", "305"]
+# Domains set aside for examples, so that no address is anyone's
+EMAIL_DOMAINS = ["example.com", "example.org", "example.net"]
+WORK_DOMAINS = ["work.example", "mail.example.com"]
+# A language and how often: most members have none on file but English
+LANG_MIX = [("en", 70), ("es", 14), ("zh", 4), ("vi", 3), ("ko", 2), ("tl", 2), ("ru", 2), ("ar", 1),
+            ("ht", 1), ("so", 1)]
+# How each source writes a language: its name, its native name, a code
+LANG_AS = {
+    "ENROLLMENT": {"en": "English", "es": "Spanish", "zh": "Chinese", "vi": "Vietnamese", "ko": "Korean",
+                   "tl": "Tagalog", "ru": "Russian", "ar": "Arabic", "ht": "Haitian Creole", "so": "Somali"},
+    "MEDICARE": {"en": "ENG", "es": "SPA", "zh": "ZHO", "vi": "VIE", "ko": "KOR", "tl": "TGL", "ru": "RUS",
+                 "ar": "ARA", "ht": "HAT", "so": "SOM"},
+    "EHR": {"en": "English", "es": "Español", "zh": "Mandarin", "vi": "Tiếng Việt", "ko": "한국어",
+            "tl": "Filipino", "ru": "Русский", "ar": "Arabic", "ht": "Kreyòl", "so": "Somali"},
+}
+
+
+def contact_cells(g, p, source, show=False):
+    """The phone, email and language cells a source has for a person."""
+    if p is None:
+        return {"ENROLLMENT": ["", ""], "PHARMACY": [""], "MEDICARE": [""], "EHR": ["", "", ""], "PORTAL": ["", ""]}[source]
+    c, r = g.contact(p), g.crng
+    lang = c["lang"]
+    if source == "ENROLLMENT":
+        language = LANG_AS["ENROLLMENT"][lang] if lang != "en" or r.random() < 0.5 else ""
+        return [g.phone_as(c["home"]) if show or r.random() < 0.85 else "", language]
+    if source == "PHARMACY":
+        # the number on the prescription: a mobile, mostly
+        return [g.phone_as(c["mobile"] if show or r.random() < 0.6 else c["home"]) if show or r.random() < 0.8 else ""]
+    if source == "MEDICARE":
+        return [LANG_AS["MEDICARE"][lang] if lang != "en" or r.random() < 0.3 else ""]
+    if source == "EHR":
+        phone = g.phone_as(c["home"]) if show or r.random() < 0.75 else ""
+        email = c["email"] if show or r.random() < 0.4 else ""
+        language = LANG_AS["EHR"][lang] if lang != "en" or r.random() < 0.2 else ""
+        return [phone, email, language]
+    if source == "PORTAL":
+        # signed up with a work email now and then, and the phone in their hand
+        email = c["work"] if show and p.get("showcase", 0) % 2 else c["email"]
+        return [email, g.phone_as(c["mobile"]) if show or r.random() < 0.5 else ""]
+    raise ValueError(source)
+
+
 # The sources, in the order they are loaded, each with its file and columns
 SOURCES = [
     ("ENROLLMENT", "enrollment.csv",
      ["member_key", "first_name", "last_name", "dob", "ssn", "address", "city", "state", "zip",
-      "carrier_id", "account_id", "group_id", "member_id", "mbi", "hicn"]),
+      "carrier_id", "account_id", "group_id", "member_id", "mbi", "hicn", "home_phone", "preferred_language"]),
     ("CLAIMS", "claims.csv",
      ["record_id", "first_name", "last_name", "birth_date", "address", "city", "state", "zip_code",
       "carrier", "account", "group", "member"]),
     ("PHARMACY", "pharmacy.csv",
-     ["patient_id", "first", "last", "date_of_birth", "carrier_code", "member_id", "street", "city", "state", "zip"]),
+     ["patient_id", "first", "last", "date_of_birth", "carrier_code", "member_id", "street", "city", "state", "zip", "phone"]),
     ("MEDICARE", "medicare.csv",
-     ["id", "first_name", "last_name", "dob", "medicare_beneficiary_identifier", "hicn", "address", "city", "state", "zip"]),
+     ["id", "first_name", "last_name", "dob", "medicare_beneficiary_identifier", "hicn", "address", "city", "state", "zip", "language"]),
     ("LEGACY_MA", "legacy_ma.csv",
      ["id", "first_name", "last_name", "dob", "hic_number", "address", "city", "state", "zip"]),
     ("EHR", "ehr.csv",
-     ["mrn", "given_name", "family_name", "birth_date", "ssn", "street_address", "city", "state", "postal_code"]),
+     ["mrn", "given_name", "family_name", "birth_date", "ssn", "street_address", "city", "state", "postal_code", "telephone", "email", "primary_language"]),
     ("PORTAL", "portal.csv",
-     ["id", "firstname", "lastname", "birthdate", "address", "city", "state", "zipcode"]),
+     ["id", "firstname", "lastname", "birthdate", "address", "city", "state", "zipcode", "email_address", "mobile"]),
 ]
 
 
@@ -191,6 +240,7 @@ SOURCES = [
 class Gen:
     def __init__(self, seed):
         self.rng = random.Random(seed)
+        self.crng = random.Random(seed * 7919 + 17)
         self.ssns, self.mbis, self.member_ids, self.ids = set(), set(), set(), set()
         self.first_dob, self.last_dob = set(), set()
         self.addresses = set()
@@ -198,6 +248,31 @@ class Gen:
 
     def pick(self, xs):
         return self.rng.choice(xs)
+
+    # A person's phones, emails and language. They come from a random
+    # generator of their own, so that adding them changes nothing else the
+    # demo makes: the same records merge as before, as no rule matches on
+    # them. Every phone is a 555-01xx number, set aside for fiction.
+    def contact(self, p):
+        if "contact" in p:
+            return p["contact"]
+        r = self.crng
+        area = AREA_CODES.get(p["place"][1], "555")
+        home = f"{area}5550{r.randint(100, 199)}"
+        mobile = f"{r.choice(MOBILE_AREAS)}5550{r.randint(100, 199)}"
+        user = f"{p['first']}.{p['last']}".lower().replace(" ", "").replace("'", "")
+        email = f"{user}{r.randint(1, 99) if r.random() < 0.4 else ''}@{r.choice(EMAIL_DOMAINS)}"
+        work = f"{p['first'][0].lower()}{p['last'].lower().replace(' ', '')}@{r.choice(WORK_DOMAINS)}"
+        lang = r.choices(LANG_MIX, weights=[w for _, w in LANG_MIX])[0][0]
+        if r.random() < 0.03:
+            # typed without its ending, for the email check to find
+            email = email.rsplit(".", 1)[0]
+        p["contact"] = c = dict(home=home, mobile=mobile, email=email, work=work, lang=lang)
+        return c
+
+    def phone_as(self, digits):
+        a, b, c = digits[:3], digits[3:6], digits[6:]
+        return self.crng.choice([f"({a}) {b}-{c}", f"{a}-{b}-{c}", f"{a}.{b}.{c}", digits, f"1-{a}-{b}-{c}"])
 
     def ssn(self):
         # One the SSA never issues: group 00, or now and then serial 0000.
@@ -456,7 +531,7 @@ def rows_for(g):
         ssn = p["ssn"]
         rows["ENROLLMENT"].append([m["id"], p["first"], p["last"], p["dob"].isoformat(), f"{ssn[:3]}-{ssn[3:5]}-{ssn[5:]}",
                                    p["street"], city, state, zip_, m["carrier"], m["account"], m["group"], m["id"], mbi or "",
-                                   p["hicn"] or ""])
+                                   p["hicn"] or ""] + contact_cells(g, p, "ENROLLMENT", show))
         if "re-enrolled" in c:
             # an earlier membership, under another member id and group, at
             # an address before this one
@@ -464,7 +539,7 @@ def rows_for(g):
             old_id = g.member_id()
             rows["ENROLLMENT"].append([old_id, p["first"], p["last"], p["dob"].isoformat(), f"{ssn[:3]}-{ssn[3:5]}-{ssn[5:]}",
                                        old_street, ocity, ostate, ozip, m["carrier"], m["account"],
-                                       OTHER_GROUP[m["group"]], old_id, "", ""])
+                                       OTHER_GROUP[m["group"]], old_id, "", ""] + contact_cells(g, p, "ENROLLMENT"))
 
         # CLAIMS: most members
         if show or "typo-claims" in c or "twin" in c or r.random() < 0.72:
@@ -488,7 +563,8 @@ def rows_for(g):
             with_address = show or "married" in c or r.random() < 0.7
             rows["PHARMACY"].append([g.record_id("RX", 7), first.upper(), last.upper(), us(p["dob"]), m["carrier"], m["id"],
                                      p["street"].upper() if with_address else "", city.upper() if with_address else "",
-                                     state if with_address else "", zip_ if with_address else ""])
+                                     state if with_address else "", zip_ if with_address else ""]
+                                    + contact_cells(g, p, "PHARMACY", show))
             rid = f"PHARMACY-{rows['PHARMACY'][-1][0]}"
             if "married" in c:
                 decisions.append({"merge": rid, "who": f"{p['first']} {p['last']}",
@@ -500,7 +576,7 @@ def rows_for(g):
             if "sounds-like" in c and first in SOUNDS_LIKE:
                 first = SOUNDS_LIKE[first]
             rows["MEDICARE"].append([g.record_id("BENE", 6), first, p["last"], p["dob"].isoformat(), p["mbi"], p["hicn"] or "",
-                                     p["street"], city, state, zip_])
+                                     p["street"], city, state, zip_] + contact_cells(g, p, "MEDICARE"))
             if "mbi-keyed-wrong" in c:
                 decisions.append({"merge": f"MEDICARE-{rows['MEDICARE'][-1][0]}", "who": f"{p['first']} {p['last']}",
                                   "reason": f"Same person: the MBI was keyed at enrollment with an {p['mbi_typo']}; CMS has it right (demo)"})
@@ -518,16 +594,16 @@ def rows_for(g):
             sure = show or sounds or nick or "second-mrn" in c or "twin" in c or "father" in c
             ssn = "" if (not sure and r.random() < 0.13) else p["ssn"]
             rows["EHR"].append([g.record_id("MRN", 6), first, p["last"], us(p["dob"]), ssn,
-                                street_variant(g, p["street"]), city, state, zip_])
+                                street_variant(g, p["street"]), city, state, zip_] + contact_cells(g, p, "EHR", show))
             if "second-mrn" in c:
                 rows["EHR"].append([g.record_id("MRN", 6), p["first"], p["last"], us(p["dob"]), p["ssn"],
-                                    p["street"], city, state, zip_])
+                                    p["street"], city, state, zip_] + contact_cells(g, p, "EHR"))
 
         # PORTAL: adults who signed up
         if show or (not p.get("minor") and r.random() < 0.07):
             first = p["first"]
             rows["PORTAL"].append([g.record_id("U", 6), first, p["last"], p["dob"].isoformat(),
-                                   street_variant(g, p["street"]), city, state, zip_])
+                                   street_variant(g, p["street"]), city, state, zip_] + contact_cells(g, p, "PORTAL", show))
             if show and p["showcase"] <= 6:
                 decisions.append({"merge": f"PORTAL-{rows['PORTAL'][-1][0]}", "who": f"{p['first']} {p['last']}",
                                   "reason": "Same person: the portal sign-up has the member's name, birth date and address (demo)",
@@ -538,9 +614,11 @@ def rows_for(g):
             continue
         city, state, zip_ = p["place"]
         if p.get("not_member") == "ehr" or "junior" in p["cases"]:
-            rows["EHR"].append([g.record_id("MRN", 6), p["first"], p["last"], us(p["dob"]), p["ssn"], p["street"], city, state, zip_])
+            rows["EHR"].append([g.record_id("MRN", 6), p["first"], p["last"], us(p["dob"]), p["ssn"], p["street"], city, state, zip_]
+                               + contact_cells(g, p, "EHR"))
         if p.get("not_member") == "portal":
-            rows["PORTAL"].append([g.record_id("U", 6), p["first"], p["last"], p["dob"].isoformat(), p["street"], city, state, zip_])
+            rows["PORTAL"].append([g.record_id("U", 6), p["first"], p["last"], p["dob"].isoformat(), p["street"], city, state, zip_]
+                                  + contact_cells(g, p, "PORTAL"))
 
     # rows a batch cannot keep: a 30th of February, a state that is none, a
     # birth date to come, and a sign-up exported without its id
@@ -549,13 +627,13 @@ def rows_for(g):
                      ("born in the future", lambda row: row.__setitem__(3, "04/17/2031"))):
         p = g.someone(g.pick([FEMALE, MALE]), g.pick(LAST), 1950, 2000, g.address(), not_member="held")
         city, state, zip_ = p["place"]
-        row = [g.record_id("MRN", 6), p["first"], p["last"], us(p["dob"]), p["ssn"], p["street"], city, state, zip_]
+        row = [g.record_id("MRN", 6), p["first"], p["last"], us(p["dob"]), p["ssn"], p["street"], city, state, zip_] + contact_cells(g, None, "EHR")
         fix(row)
         rows["EHR"].append(row)
         held.append(f"EHR-{row[0]}: {why}")
     p = g.someone(g.pick([FEMALE, MALE]), g.pick(LAST), 1960, 2000, g.address(), not_member="held")
     city, state, zip_ = p["place"]
-    rows["PORTAL"].append(["", p["first"], p["last"], p["dob"].isoformat(), p["street"], city, state, zip_])
+    rows["PORTAL"].append(["", p["first"], p["last"], p["dob"].isoformat(), p["street"], city, state, zip_] + contact_cells(g, None, "PORTAL"))
     held.append(f"PORTAL, {p['first']} {p['last']}: no id")
 
     # the twins kept apart

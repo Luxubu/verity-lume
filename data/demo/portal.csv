@@ -1,28 +1,28 @@
-id,firstname,lastname,birthdate,address,city,state,zipcode
-U205474,Donald,Rodriguez,1996-10-23,4292 Linden Avenue,Tampa,FL,33606
-U582251,Daniel,Williams,2000-09-04,6042 Chestnut Lane,Detroit,MI,48226
-U795028,Christopher,Hernandez,1944-05-29,7146 Lakeview Drive,Providence,RI,02906
-,Leila,Mendoza,1962-07-24,766 Sycamore Avenue,Chicago,IL,60614
-U784985,Angela,Castillo,1953-10-05,4795 Lakeview Avenue,Nashville,TN,37203
-U544976,Frank,Okafor,1952-02-22,7855 Hawthorne Dr,Boston,MA,02134
-U497863,Natalie,Peterson,1957-01-08,1509 Bayberry Pl,Minneapolis,MN,55408
-U314707,Maria,Alvarez,1993-08-19,4984 Foxglove Avenue,Nashville,TN,37203
-U836550,Fatima,Bailey,1948-12-14,1568 Cedar Avenue,Detroit,MI,48226
-U772461,Kayla,Novak,1989-05-09,8451 Ridgecrest Lane,Portland,OR,97214
-U518252,Evelyn,Wood,1985-03-03,455 Willow Drive,Hartford,CT,06106
-U544919,Carmen,Richardson,1941-05-18,6745 Maple Place,Cleveland,OH,44113
-U805275,Elizabeth,Murphy,1946-11-11,7651 Brookside Lane,Hartford,CT,06106
-U789179,Abigail,Bailey,1965-08-04,2594 Cedar Ave,Columbus,OH,43215
-U186263,Jerry,Kim,1944-04-29,3606 Cedar Ct,Denver,CO,80205
-U620070,Larry,Novak,1948-01-30,4206 Maple Ave,Portland,OR,97214
-U118351,Jesse,Edwards,1945-04-21,5403 Magnolia St,Phoenix,AZ,85004
-U745666,Kathleen,Ruiz,1969-03-23,4598 Birch Dr,Newark,NJ,07102
-U839098,Charles,Sanchez,1996-01-09,7049 Fairview Drive,Nashville,TN,37203
-U448709,Keith,Clark,1959-04-24,3180 Brookside Court,Chicago,IL,60614
-U911528,Jessica,Kim,1947-05-20,3606 Cedar Ct,Denver,CO,80205
-U285677,Kayla,Peterson,1942-10-17,4521 Chestnut Pl,Cleveland,OH,44113
-U592731,Carlos,Carter,2001-01-23,4024 Birch Drive,Evanston,IL,60201
-U986125,Martha,Rodriguez,1982-10-12,361 Birch Lane,Columbus,OH,43215
-U332251,Carl,Roberts,1989-11-10,8835 Hawthorne Lane,Portland,OR,97214
-U915576,Cynthia,Ramos,1988-02-06,4735 Birch Drive,Nashville,TN,37203
-U589119,Victoria,White,1998-05-06,7687 Laurel Avenue,Nashville,TN,37203
+id,firstname,lastname,birthdate,address,city,state,zipcode,email_address,mobile
+U205474,Donald,Rodriguez,1996-10-23,4292 Linden Avenue,Tampa,FL,33606,donald.rodriguez6@example.net,415.555.0150
+U582251,Daniel,Williams,2000-09-04,6042 Chestnut Lane,Detroit,MI,48226,daniel.williams59@example.com,
+U795028,Christopher,Hernandez,1944-05-29,7146 Lakeview Drive,Providence,RI,02906,christopher.hernandez@example.org,503.555.0127
+,Leila,Mendoza,1962-07-24,766 Sycamore Avenue,Chicago,IL,60614,,
+U784985,Angela,Castillo,1953-10-05,4795 Lakeview Avenue,Nashville,TN,37203,acastillo@work.example,617.555.0118
+U544976,Frank,Okafor,1952-02-22,7855 Hawthorne Dr,Boston,MA,02134,frank.okafor@example.net,4255550167
+U497863,Natalie,Peterson,1957-01-08,1509 Bayberry Pl,Minneapolis,MN,55408,natalie.peterson@example.org,1-512-555-0121
+U314707,Maria,Alvarez,1993-08-19,4984 Foxglove Avenue,Nashville,TN,37203,maria.alvarez11@example.org,512.555.0165
+U836550,Fatima,Bailey,1948-12-14,1568 Cedar Avenue,Detroit,MI,48226,fbailey@work.example,503.555.0185
+U772461,Kayla,Novak,1989-05-09,8451 Ridgecrest Lane,Portland,OR,97214,kayla.novak@example.com,206-555-0178
+U518252,Evelyn,Wood,1985-03-03,455 Willow Drive,Hartford,CT,06106,evelyn.wood84@example.org,(512) 555-0160
+U544919,Carmen,Richardson,1941-05-18,6745 Maple Place,Cleveland,OH,44113,carmen.richardson@example.com,(305) 555-0159
+U805275,Elizabeth,Murphy,1946-11-11,7651 Brookside Lane,Hartford,CT,06106,elizabeth.murphy34@example.com,206-555-0129
+U789179,Abigail,Bailey,1965-08-04,2594 Cedar Ave,Columbus,OH,43215,abigail.bailey6@example.com,1-206-555-0195
+U186263,Jerry,Kim,1944-04-29,3606 Cedar Ct,Denver,CO,80205,jerry.kim@example.net,(415) 555-0133
+U620070,Larry,Novak,1948-01-30,4206 Maple Ave,Portland,OR,97214,lnovak@mail.example.com,3125550113
+U118351,Jesse,Edwards,1945-04-21,5403 Magnolia St,Phoenix,AZ,85004,jesse.edwards@example.net,5035550190
+U745666,Kathleen,Ruiz,1969-03-23,4598 Birch Dr,Newark,NJ,07102,kathleen.ruiz32@example.org,
+U839098,Charles,Sanchez,1996-01-09,7049 Fairview Drive,Nashville,TN,37203,charles.sanchez53@example.org,
+U448709,Keith,Clark,1959-04-24,3180 Brookside Court,Chicago,IL,60614,keith.clark@example.net,
+U911528,Jessica,Kim,1947-05-20,3606 Cedar Ct,Denver,CO,80205,jkim@mail.example.com,2065550134
+U285677,Kayla,Peterson,1942-10-17,4521 Chestnut Pl,Cleveland,OH,44113,kayla.peterson@example.com,3125550173
+U592731,Carlos,Carter,2001-01-23,4024 Birch Drive,Evanston,IL,60201,carlos.carter21@example.org,(503) 555-0101
+U986125,Martha,Rodriguez,1982-10-12,361 Birch Lane,Columbus,OH,43215,martha.rodriguez@example.org,
+U332251,Carl,Roberts,1989-11-10,8835 Hawthorne Lane,Portland,OR,97214,carl.roberts@example.org,
+U915576,Cynthia,Ramos,1988-02-06,4735 Birch Drive,Nashville,TN,37203,cynthia.ramos3@example.org,206-555-0142
+U589119,Victoria,White,1998-05-06,7687 Laurel Avenue,Nashville,TN,37203,victoria.white@example.org,

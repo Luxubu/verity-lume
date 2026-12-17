@@ -462,6 +462,53 @@ it waits for the changes that read the old one, and leaves a master that
 changed as it read to what changed it. The policy is kept in `mdm_config`,
 which a load leaves alone.
 
+## Phones, emails and languages
+
+A record may carry a phone, an email and the language its member prefers,
+beside its address: a file's columns of them are found by their names
+(`Phone`, `Home Phone`, `Email`, `Preferred Language`), and a record sent to
+the API, added on *Add a record* or corrected may carry them. Each is kept
+tidied: a phone as its ten digits (`(206) 555-0142`, `206.555.0142` and
+`1-206-555-0142` are one), an email in small letters, a language as its
+code, whatever it came as (`Spanish`, `Español`, `SPA` are `es`). A
+language the app does not know is kept as it came.
+
+A master gathers every one its records have, so a member has as many
+addresses, phones, emails and languages as their sources sent. Its page
+shows them on the *Contact* card, each once, with the sources that sent it,
+how many records have it, and when it was last sent. One of each kind is
+its **primary**:
+
+- the one a steward chose, while a record that has it is the member's;
+- or else, for an address, the one the master's record keeps
+  (*survivorship*, above); for the others, a valid one before one a check
+  flags, then the most trusted source's, then the one most records have,
+  then the one sent last.
+
+A steward or an admin may make another the primary, or mark one outdated —
+a phone that is no longer theirs, mail sent back — and later restore it,
+each with a reason. An outdated value is never the primary, and is folded
+away on the card. Each choice is kept, with who made it, when and why, and
+the card shows them under *Show choices*. A choice goes with the records
+that had the value: if one is taken out of the master, its choice leaves
+with it, and comes back if it is merged again. The master's address is its
+primary address, so choosing one changes the master's record.
+
+None of them is matched on. A household shares a phone and an email, so the
+rules never merge on them; the Review queue shows them beside each other,
+marked as the other fields are, to help a steward decide. Three checks,
+which flag, look at them: a phone of ten digits, an email with a name, an
+`@` and a domain with a dot, and a language the app knows.
+
+- `GET /api/masters/<id>/contacts` — the lists and the choices made.
+- `POST /api/masters/<id>/contacts` — `{kind, key, choice, reason}`, a
+  steward's or an admin's: `primary` or `outdated`.
+- `POST /api/masters/<id>/contacts/<choice>/withdraw` — undo a choice.
+
+The columns, and the table the choices are kept in, came with
+`migrations/020_contacts.sql`; records from before have none until a source
+sends them. The masters' CSV export does not have them yet.
+
 ## Loading a file
 
 A steward loads records as a source sends them, a CSV file, from *Load a

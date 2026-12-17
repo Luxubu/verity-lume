@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, GitMerge, MapPin, Network, Scissors, Pencil, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, GitMerge, Network, Scissors, Pencil, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
 import { api, type MasterDetail as Detail, type MergeEvent, type Person, type SetAside } from '../api/client'
 import { ConfirmReason } from '../components/ConfirmReason'
 import { Button } from '../components/ui/button'
@@ -15,6 +15,7 @@ import { cn } from '../lib/utils'
 import { Findings } from '../components/quality'
 import { CorrectRecord, Corrections } from '../components/CorrectRecord'
 import { Tooltip } from '../components/ui/tooltip'
+import { ContactCard } from '../components/Contacts'
 
 // A record's health-plan ids, where it has any, on one small line; an id a
 // rule found wrong is set aside, shown struck through: matched on by no rule.
@@ -56,6 +57,13 @@ function IdLine({ ids, aside }: { ids: Person['ids']; aside: SetAside }) {
       ))}
     </div>
   )
+}
+
+// A record's phone, email and language, where it has any, on one small line.
+function ContactLine({ p }: { p: Person }) {
+  const parts = [p.phone_shown, p.email, p.language_name].filter(Boolean)
+  if (!parts.length) return null
+  return <div className="mt-0.5 break-all text-[11px] font-normal text-ink-muted">{parts.join(' · ')}</div>
 }
 
 // What the data-quality rules found in the master's records, each record's
@@ -285,9 +293,6 @@ export default function MasterDetail() {
         <Card className="lg:col-span-1">
           <CardHeader><CardTitle>The master record</CardTitle></CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex items-center gap-2 text-sm text-ink-secondary">
-              <MapPin className="w-4 h-4 text-ink-muted" /> {titleCase(master.address) || 'No address'}, {place(master.city_state)} {master.zip ?? ''}
-            </div>
             <dl className="divide-y divide-border rounded-lg border border-border">
               {groups.map((g) => (
                 <div key={g.key} className="px-3 py-2.5 text-sm">
@@ -335,6 +340,7 @@ export default function MasterDetail() {
                   <TableCell className="font-medium text-ink">
                     {fullName(r.first_name, r.last_name)}
                     <IdLine ids={r.ids} aside={set_aside} />
+                    <ContactLine p={r} />
                   </TableCell>
                   <TableCell className="whitespace-nowrap">{formatDob(r.dob)}</TableCell>
                   <TableCell className="hidden md:table-cell text-ink-secondary">{titleCase(r.address) || '—'}</TableCell>
@@ -375,6 +381,7 @@ export default function MasterDetail() {
             </TableBody>
           </Table>
         </Card>
+        <ContactCard master={master.id} />
         <Quality master={master.id} records={records} corrections={data.corrections ?? []} />
         <History master={master.id} />
       </div>
