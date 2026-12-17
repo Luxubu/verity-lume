@@ -9,7 +9,7 @@ import { useToast } from '../components/ui/toast'
 import { useSession } from '../auth'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
-import { Failed, Loading, Page, RuleChip, SourceChip } from '../components/bits'
+import { Failed, Loading, Page, RuleChip, SourceChip, When } from '../components/bits'
 import { formatDob, fullName, percent, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 import { Findings } from '../components/quality'
@@ -432,13 +432,14 @@ export default function MasterDetail() {
                 <TableHeader>Source</TableHeader>
                 <TableHeader>Name</TableHeader>
                 <TableHeader>Born</TableHeader>
+                <TableHeader>Received</TableHeader>
                 <TableHeader className="hidden md:table-cell">Address</TableHeader>
                 <TableHeader>SSN</TableHeader>
                 <TableHeader>Joined by</TableHeader>
               </TableRow>
             </TableHead>
             <TableBody>
-              {records.map(({ record: r, joined_by, join_event, set_aside }) => (
+              {records.map(({ record: r, joined_by, join_event, set_aside, received_ms, updated_ms }) => (
                 <TableRow key={r.id}>
                   <TableCell>
                     <div className="flex flex-col gap-1">
@@ -452,6 +453,12 @@ export default function MasterDetail() {
                     <ContactLine p={r} />
                   </TableCell>
                   <TableCell className="whitespace-nowrap">{formatDob(r.dob)}</TableCell>
+                  <TableCell className="whitespace-nowrap text-sm">
+                    {received_ms !== null ? <When ms={received_ms} className="text-ink" /> : <span className="text-ink-muted">—</span>}
+                    {updated_ms !== null && (
+                      <div className="mt-0.5 text-xs text-ink-muted">Updated <When ms={updated_ms} /></div>
+                    )}
+                  </TableCell>
                   <TableCell className="hidden md:table-cell text-ink-secondary">{titleCase(r.address) || '—'}</TableCell>
                   <TableCell>
                     {'ssn' in set_aside ? (

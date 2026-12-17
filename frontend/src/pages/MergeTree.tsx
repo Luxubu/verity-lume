@@ -8,8 +8,8 @@ import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { useToast } from '../components/ui/toast'
 import { useSession } from '../auth'
-import { Failed, Loading, MasterLink, Page, SourceChip } from '../components/bits'
-import { formatDob, fullName, percent, place, ruleParts, titleCase } from '../lib/format'
+import { Failed, Loading, MasterLink, Page, SourceChip, When } from '../components/bits'
+import { dateTime, formatDob, fullName, percent, place, ruleParts, titleCase } from '../lib/format'
 import { buildTree, GAP_X, layout, lineage, NODE_W, type Node, type Placed, targetOf, walk } from '../lib/mergeTree'
 import { cn } from '../lib/utils'
 
@@ -134,8 +134,19 @@ function NodeCard({ at, master, dim, lit, leaving, selected, closed, mayUnmerge,
         <div className={cn('truncate text-[11px]', isMaster ? 'text-brand-200' : 'text-ink-secondary')}>
           {isMaster ? `Born ${formatDob(master.dob)}`
             : n.person ? <><span className="font-mono">{n.records[0]}</span></>
-            : n.kind === 'group' ? `by ${n.event?.by ?? '—'}, ${n.event ? new Date(n.event.at_ms).toLocaleDateString() : ''}`
+            : n.kind === 'group' ? `by ${n.event?.by ?? '—'}`
             : <span className="font-mono">{n.records.join(', ')}</span>}
+        </div>
+        <div className={cn('mt-0.5 truncate text-[11px]', isMaster ? 'text-brand-200' : 'text-ink-muted')}>
+          {n.person && n.received_ms != null ? (
+            <>Received <When ms={n.received_ms} />{n.updated_ms != null && <span title={`Updated ${dateTime(n.updated_ms)}`}> · updated</span>}</>
+          ) : n.kind === 'group' && n.event ? (
+            <>Merged <When ms={n.event.at_ms} /></>
+          ) : n.kind === 'out' && n.event ? (
+            <>Unmerged <When ms={n.event.at_ms} /></>
+          ) : isMaster ? (
+            plural(n.records.length, 'record')
+          ) : null}
         </div>
       </button>
       <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1.5">
@@ -232,16 +243,19 @@ function EdgeLabels({ placed, lit }: { placed: Map<string, Placed>; lit: Set<str
   return (
     <>
       {[...placed.values()].map(({ node: n, x, y, h }) => {
-        if (!n.event?.rule || n.kind === 'out') return null
+        if (!n.event) return null
+        const what = n.kind === 'out' ? 'Unmerged' : n.event.rule ? `${ruleWords(n.event.rule)}${n.event.score !== null ? ` · ${percent(n.event.score)}` : ''}` : 'Steward'
+        const when = new Date(n.event.at_ms)
         return (
           <span
             key={n.key}
-            title={n.event.rule}
-            className={cn('absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full border bg-white px-1.5 py-0.5 text-[10px] font-semibold tabular-nums transition-opacity', look(n).edge, lit !== null && !lit.has(n.key) && 'opacity-20')}
+            title={`${n.event.rule ?? what}, ${dateTime(n.event.at_ms)}`}
+            className={cn('absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center whitespace-nowrap rounded-lg border bg-white px-1.5 py-0.5 text-[10px] font-semibold leading-tight tabular-nums transition-opacity', look(n).edge, lit !== null && !lit.has(n.key) && 'opacity-20')}
             style={{ left: x - GAP_X * 0.36, top: y + h / 2 }}
           >
-            {ruleWords(n.event.rule)}
-            {n.event.score !== null && ` · ${percent(n.event.score)}`}
+            {what}
+            <span className="font-normal text-ink-muted">{when.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span>
+            <span className="font-normal text-ink-muted">{when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</span>
           </span>
         )
       })}
@@ -270,6 +284,11 @@ function Panel({ node, master, onClose }: { node: Node; master: Master; onClose:
       <CardContent className="space-y-4">
         <p className="break-words text-sm text-ink-secondary">{sentence(node, master)}</p>
         {node.event?.reason && <p className="break-words text-sm italic text-ink">“{node.event.reason}”</p>}
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+          {node.received_ms != null && (<><dt className="text-ink-secondary">Received</dt><dd><When ms={node.received_ms} /></dd></>)}
+          {node.updated_ms != null && (<><dt className="text-ink-secondary">Updated</dt><dd><When ms={node.updated_ms} /></dd></>)}
+          {node.event && (<><dt className="text-ink-secondary">{node.kind === 'out' ? 'Unmerged' : 'Merged'}</dt><dd><When ms={node.event.at_ms} /></dd></>)}
+        </dl>
         {p ? (
           <table className="w-full table-fixed text-sm">
             <thead>

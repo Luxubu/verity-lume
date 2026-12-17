@@ -64,6 +64,8 @@ SCHEMA = """
     email      text,
     language   text,
     seen_at    timestamptz NOT NULL DEFAULT now(),
+    -- when it first arrived; seen_at moves when it is sent again or corrected
+    received_at timestamptz NOT NULL DEFAULT now(),
     -- the ids a data-quality rule found wrong, kept to be shown and matched
     -- on by no rule (quality.lume): each by its field, an SSN as its hash
     set_aside  jsonb,
@@ -1208,6 +1210,20 @@ pub struct Tree:
   # what was taken out and has not come back, the latest first
   out: [Out]
 
+# When records first arrived, and when a source or a steward last changed
+# them, if later: each by its id, in milliseconds.
+pub def times_of(db: Db, ids: [Str]) -> {Str: (Int, Int?)} or Error:
+  var out: {Str: (Int, Int?)} = {}
+  for r in db.query("SELECT id, received_at, seen_at FROM mdm.person WHERE id = ANY($1)", [ids.sql])?:
+    got = r.time_ms("received_at")?
+    out[r.str("id")?] = (got, updated_after(got, r.time_ms("seen_at")?))
+  Ok(out)
+
+# When a source or a steward last changed a record, if that was after it
+# arrived: a second or more later, so its own arrival is not a change.
+pub def updated_after(received_ms: Int, seen_ms: Int) -> Int? =
+  if seen_ms >= received_ms + 1000: Some(seen_ms) else: None
+
 pub def tree(db: Db, id: Int) -> Tree? or Error:
   row = db.query_opt("SELECT * FROM mdm.master WHERE id = $1", [id.sql])?
   match row:
@@ -1591,3 +1607,9 @@ pub def stats(db: Db) -> (Int, Int, Int) or Error:
              WHERE r.state = 'open' AND pa.master_id <> pb.master_id) AS reviews
     """, [])?
   Ok((r.int("records")?, r.int("masters")?, r.int("reviews")?))
+
+test "a record is updated only when a source or a steward changed it after it arrived":
+  assert updated_after(1_000_000, 1_000_000) == None
+  assert updated_after(1_000_000, 1_000_400) == None
+  assert updated_after(1_000_000, 1_001_000) == Some(1_001_000)
+  assert updated_after(1_000_000, 999_000) == None

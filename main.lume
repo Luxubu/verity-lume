@@ -232,6 +232,22 @@ def member_id(r: http.Response or Error, name: Str) -> Int =
 
 # --- the check's client ------------------------------------------------------
 
+# A record's times in a master's page or tree, without the times
+# themselves: whether it has the time it arrived, and whether it was changed
+# since, and then later.
+def times_line(what: Str, r: http.Response or Error, id: Str) -> Str:
+  entry = r.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("records") }
+    .and_then { |rs| rs.items.find { |e| e.get("record").and_then { |p| p.get("id") }.and_then { |v| v.str } == Some(id) } }
+  match entry:
+    Some(e) ->
+      got = e.get("received_ms").and_then { |v| v.int }
+      changed = e.get("updated_ms").and_then { |v| v.int }
+      later = match (got, changed):
+        (Some(a), Some(b)) -> b > a
+        _ -> false
+      "#{what}\n  -> #{id}: received #{got.some?}, updated #{changed.some?}, after it arrived #{later}"
+    None -> line(what, r)
+
 def line(what: Str, r: http.Response or Error) -> Str:
   match r:
     Ok(resp) -> "#{what}\n  -> #{resp.status} #{resp.body.slice(0, 300)}"
@@ -1000,11 +1016,17 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(line("POST /api/records/CIL-dq-6/correct, a birth date that is none", post_as(session, "#{api_}/records/CIL-dq-6/correct",
     json.obj([("mbi", "1EG4TE5MK73".to_json), ("reason", "typed".to_json)] + record("Hana", "Lind", "1948-13-45", "", "", "", "")))))
   seen.push(line("POST /api/records/NOPE-1/correct", post_as(session, "#{api_}/records/NOPE-1/correct", fixed_mbi)))
+  dq6_master = as_(session, "GET", "#{api_}/quality/problems?q=CIL-dq-6").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("problems") }.and_then { |j| j.at(0) }.and_then { |j| j.get("master") }.and_then { |j| j.int }.or(0)
+  seen.push(times_line("GET /api/masters/<CIL-dq-6's>, before it is corrected", as_(session, "GET", "#{api_}/masters/#{dq6_master}").send, "CIL-dq-6"))
+  # a correction changes it a second or more after it arrived
+  await Time.sleep(1100)
   correction_made = post_as(session, "#{api_}/records/CIL-dq-6/correct", fixed_mbi)
   seen.push(corrected_line("POST /api/records/CIL-dq-6/correct, her MBI", correction_made))
   fix_id = correction_made.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("correction") }.and_then { |v| v.int }.or(0)
   seen.push(corrected_line("POST /api/records/CIL-dq-6/correct, the same again", post_as(session, "#{api_}/records/CIL-dq-6/correct", fixed_mbi)))
   seen.push(line("GET /api/people/CIL-dq-6, corrected", as_(session, "GET", "#{api_}/people/CIL-dq-6").send))
+  seen.push(times_line("GET /api/masters/<CIL-dq-6's>, corrected", as_(session, "GET", "#{api_}/masters/#{dq6_master}").send, "CIL-dq-6"))
+  seen.push(times_line("GET /api/masters/<CIL-dq-6's>/tree, corrected", as_(session, "GET", "#{api_}/masters/#{dq6_master}/tree").send, "CIL-dq-6"))
   seen.push(problems_line("GET /api/quality/problems?q=CIL-dq-6&status=corrected", as_(session, "GET", "#{api_}/quality/problems?q=CIL-dq-6&status=corrected").send))
   seen.push(problems_line("GET /api/quality/problems?q=CIL-dq-6", as_(session, "GET", "#{api_}/quality/problems?q=CIL-dq-6").send))
   corrected_after = as_(session, "GET", "#{api_}/reviews?limit=100").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("reviews") }.map { |rs| rs.items.filter { |x| text(x, "after_change") == "correction" }

@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Loader2 } from 'lucide-react'
 import { cn } from '../lib/utils'
-import { SOURCE_COLORS, percent, ruleParts } from '../lib/format'
+import { SOURCE_COLORS, ago, dateTime, percent, ruleParts } from '../lib/format'
 import { Tooltip } from './ui/tooltip'
 
 export function Page({ title, subtitle, actions, children }: { title: string; subtitle?: string; actions?: React.ReactNode; children: React.ReactNode }) {
@@ -135,5 +135,14 @@ export function Chips<T extends string>({ label, options, value, onChange }: { l
         </button>
       ))}
     </div>
+  )
+}
+
+// A time as people read it, "Dec 17, 2026, 7:19 PM"; how long ago on hover
+export function When({ ms, className }: { ms: number; className?: string }) {
+  return (
+    <time dateTime={new Date(ms).toISOString()} title={ago(ms)} className={className}>
+      {dateTime(ms)}
+    </time>
   )
 }
