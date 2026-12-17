@@ -361,6 +361,31 @@ merges on its own: a typo in an ID must not join two people unseen. Nothing
 merges, and a master is never split by a correction; *Undo* on its history
 takes a record out.
 
+## Finding a master
+
+The Master records page lists one master per person, the most records
+first, each with the sources its records came from and how many from each.
+Four tiles over it count, and when one is clicked show only, the masters
+joined from two sources or more, those with a data-quality problem still
+open, and those with a pair waiting in the Review queue. A source and a sort
+(most records, newest, name) narrow and order it further.
+
+One search box finds a master by a name, a birth date written either way
+(1971-02-14, 02/14/1971 or 2/14/1971), its number (`#212`), a record's id,
+a plan's member id, an MBI with or without dashes, a HICN, or a whole SSN.
+An SSN is found by its hash, as it is kept, so only all nine digits find
+one; the page sends a search in a request's body rather than its address,
+leaves an SSN out of its own address, and the audit keeps a search that is
+an SSN as `q=(an SSN)`.
+
+- `GET /api/masters?q=&filter=&source=&sort=&limit=&offset=` — a page of
+  them; `filter` is `several`, `problems` or `review`, `sort` `records`,
+  `newest` or `name`. Each master has its `sources`, and the answer says what
+  the search was read as (`said`: `SSN`, `birth date 1971-02-14`, …).
+- `POST /api/masters/find` — the same, as `{q, filter, source, sort, limit,
+  offset}`: what the page uses.
+- `GET /api/masters/summary` — the tiles' counts.
+
 ## A master's history, and undoing it
 
 Each time records come together is kept, as Verity's `merge_event` keeps

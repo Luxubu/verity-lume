@@ -138,7 +138,7 @@ pub ACCEPTED = """EXISTS (SELECT 1 FROM mdm.finding_decision d WHERE d.person_id
   AND d.field = f.field AND d.withdrawn_at IS NULL AND d.value_key = (#{VALUE_KEY}))"""
 
 # a problem still open: not taken away by a correction, nor accepted
-OPEN = "#{PROBLEM} AND f.corrected_by IS NULL AND NOT #{ACCEPTED}"
+pub OPEN = "#{PROBLEM} AND f.corrected_by IS NULL AND NOT #{ACCEPTED}"
 
 # what a finding is now: `open`, `accepted`, `corrected` or `fixed`; a note
 # is open as a problem is

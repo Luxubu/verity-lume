@@ -1451,7 +1451,7 @@ pub def every_master(db: Db) -> Iterator[Master or Error]:
   for got in db.each("SELECT * FROM mdm.master ORDER BY records DESC, id", []):
     yield got.and_then { |r| master_of(r) }
 
-def master_of(r: Row) -> Master or Error =
+pub def master_of(r: Row) -> Master or Error =
   Ok(Master(
     id: r.int("id")?,
     record: Person(id: "", ssn_hash: None, first_name: r.opt_str("first_name")?, last_name: r.opt_str("last_name")?, dob: r.opt_str("dob")?,

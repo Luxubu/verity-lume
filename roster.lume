@@ -1,0 +1,227 @@
+# roster.lume — the master records as the Master records page lists them:
+# found by a name, a birth date, a master's number, a record's id, a plan's
+# member id, an MBI, a HICN or a whole SSN; narrowed to those joined from
+# several sources, with open problems, or with a pair waiting for a steward,
+# or to one source's; sorted; each with the sources its records came from.
+# An SSN is looked for by its hash, as it is kept: its digits are never
+# kept, shown or written to a log.
+
+import json
+import json.Json
+import postgres
+import postgres.Db
+import postgres.Row
+import normalize
+import person
+import store
+import store.Master
+import findings
+
+# What a search is read as: each a way a master may be found, `None` for
+# one it cannot be; `said` tells the page what it was read as, empty for
+# a name or an id.
+pub struct Look:
+  everything: Bool
+  number: Int?
+  pattern: Str?
+  dob: Str?
+  id: Str?
+  id_bare: Str?
+  ssn_hash: Str?
+  said: Str
+
+# A search, read: nine digits, alone or with dashes or spaces, are an SSN
+# (and no more, so its digits are found nowhere else); a number is a
+# master's, and an id too; a birth date in either way it is written is
+# one; anything else a name, or an id.
+pub def look(q: Str, salt: Str) -> Look:
+  t = q.trim
+  if t.empty?:
+    return Look(everything: true, number: None, pattern: None, dob: None, id: None, id_bare: None, ssn_hash: None, said: "")
+  digits = t.chars.filter { |c| c.digit? }.join("")
+  if digits.len == 9 and t.chars.all? { |c| c.digit? or c == "-" or c == " " }:
+    return Look(everything: false, number: None, pattern: None, dob: None, id: None, id_bare: None,
+      ssn_hash: normalize.ssn_hash(digits, salt), said: "SSN")
+  (number, pattern) = store.looked_for(t)
+  dob = searched_dob(t)
+  id: Str? = if t.contains?(" "): None else: Some(if t.starts_with?("#"): t.slice(1, t.len - 1).upcase else: t.upcase)
+  said = match (number, dob):
+    (Some(n), _) -> "master ##{n}, or an id"
+    (_, Some(d)) -> "birth date #{d}"
+    _ -> ""
+  Look(everything: false, number: number, pattern: if dob != None: None else: pattern, dob: dob,
+    id: id, id_bare: id.map { |x| x.replace("-", "") }, ssn_hash: None, said: said)
+
+def two(s: Str) -> Str = if s.len == 1: "0" + s else: s
+
+# A birth date as a person searching may type it: as a record must have it,
+# or with a month or a day of one digit, as 2/14/1971.
+def searched_dob(t: Str) -> Str?:
+  match t.split("/").to_list:
+    [m, d, y] if m.len >= 1 and m.len <= 2 and d.len >= 1 and d.len <= 2 and y.len == 4 -> normalize.dob("#{two(m)}/#{two(d)}/#{y}")
+    _ -> normalize.dob(t)
+
+# Which masters a page asks for, beyond a search.
+pub enum Only:
+  All
+  # records from two sources or more
+  Several
+  # a record with a data-quality problem still open
+  Problems
+  # a pair of its with another master waiting for a steward
+  Waiting
+
+pub def only_of(s: Str?) -> Only or Error:
+  match s.or(""):
+    "" | "all" -> Ok(Only.All)
+    "several" -> Ok(Only.Several)
+    "problems" -> Ok(Only.Problems)
+    "review" -> Ok(Only.Waiting)
+    other -> Error("`#{other}` is not a filter: they are all, several, problems and review")
+
+pub enum Sort:
+  MostRecords
+  Newest
+  Name
+
+pub def sort_of(s: Str?) -> Sort or Error:
+  match s.or(""):
+    "" | "records" -> Ok(Sort.MostRecords)
+    "newest" -> Ok(Sort.Newest)
+    "name" -> Ok(Sort.Name)
+    other -> Error("`#{other}` is not a sort: they are records, newest and name")
+
+def order_by(s: Sort) -> Str =
+  match s:
+    MostRecords -> "m.records DESC, m.id"
+    Newest -> "m.id DESC"
+    Name -> "m.last_name NULLS LAST, m.first_name NULLS LAST, m.id"
+
+# each filter as SQL on a master `m`
+SEVERAL = "(SELECT count(DISTINCT split_part(p.id, '-', 1)) FROM mdm.person p WHERE p.master_id = m.id) >= 2"
+PROBLEMS = "EXISTS (SELECT 1 FROM mdm.finding f JOIN mdm.person p ON p.id = f.person_id WHERE p.master_id = m.id AND #{findings.OPEN})"
+WAITING = """EXISTS (SELECT 1 FROM mdm.review r JOIN mdm.person pa ON pa.id = r.a JOIN mdm.person pb ON pb.id = r.b
+  WHERE r.state = 'open' AND pa.master_id <> pb.master_id AND (pa.master_id = m.id OR pb.master_id = m.id))"""
+
+def only_sql(o: Only) -> Str =
+  match o:
+    All -> "true"
+    Several -> SEVERAL
+    Problems -> PROBLEMS
+    Waiting -> WAITING
+
+# a master found by the search: $1 everything, $2 a number, $3 a name's
+# pattern, $4 a birth date, $5 an id, $6 an id without its dashes, $7 an
+# SSN's hash; $8 a source
+FOUND = """
+  ($1 OR m.id = $2 OR coalesce(m.first_name, '') || ' ' || coalesce(m.last_name, '') LIKE $3 OR m.dob = $4
+   OR EXISTS (SELECT 1 FROM mdm.person p WHERE p.master_id = m.id AND (
+     p.dob = $4 OR upper(p.id) = $5 OR upper(p.member_id) = $5 OR upper(p.hicn) = $5 OR replace(upper(p.mbi), '-', '') = $6
+     OR p.ssn_hash = $7 OR p.set_aside ->> 'ssn' = $7)))
+  AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM mdm.person p WHERE p.master_id = m.id AND split_part(p.id, '-', 1) = $8))
+  """
+
+def asked(l: Look, source: Str?) -> [postgres.Value] =
+  [l.everything.sql, l.number.sql, l.pattern.sql, l.dob.sql, l.id.sql, l.id_bare.sql, l.ssn_hash.sql, source.sql]
+
+# A master as the list shows it: the sources its records came from, each
+# with how many, the most first.
+pub struct Listed:
+  master: Master
+  sources: [(Str, Int)]
+
+# A page of the masters a search and a filter find, sorted; and how many
+# there are in all.
+pub def page(db: Db, l: Look, only: Only, source: Str?, sort: Sort, limit: Int, offset: Int) -> ([Listed], Int) or Error:
+  rows = db.query("""
+    SELECT m.*, count(*) OVER ()::int AS total FROM mdm.master m
+    WHERE #{FOUND} AND #{only_sql(only)}
+    ORDER BY #{order_by(sort)} LIMIT $9 OFFSET $10
+    """, asked(l, source) + [limit.sql, offset.sql])?
+  total = rows.first.map { |r| r.int("total").or(0) }.or(0)
+  masters = rows.try_map { |r| store.master_of(r) }?
+  ids = masters.map { |m| m.id }.to_list
+  var by: {Int: [(Str, Int)]} = {}
+  for r in db.query("""
+    SELECT master_id, split_part(id, '-', 1) AS source, count(*)::int AS n FROM mdm.person
+    WHERE master_id = ANY($1) GROUP BY 1, 2 ORDER BY 1, 3 DESC, 2
+    """, [ids.sql])?:
+    m = r.int("master_id")?
+    by[m] = by.get(m).or([]) + [(r.str("source")?, r.int("n")?)]
+  Ok((masters.map { |m| Listed(master: m, sources: by.get(m.id).or([])) }.to_list, total))
+
+# The tiles over the list: every master, and those each filter finds.
+pub struct Tiles:
+  all: Int
+  several: Int
+  problems: Int
+  waiting: Int
+
+  def to_json -> Json =
+    json.obj([("all", all.to_json), ("several", several.to_json), ("problems", problems.to_json), ("review", waiting.to_json)])
+
+pub def tiles(db: Db) -> Tiles or Error:
+  r = db.query_one("""
+    SELECT count(*)::int AS all_, count(*) FILTER (WHERE #{SEVERAL})::int AS several,
+      count(*) FILTER (WHERE #{PROBLEMS})::int AS problems, count(*) FILTER (WHERE #{WAITING})::int AS waiting
+    FROM mdm.master m
+    """, [])?
+  Ok(Tiles(all: r.int("all_")?, several: r.int("several")?, problems: r.int("problems")?, waiting: r.int("waiting")?))
+
+test "nothing looked for finds everything":
+  l = look("  ", "salt")
+  assert l.everything
+  assert l.said == ""
+
+test "nine digits are an SSN, found by its hash and nothing else":
+  for q in ["123-45-6789", "123456789", " 123 45 6789 "]:
+    l = look(q, "salt")
+    assert not l.everything
+    assert l.ssn_hash == normalize.ssn_hash("123456789", "salt")
+    assert l.ssn_hash != None
+    assert l.number == None
+    assert l.pattern == None
+    assert l.id == None
+    assert l.said == "SSN"
+
+test "an SSN no one is issued finds nothing, and is no other thing":
+  l = look("900-12-3456", "salt")
+  assert l.ssn_hash == None
+  assert l.number == None
+  assert l.id == None
+  assert not l.everything
+
+test "a birth date, either way it is written, is one, and not a name":
+  for q in ["1971-02-14", "02/14/1971", "2/14/1971"]:
+    l = look(q, "salt")
+    assert l.dob == Some("1971-02-14")
+    assert l.pattern == None
+    assert l.said == "birth date 1971-02-14"
+
+test "a number is a master's, and an id too":
+  l = look("#212", "salt")
+  assert l.number == Some(212)
+  assert l.id == Some("212")
+  assert l.said == "master #212, or an id"
+
+test "an id is looked for in capitals, an MBI's without its dashes as well":
+  l = look("1eg4-te5-mk73", "salt")
+  assert l.id == Some("1EG4-TE5-MK73")
+  assert l.id_bare == Some("1EG4TE5MK73")
+  assert l.pattern == Some("%1eg4-te5-mk73%")
+  assert l.said == ""
+
+test "a name is looked for by its pattern, and is no id":
+  l = look("Conor Ryan", "salt")
+  assert l.pattern == Some("%conor ryan%")
+  assert l.id == None
+  assert l.dob == None
+
+test "a filter and a sort are read from the page's words, and a wrong one said so":
+  assert only_of(None) == Ok(Only.All)
+  assert only_of(Some("review")) == Ok(Only.Waiting)
+  assert only_of(Some("several")) == Ok(Only.Several)
+  assert only_of(Some("bad")).error?
+  assert sort_of(Some("newest")) == Ok(Sort.Newest)
+  assert sort_of(Some("name")) == Ok(Sort.Name)
+  assert sort_of(Some("bad")).error?
