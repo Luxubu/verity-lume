@@ -451,10 +451,26 @@ GET /api/quality/problems?severity=bad
   -> 400 {"error":"`severity` is fatal, warn or info"}
 GET /api/quality/problems?held=maybe
   -> 400 {"error":"`held` is true or false"}
+a row held before data quality was kept
+  -> held 1, problems listed 0
+GET /api/quality/problems?held=true&source=OLDEHR, its reasons read
+  -> 5 in all
+  builtin_held record fatal problem: held row, line 2 of batch 2: a reason no check writes now
+  builtin_no_id source_object_id fatal problem: held row, line 2 of batch 2: no id
+  builtin_unknown_state state fatal problem: held row, line 2 of batch 2: the state `XX` is not one of the United States'
+  person_dob_range dob fatal problem: held row, line 2 of batch 2: DOB must be a plausible past date: `04/17/2031`
+  builtin_unreadable_dob dob fatal problem: held row, line 2 of batch 2: the birth date `02/30/1971` is not one: write it 1980-01-15 or 01/15/1980
+GET /api/quality/problems?held=true&source=OLDEHR&limit=1, read again
+  -> 5 in all
+  builtin_held record fatal problem: held row, line 2 of batch 2: a reason no check writes now
+POST /api/quarantine/<the old row>/drop
+  -> 204 
+GET /api/quality/problems?held=true&source=OLDEHR, dropped
+  -> 0 in all
 POST /api/quality/summary
   -> 405 {"error":"POST is not one of this path's methods"}
 GET /api/quality/rules
-  -> 200 [{"name":"person_zip_format","count":1372},{"name":"person_mbi_format","count":4},{"name":"person_ssn_placeholder","count":3},{"name":"builtin_duplicate_id","count":1},{"name":"builtin_field_count","count":1},{"name":"builtin_unreadable_dob","count":1},{"name":"person_dob_not_null","count":1},{"name
+  -> 200 [{"name":"person_zip_format","count":1372},{"name":"person_mbi_format","count":4},{"name":"person_ssn_placeholder","count":3},{"name":"builtin_unreadable_dob","count":2},{"name":"builtin_duplicate_id","count":1},{"name":"builtin_field_count","count":1},{"name":"builtin_held","count":1},{"name":"buil
 GET /api/masters/<Hana's>, each record's problems
   -> 200 CIL-dq-5: person_mbi_format problem
 GET /api/quality/problems?limit=1, the viewer
@@ -568,15 +584,15 @@ POST /api/quality/problems/<Hana's MBI>/accept, the viewer
 POST /api/quality/problems/<Hana's MBI>/accept, no reason
   -> 400 {"error":"say why it is no problem: a reason is kept with the decision"}
 POST /api/quality/problems/<Hana's MBI>/accept
-  -> 200 {"finding":1387,"record":"CIL-dq-5","master":844,"status":"accepted","given_back":["mbi"],"set_aside":[],"review_with":null}
+  -> 200 {"finding":1392,"record":"CIL-dq-5","master":844,"status":"accepted","given_back":["mbi"],"set_aside":[],"review_with":null}
 POST /api/quality/problems/<Hana's MBI>/accept, again
-  -> 409 {"error":"problem 1387 was accepted already"}
+  -> 409 {"error":"problem 1392 was accepted already"}
 POST /api/quality/problems/999999999/accept
   -> 404 {"error":"no problem 999999999"}
 GET /api/people/CIL-dq-5, its MBI accepted
   -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"lang
 POST /api/quality/problems/<her other record's MBI>/accept
-  -> 200 {"finding":1388,"record":"CIL-dq-6","master":845,"status":"accepted","given_back":["mbi"],"set_aside":[],"review_with":"CIL-dq-5"}
+  -> 200 {"finding":1393,"record":"CIL-dq-6","master":845,"status":"accepted","given_back":["mbi"],"set_aside":[],"review_with":"CIL-dq-5"}
 GET /api/reviews, those after a steward's change
   -> CIL-dq-5 and CIL-dq-6 by SOW_04_FUZZY_FIRST_DOB_MBI, after: accepted
 GET /api/quality/problems?field=mbi&status=accepted
@@ -590,9 +606,9 @@ the records checked again
 GET /api/people/CIL-dq-6, its MBI still accepted
   -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"lang
 POST /api/quality/problems/<her other record's MBI>/reopen
-  -> 200 {"finding":1388,"record":"CIL-dq-6","master":845,"status":"open","given_back":[],"set_aside":["mbi"],"review_with":null}
+  -> 200 {"finding":1393,"record":"CIL-dq-6","master":845,"status":"open","given_back":[],"set_aside":["mbi"],"review_with":null}
 POST /api/quality/problems/<her other record's MBI>/reopen, again
-  -> 409 {"error":"problem 1388 was not accepted"}
+  -> 409 {"error":"problem 1393 was not accepted"}
 GET /api/people/CIL-dq-6, its MBI set aside again
   -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"language":nul
 GET /api/quality/summary?source=CIL, one accepted
@@ -665,7 +681,7 @@ GET /api/quality/problems.csv?source=HOSP&status=open
   record,source,field,rule,severity,status
   "held: batch 1, line 6",HOSP,source_object_id,builtin_duplicate_id,fatal
   "held: batch 1, line 7",HOSP,source_object_id,builtin_field_count,fatal
-  "held: batch 2, line 2",HOSP,source_object_id,builtin_duplicate_id,fatal
+  "held: batch 3, line 2",HOSP,source_object_id,builtin_duplicate_id,fatal
   the SSN's digits in it: false
 POST /api/records, ENR-iris-1
   -> 201 {"id":"ENR-iris-1","master":850,"how":"a master of its own","problems":[],"set_aside":{}}
@@ -878,7 +894,7 @@ GET /api/audit?user=check-viewer
   session: GET /api/quality/summary?source=CIL -> 200, from 127.0.0.1
   session: POST /api/dq-rules/try -> 403, from 127.0.0.1
   session: POST /api/quality/recheck -> 403, from 127.0.0.1
-  session: POST /api/quality/problems/1387/accept -> 403, from 127.0.0.1
+  session: POST /api/quality/problems/1392/accept -> 403, from 127.0.0.1
   session: POST /api/records/CIL-dq-6/correct -> 403, from 127.0.0.1
   session: PUT /api/records/HOSP-h-1 -> 403, from 127.0.0.1
   session: GET /api/quality/problems.csv?source=HOSP -> 403, from 127.0.0.1
@@ -1029,17 +1045,17 @@ GET /api/events, as a stream, while the client works
   record.added {"by":"check-admin","kind":"new","rule":null,"master":846,"record":"CIL-dq-7"}
   record.added {"by":"check-admin","kind":"merged","rule":"SOW_04_FUZZY_FIRST_DOB_MBI","master":846,"record":"CIL-dq-8"}
   record.added {"by":"check-admin","kind":"new","rule":null,"master":847,"record":"PORTAL-dq-9"}
-  problem.accepted {"by":"check-admin","rule":"person_mbi_format","record":"CIL-dq-5","finding":1387,"given_back":["mbi"]}
-  problem.accepted {"by":"check-admin","rule":"person_mbi_format","record":"CIL-dq-6","finding":1388,"given_back":["mbi"]}
-  problem.reopened {"by":"check-admin","rule":"person_mbi_format","record":"CIL-dq-6","finding":1388,"set_aside":["mbi"]}
+  problem.accepted {"by":"check-admin","rule":"person_mbi_format","record":"CIL-dq-5","finding":1392,"given_back":["mbi"]}
+  problem.accepted {"by":"check-admin","rule":"person_mbi_format","record":"CIL-dq-6","finding":1393,"given_back":["mbi"]}
+  problem.reopened {"by":"check-admin","rule":"person_mbi_format","record":"CIL-dq-6","finding":1393,"set_aside":["mbi"]}
   record.added {"by":"check-admin","kind":"new","rule":null,"master":848,"record":"CIL-dq-10"}
   record.corrected {"by":"check-admin","via":"steward","master":845,"record":"CIL-dq-6","corrected":1,"correction":1,"review_with":"CIL-dq-10"}
   record.corrected {"by":"check-admin","via":"steward","master":845,"record":"CIL-dq-6","corrected":0,"correction":2,"review_with":null}
   record.corrected {"by":"check-admin","via":"api","master":372,"record":"HOSP-h-1","corrected":0,"correction":3,"review_with":"CLAIMS-937c7ae3edac1311"}
-  record.added {"by":"batch 2","kind":"new","rule":null,"master":849,"record":"HOSP-h-8"}
-  batch.finished {"rows":3,"batch":2,"noted":0,"state":"done","merged":0,"source":"HOSP","for_review":0,"new_masters":1,"quarantined":2}
-  record.corrected {"by":"batch 3","via":"file","master":838,"record":"HOSP-h-2","corrected":0,"correction":4,"review_with":null}
-  batch.finished {"rows":3,"batch":3,"noted":0,"state":"done","merged":0,"source":"HOSP","for_review":0,"new_masters":0,"quarantined":0}
+  record.added {"by":"batch 3","kind":"new","rule":null,"master":849,"record":"HOSP-h-8"}
+  batch.finished {"rows":3,"batch":3,"noted":0,"state":"done","merged":0,"source":"HOSP","for_review":0,"new_masters":1,"quarantined":2}
+  record.corrected {"by":"batch 4","via":"file","master":838,"record":"HOSP-h-2","corrected":0,"correction":4,"review_with":null}
+  batch.finished {"rows":3,"batch":4,"noted":0,"state":"done","merged":0,"source":"HOSP","for_review":0,"new_masters":0,"quarantined":0}
   record.added {"by":"check-admin","kind":"new","rule":null,"master":850,"record":"ENR-iris-1"}
   record.added {"by":"check-admin","kind":"merged","rule":"SOW_03_FUZZY_FIRST_DOB_SSN","master":850,"record":"PHR-iris-2"}
   record.added {"by":"check-admin","kind":"merged","rule":"SOW_03_FUZZY_FIRST_DOB_SSN","master":850,"record":"WEB-iris-3"}

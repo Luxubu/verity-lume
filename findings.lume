@@ -87,6 +87,8 @@ pub BUILT_IN_ADVICE = [
   ("builtin_unknown_state", "Use the state's two-letter code, as MA, checking it against the city and ZIP code."),
   ("builtin_field_count", "The row has too many or too few fields, often a comma inside a value. Fix the row, or the file and load it again."),
   ("builtin_duplicate_id", "The id is another record's. If this row corrects that record, load the file with \"Update records already loaded\"; if not, ask the source for its own id."),
+  # a row held before data quality was kept, for a reason no check gives now (migrations/021)
+  ("builtin_held", "Read why the row was held, then fix it or drop it."),
 ]
 
 # what to do about what a rule finds: its own words, or a built-in's

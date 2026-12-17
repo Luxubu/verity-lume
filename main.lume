@@ -847,6 +847,23 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(problems_line("GET /api/quality/problems?rule=person_zip_format&source=HOSP&severity=warn", as_(session, "GET", "#{api_}/quality/problems?rule=person_zip_format&source=HOSP&severity=warn").send))
   seen.push(line("GET /api/quality/problems?severity=bad", as_(session, "GET", "#{api_}/quality/problems?severity=bad").send))
   seen.push(line("GET /api/quality/problems?held=maybe", as_(session, "GET", "#{api_}/quality/problems?held=maybe").send))
+  # a row held before data quality was kept, with its reasons as words and
+  # no problems: the overview counts it held, and the problems list shows
+  # it once migrations/021 has read its reasons; then it is dropped
+  old_batch = db.query_one("INSERT INTO mdm.batch (file_name, source, made_by, state) VALUES ('old.csv', 'OLDEHR', 'the check', 'done') RETURNING id", [])?.int("id")?
+  old_why = ["the birth date `02/30/1971` is not one: write it 1980-01-15 or 01/15/1980", "DOB must be a plausible past date: `04/17/2031` (rule person_dob_range)",
+    "the state `XX` is not one of the United States'", "no id", "a reason no check writes now"].join("\n")
+  old_row = db.query_one("INSERT INTO mdm.quarantine (batch_id, line, record, reasons, state) VALUES ($1, 2, $2, $3, 'open') RETURNING id",
+    [old_batch.sql, json.show(json.obj([("source_object_id", "".to_json)] + record("Old", "Row", "02/30/1971", "", "", "XX", ""))).sql, old_why.sql])?.int("id")?
+  held_old = as_(session, "GET", "#{api_}/quality/summary?source=OLDEHR").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("tiles") }.map { |t| num(t, "held") }.or(-1)
+  listed_old = as_(session, "GET", "#{api_}/quality/problems?held=true&source=OLDEHR").send.ok.and_then { |r| r.json.ok }.map { |j| num(j, "total") }.or(-1)
+  seen.push("a row held before data quality was kept\n  -> held #{held_old}, problems listed #{listed_old}")
+  db.execute(File.read("migrations/021_held_rows_problems.sql")?, [])?
+  seen.push(problems_line("GET /api/quality/problems?held=true&source=OLDEHR, its reasons read", as_(session, "GET", "#{api_}/quality/problems?held=true&source=OLDEHR").send))
+  db.execute(File.read("migrations/021_held_rows_problems.sql")?, [])?
+  seen.push(problems_line("GET /api/quality/problems?held=true&source=OLDEHR&limit=1, read again", as_(session, "GET", "#{api_}/quality/problems?held=true&source=OLDEHR&limit=1").send))
+  seen.push(line("POST /api/quarantine/<the old row>/drop", post_as(session, "#{api_}/quarantine/#{old_row}/drop", json.obj([]))))
+  seen.push(problems_line("GET /api/quality/problems?held=true&source=OLDEHR, dropped", as_(session, "GET", "#{api_}/quality/problems?held=true&source=OLDEHR").send))
   seen.push(line("POST /api/quality/summary", post_as(session, "#{api_}/quality/summary", json.obj([]))))
   seen.push(line("GET /api/quality/rules", as_(session, "GET", "#{api_}/quality/rules").send))
   hana = as_(session, "GET", "#{api_}/people/CIL-dq-5").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("id") }.and_then { |v| v.str }.or("")
