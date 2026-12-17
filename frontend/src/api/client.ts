@@ -285,9 +285,29 @@ export interface Review {
   // records were loaded with a model
   likelihood: number | null
   evidence: Evidence[]
+  // the two first names, folded, when the nickname table links them
+  nickname: { full: string; nick: string } | null
 }
 
 export type ReviewOrder = 'likeliest' | 'unlikeliest'
+
+export interface NicknamePair {
+  id: number
+  full_name: string
+  nickname: string
+  source: 'open_list' | 'admin'
+  active: boolean
+  note: string | null
+  created_by: string
+  updated_by: string
+  updated_ms: number
+}
+
+export interface Nicknames {
+  total: number
+  pairs: NicknamePair[]
+  counts: { pairs: number; on: number; added_by_admins: number }
+}
 
 export interface Decided {
   id: number
@@ -576,6 +596,10 @@ export const api = {
     return call<{ total: number; problems: Problem[] }>(`/quality/problems?${p}`)
   },
   qualityRules: () => call<Count[]>('/quality/rules'),
+  nicknames: (q: string, limit: number, offset: number) =>
+    call<Nicknames>(`/nicknames?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
+  addNickname: (full_name: string, nickname: string, note: string) => post<NicknamePair>('/nicknames', { full_name, nickname, note: note || null }),
+  switchNickname: (id: number, active: boolean, note: string) => put<NicknamePair>(`/nicknames/${id}`, { active, note: note || null }),
   match: (r: NewRecord) => post<MatchResult>('/match', r),
   add: (r: NewRecord) => post<Added>('/records', r),
   me: () => call<User>('/me'),

@@ -1,8 +1,9 @@
 import type { Evidence, Person } from '../api/client'
 
 // How one field of a pair compares: the same, close (a letter or a digit
-// apart), different, missing on one side, or missing on both.
-export type Verdict = 'same' | 'close' | 'different' | 'one-missing' | 'none'
+// apart), a nickname of the other (by the nickname table), different,
+// missing on one side, or missing on both.
+export type Verdict = 'same' | 'close' | 'nickname' | 'different' | 'one-missing' | 'none'
 
 // The service's names for the fields it weighs, as Evidence.field gives them.
 export type Weighed = 'SSN' | 'first name' | 'last name' | 'birth date' | 'address' | 'city' | 'ZIP' | 'MBI' | 'HICN'
@@ -60,17 +61,25 @@ export function compareSsn(a: Person, b: Person, evidence: Evidence[]): Verdict 
 export interface Tally {
   same: number
   close: number
+  nickname: number
   different: number
   missing: number
 }
 
 export function tally(verdicts: (Verdict | 'unknown')[]): Tally {
-  const t: Tally = { same: 0, close: 0, different: 0, missing: 0 }
+  const t: Tally = { same: 0, close: 0, nickname: 0, different: 0, missing: 0 }
   for (const v of verdicts) {
     if (v === 'same') t.same++
     else if (v === 'close') t.close++
+    else if (v === 'nickname') t.nickname++
     else if (v === 'different') t.different++
     else if (v === 'one-missing') t.missing++
   }
   return t
+}
+
+// Two first names the nickname table links, as the service says: shown as a
+// nickname where they would otherwise be close or differ.
+export function withNickname(v: Verdict, link: { full: string; nick: string } | null | undefined): Verdict {
+  return link && (v === 'close' || v === 'different') ? 'nickname' : v
 }

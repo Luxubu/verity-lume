@@ -1,0 +1,13 @@
+Nicknames lookup
+Copyright Old Dominion University, Web Science and Digital Libraries
+Research Group, and the contributors to carltonnorthern/nicknames.
+
+This product includes data from https://github.com/carltonnorthern/nicknames
+(names.csv), licensed under the Apache License, Version 2.0 (see LICENSE in
+this directory). The list was initially mined from the genealogy page
+https://www.caagri.org/nicknames.html of the Center for African American
+Research, Inc.
+
+Changes made here: each name folded to lowercase with accents removed; the
+four entries that were initials (k.c., l.r., l.b.) left out; the
+`relationship` column (always has_nickname) dropped; rows sorted.

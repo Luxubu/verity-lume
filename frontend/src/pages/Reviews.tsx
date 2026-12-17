@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Check, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, EqualApproximately, Keyboard, Split } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, BookA, Check, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, EqualApproximately, Keyboard, Split } from 'lucide-react'
 import { api, type Evidence, type Person, type Review, type ReviewOrder } from '../api/client'
 import { ConfirmReason, type Side as MergeSide } from '../components/ConfirmReason'
 import { Card } from '../components/ui/card'
@@ -10,7 +10,7 @@ import { Failed, Likelihood, Loading, MasterLink, Page, RuleChip, ScoreBar, Sour
 import { Tooltip } from '../components/ui/tooltip'
 import { formatDob, fullName, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
-import { compareSsn, compareValues, levelOf, tally, type Verdict, type Weighed } from '../lib/compare'
+import { compareSsn, compareValues, levelOf, tally, withNickname, type Verdict, type Weighed } from '../lib/compare'
 import { useSession } from '../auth'
 
 const PAGE = 10
@@ -21,6 +21,8 @@ type Row = {
   b: string | null
   show: (v: string | null) => string
   verdict: Verdict | 'unknown'
+  // what the mark's tooltip says, where it says more than the verdict's
+  why?: string
 }
 
 const plain = (v: string | null) => v ?? '—'
@@ -33,8 +35,12 @@ function rowsOf(r: Review): Row[] {
     ({ label, a, b, show, verdict: compareValues(a, b, field && levelOf(ev, field), fuzzy) })
   const ssn = compareSsn(r.a, r.b, ev)
   const onFile = (has: boolean) => (has ? 'On file' : null)
+  const first = row('First name', r.a.first_name, r.b.first_name, (v) => titleCase(v) || '—', 'first name')
+  first.verdict = withNickname(first.verdict as Verdict, r.nickname)
+  if (first.verdict === 'nickname' && r.nickname)
+    first.why = `${titleCase(r.nickname.nick)} is short for ${titleCase(r.nickname.full)}, by the nickname table`
   const rows: Row[] = [
-    row('First name', r.a.first_name, r.b.first_name, (v) => titleCase(v) || '—', 'first name'),
+    first,
     row('Last name', r.a.last_name, r.b.last_name, (v) => titleCase(v) || '—', 'last name'),
     row('Born', r.a.dob, r.b.dob, formatDob, 'birth date'),
     { label: 'SSN', a: onFile(r.a.has_ssn), b: onFile(r.b.has_ssn), show: plain, verdict: ssn },
@@ -58,6 +64,8 @@ const MARKS: Record<Verdict | 'unknown', { icon: typeof CircleCheck; word: strin
   same: { icon: CircleCheck, word: 'Same', tone: 'text-emerald-600', cell: '', why: 'The two are the same' },
   close: { icon: EqualApproximately, word: 'Close', tone: 'text-amber-600', cell: 'bg-amber-50 text-amber-900',
     why: 'Nearly the same: a letter or a digit apart, a common spelling or a slip, such as Jon and John' },
+  nickname: { icon: BookA, word: 'Nickname', tone: 'text-sky-700', cell: 'bg-sky-50 text-sky-900',
+    why: 'One is a nickname of the other, by the nickname table, such as Bob and Robert' },
   different: { icon: CircleX, word: 'Differs', tone: 'text-rose-600', cell: 'bg-rose-50 text-rose-800', why: 'The two differ' },
   'one-missing': { icon: CircleMinus, word: 'One side', tone: 'text-ink-muted', cell: '',
     why: 'Only one record has this, so it says nothing either way' },
@@ -66,11 +74,11 @@ const MARKS: Record<Verdict | 'unknown', { icon: typeof CircleCheck; word: strin
     why: 'Both have one; SSNs are kept only as a fingerprint, and this pair was weighed before the comparison was kept' },
 }
 
-function Mark({ verdict }: { verdict: Verdict | 'unknown' }) {
+function Mark({ verdict, why }: { verdict: Verdict | 'unknown'; why?: string }) {
   const m = MARKS[verdict]
   const Icon = m.icon
   return (
-    <Tooltip content={m.why}>
+    <Tooltip content={why ?? m.why}>
       <span className={cn('inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium', m.tone)}>
         <Icon className="w-4 h-4 shrink-0" aria-hidden />
         <span className="sr-only sm:not-sr-only">{m.word}</span>
@@ -83,7 +91,7 @@ function Mark({ verdict }: { verdict: Verdict | 'unknown' }) {
 function TallyBar({ rows }: { rows: Row[] }) {
   const t = tally(rows.map((r) => r.verdict))
   const parts: [number, Verdict, string][] = [
-    [t.same, 'same', 'same'], [t.close, 'close', 'close'], [t.different, 'different', t.different === 1 ? 'differs' : 'differ'],
+    [t.same, 'same', 'same'], [t.close, 'close', 'close'], [t.nickname, 'nickname', t.nickname === 1 ? 'nickname' : 'nicknames'], [t.different, 'different', t.different === 1 ? 'differs' : 'differ'],
     [t.missing, 'one-missing', 'on one side only'],
   ]
   return (
@@ -167,11 +175,11 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
         </div>
         {rows.map((row) => {
           const m = MARKS[row.verdict]
-          const marked = row.verdict === 'close' || row.verdict === 'different'
+          const marked = row.verdict === 'close' || row.verdict === 'nickname' || row.verdict === 'different'
           return (
             <div key={row.label} className="col-span-4 grid grid-cols-subgrid items-center border-b border-border/60 px-4 py-1.5 last:border-0 sm:px-5">
               <span className="pr-2 sm:pr-4 text-xs text-ink-muted whitespace-nowrap">{row.label}</span>
-              <span className="pr-2 sm:pr-4"><Mark verdict={row.verdict} /></span>
+              <span className="pr-2 sm:pr-4"><Mark verdict={row.verdict} why={row.why} /></span>
               <span className="break-words"><span className={cn(marked && 'rounded px-1 font-medium', m.cell)}>{row.show(row.a)}</span></span>
               <span className="break-words pl-4"><span className={cn(marked && 'rounded px-1 font-medium', m.cell)}>{row.show(row.b)}</span></span>
             </div>
@@ -198,7 +206,7 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
 
 // What each mark means, once, above the queue.
 function Legend() {
-  const shown: Verdict[] = ['same', 'close', 'different', 'one-missing']
+  const shown: Verdict[] = ['same', 'close', 'nickname', 'different', 'one-missing']
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
       {shown.map((v) => {
@@ -208,7 +216,7 @@ function Legend() {
             <Icon className={cn('w-3.5 h-3.5', MARKS[v].tone)} aria-hidden />
             <span className="font-medium">{MARKS[v].word}</span>
             <span className="text-ink-muted">
-              {v === 'same' ? 'identical' : v === 'close' ? 'a letter or digit apart, e.g. Jon / John' : v === 'different' ? 'not alike' : 'only one record has it'}
+              {v === 'same' ? 'identical' : v === 'close' ? 'a letter or digit apart, e.g. Jon / John' : v === 'nickname' ? 'by the nickname table, e.g. Bob / Robert' : v === 'different' ? 'not alike' : 'only one record has it'}
             </span>
           </span>
         )

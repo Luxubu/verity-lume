@@ -1,74 +1,69 @@
 {
   "decisions": [
     {
-      "merge": "PORTAL-U145005",
+      "merge": "PORTAL-U118351",
       "who": "Jesse Edwards",
       "reason": "Same person: the portal sign-up has the member's name, birth date and address (demo)",
       "showcase": 6
     },
     {
-      "merge": "MEDICARE-BENE736738",
+      "merge": "MEDICARE-BENE579490",
       "who": "Yuki Smith",
       "reason": "Same person: the MBI was keyed at enrollment with an S; CMS has it right (demo)"
     },
     {
-      "merge": "PORTAL-U959489",
+      "merge": "PORTAL-U544976",
       "who": "Frank Okafor",
       "reason": "Same person: the portal sign-up has the member's name, birth date and address (demo)",
       "showcase": 2
     },
     {
-      "merge": "MEDICARE-BENE537330",
+      "merge": "MEDICARE-BENE460083",
       "who": "Logan Okafor",
       "reason": "Same person: the MBI was keyed at enrollment with an O; CMS has it right (demo)"
     },
     {
-      "merge": "PORTAL-U705102",
+      "merge": "PORTAL-U836550",
       "who": "Fatima Bailey",
       "reason": "Same person: the portal sign-up has the member's name, birth date and address (demo)",
       "showcase": 3
     },
     {
-      "merge": "PORTAL-U365685",
+      "merge": "PORTAL-U285677",
       "who": "Kayla Peterson",
       "reason": "Same person: the portal sign-up has the member's name, birth date and address (demo)",
       "showcase": 4
     },
     {
-      "merge": "PORTAL-U480100",
+      "merge": "PORTAL-U620070",
       "who": "Larry Novak",
       "reason": "Same person: the portal sign-up has the member's name, birth date and address (demo)",
       "showcase": 5
     },
     {
-      "merge": "PORTAL-U836923",
+      "merge": "PORTAL-U784985",
       "who": "Angela Castillo",
       "reason": "Same person: the portal sign-up has the member's name, birth date and address (demo)",
       "showcase": 1
     },
     {
-      "merge": "PHARMACY-RX5862835",
+      "merge": "CLAIMS-C9671580",
+      "who": "Megan Haddad",
+      "reason": "Same person: a new card and member id, and Megen is a typo for Megan (demo)"
+    },
+    {
+      "merge": "PHARMACY-RX4054749",
       "who": "Joyce Bailey",
       "reason": "Same person: she married, and the pharmacy has her new last name, Rogers (demo)"
     },
     {
-      "merge": "PHARMACY-RX3930334",
-      "who": "William Wang",
-      "reason": "Same person: Bill is short for William, with the same birth date and address (demo)"
-    },
-    {
-      "merge": "CLAIMS-C9175817",
-      "who": "Megan Bailey",
-      "reason": "Same person: a new card and member id, and Megen is a typo for Megan (demo)"
-    },
-    {
-      "merge": "CLAIMS-C4741129",
-      "who": "Carla Hughes",
+      "merge": "CLAIMS-C7493962",
+      "who": "Carla Bailey",
       "reason": "Same person: a new card and member id, and Carly is a typo for Carla (demo)"
     },
     {
-      "merge": "CLAIMS-C6768625",
-      "who": "Diana Ali",
+      "merge": "CLAIMS-C8829332",
+      "who": "Diana Hughes",
       "reason": "Same person: a new card and member id, and Diane is a typo for Diana (demo)"
     },
     {
@@ -76,11 +71,7 @@
       "who": "Ethan and Evan Brooks, twins"
     },
     {
-      "separate": "EHR-MRN917182",
-      "who": "Robert Hale and Robert Hale Jr., father and son"
-    },
-    {
-      "undo": "PORTAL-U836923",
+      "undo": "PORTAL-U784985",
       "who": "Angela Castillo",
       "reason": "Merged too soon: the member has not confirmed this portal account is theirs (demo)"
     }
@@ -120,9 +111,9 @@
     }
   ],
   "held": [
-    "EHR-MRN825493: no such date",
-    "EHR-MRN377277: no such state",
-    "EHR-MRN556948: born in the future",
-    "PORTAL, Randy Jimenez: no id"
+    "EHR-MRN928244: no such date",
+    "EHR-MRN854403: no such state",
+    "EHR-MRN956880: born in the future",
+    "PORTAL, Leila Mendoza: no id"
   ]
 }

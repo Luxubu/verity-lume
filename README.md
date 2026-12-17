@@ -70,8 +70,8 @@ member ids. Each is kept trimmed and in capitals, as Verity keeps them; a
 file's columns of them are found by their names (`MEDICARE_BENEFICIARY_IDENTIFIER`,
 `CARRIER_ID`, `MEMBER_ID`), and a record sent to the API may carry them.
 
-They are what five of the nine rules want (the next section says why
-nine):
+They are what five of the eight rules want (the next section says why
+eight):
 
 | rule | anchors | |
 |---|---|---|
@@ -97,24 +97,23 @@ first name and birth date — that is what makes them close — so a carrier
 and an account are a key here too, `CARRIER_ACCOUNT`, which Verity's
 server has not; without it, rule 15 sees no pair.
 
-## Nine rules, and the seven retired
+## Eight rules, and the eight retired
 
-Nine of the sixteen SOW rules are here, with their SOW numbers and codes
+Eight of the sixteen SOW rules are here, with their SOW numbers and codes
 (`rules.lume`):
 
 | rule | wants | |
 |---|---|---|
-| 3 | an SSN, a birth date, and a first name the same or close | merge |
-| 4 | an MBI, a birth date, and a first name the same or close | merge |
+| 3 | an SSN, a birth date, and a first name the same, close, or a nickname of it | merge |
+| 4 | an MBI, a birth date, and a first name the same, close, or a nickname of it | merge |
 | 9 | a carrier's four ids, a birth date and a first name | merge |
 | 10 | a carrier and a member id, a birth date and both names | merge |
 | 11 | a HICN, a birth date and a first name | merge |
 | 6 | a first name, a birth date, an address the same or close, and a city | merge |
 | 7 | rule 6's, and a ZIP | merge |
 | 15 | a carrier and an account, a ZIP, a birth date, and a first name close but not the same | a steward |
-| 16 | an address, a city and a ZIP, a birth date, and a first name loosely close | a steward |
 
-The other seven each matched only pairs that one of these matches too, and
+The other eight are gone. Seven each matched only pairs that one of these matches too, and
 decided them the same way, so they are gone:
 
 | retired | wanted | whose pairs they are now |
@@ -127,6 +126,15 @@ decided them the same way, so they are gone:
 | 13 | a first name the same or close, a birth date and an MBI | 4's: the same fields and weights |
 | 14 | a first name, a birth date, an address, a city and a ZIP | 6's: the same address is near enough |
 
+Rule 16 — an address, a city and a ZIP, a birth date, and a first name
+loosely close (within four letters), for a steward — is retired as not
+needed: it only ever asked a steward, its "close" was any two short names
+(Tom and Ann are three letters apart), and it reached its 80% with the
+first names not matching at all. Pairs it put to a steward with one SSN
+are rule 3's near misses now, and still go to a steward; with no id, a
+nickname and one address join no one. What it was there for, a member who
+goes by Bill, rules 3 and 4 now do with the nickname table (next section).
+
 Rules 6 and 7 merge, as the SOW says; before, they went to a
 steward, as Verity's did. An address is the weakest of what they rest on —
 a household shares one — so two people with one first name and birth date
@@ -137,7 +145,35 @@ for a steward.
 
 For 2 and 12 to go, a fuzzy rule in bulk joins two first names that are
 the same though they have no sound, as an initial has none. Merges and
-reviews from before keep the codes of the rules that made them.
+reviews from before keep the codes of the rules that made them, rule 16's
+too.
+
+## Nicknames
+
+A member who is Robert to the plan may be Bob to the clinic. Rules 3 and 4,
+which rest on an SSN or an MBI, count a first name and its nickname as the
+same name (a similarity of 0.90, just under one typo): Bob and Robert with
+one SSN and birth date score 0.966 and merge, alone or in a load. No other
+rule does — an address and a nickname are too little to merge two people,
+as a father Robert and a son Bob at one address show.
+
+The nicknames are a table, `mdm_config.name_nickname`, seeded from an open
+list (`data/nicknames/`: 2,823 pairs from Old Dominion University's
+[nicknames](https://github.com/carltonnorthern/nicknames) list, Apache-2.0;
+its NOTICE says what was changed). A pair links two names directly, either
+way round: Bob and Rob, both short for Robert, are not one name, nor are
+Albert and Alfred through Al. The list is English and African American
+names mostly; others are for an admin to add.
+
+The **Nicknames** page (`/nicknames`, `GET /api/nicknames?q=&limit=&offset=`)
+finds a pair by either name, for anyone signed in. An admin adds one
+(`POST /api/nicknames` with `full_name`, `nickname` and a `note`) or
+switches one off or on again (`PUT /api/nicknames/<id>` with `active` and a
+`note`); nothing is deleted, a seeded pair can be switched off, and each
+change is in the audit. A change counts for records matched after it;
+nothing already merged is matched again. In the review queue, a pair whose
+first names the table links shows **Nickname** — "Bob is short for
+Robert" — in place of a red *Differs*.
 
 ## Which review first
 

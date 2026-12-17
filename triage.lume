@@ -34,6 +34,7 @@ import person
 import person.Field
 import person.Person
 import rules
+import nickname
 import rules.Comparison
 
 # The fields weighed, in this order. Not a carrier's ids: those name a plan
@@ -115,7 +116,7 @@ pub def level_at(p: Int, field: Int) -> Int = p / LEVELS.pow(field) % LEVELS
 # without it.
 QUIET = rules.Sound(first_name: None, address: None)
 
-pub def compare(a: Person, b: Person) -> Comparison = rules.compare_sounded(a, QUIET, b, QUIET)
+pub def compare(a: Person, b: Person) -> Comparison = rules.compare_sounded(a, QUIET, b, QUIET, nickname.none())
 
 # The model: for field `f` at level `l`, `m.at(f * LEVELS + l)` and the same
 # of `u`; `prior` is the share of the pairs found that are one person.

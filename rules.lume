@@ -1,10 +1,11 @@
 # rules.lume — Verity's match rules and how a pair is scored under one
 # (crates/match-rules/src/score.rs, and the rules in sql/reference_data.sql).
 #
-# Nine of the sixteen SOW rules, in their order: those an SSN anchors, an
-# MBI or a HICN, or a carrier's ids, which merge with no steward, and those
-# an address anchors, and rule 15's carrier and account, which a steward
-# decides. A pair is tried under the rules that merge first (`best`). As
+# Eight of the sixteen SOW rules, in their order: those an SSN anchors, an
+# MBI or a HICN, or a carrier's ids, and those an address anchors, which
+# merge with no steward; and rule 15's carrier and account, which a steward
+# decides. Rules 3 and 4 count a nickname as the same first name
+# (nickname.lume): Bob and Robert with one SSN and birth date are merged. A pair is tried under the rules that merge first (`best`). As
 # Verity does, a rule's `city` and `state` weights are one `city_state`
 # field, and an SSN is compared by its hash.
 #
@@ -20,11 +21,17 @@
 #   13    a close first, birth date, MBI          4's: the same fields and weights
 #   14    first, birth date, address, ZIP         6's: the same address is near enough
 #
+# Rule 16 (a first name within four letters, a birth date and an address,
+# for a steward) is retired too: it matched any two short first names, and
+# its other fields alone reached its minimum.
+#
 # In bulk, a fuzzy rule joins two names that are the same though they have
 # no sound, as rules 2 and 12 did (`joins`).
 
 import fuzzy
 import fuzzy.Matcher
+import nickname
+import nickname.Nicknames
 import person
 import person.Field
 import person.Person
@@ -33,6 +40,8 @@ pub struct Part:
   field: Field
   matcher: Matcher
   weight: Float
+  # a nickname counts as the same value (a first name's, rules 3 and 4)
+  nicknames: Bool
 
 pub struct Rule:
   code: Str
@@ -40,16 +49,24 @@ pub struct Rule:
   min_score: Float
   parts: [Part]
 
-def exact(f: Field, w: Float) -> Part = Part(field: f, matcher: Matcher.Exact, weight: w)
+def exact(f: Field, w: Float) -> Part = Part(field: f, matcher: Matcher.Exact, weight: w, nicknames: false)
+def fuzzy_part(f: Field, m: Matcher, w: Float) -> Part = Part(field: f, matcher: m, weight: w, nicknames: false)
+
+# A first name, fuzzy, where a nickname counts as the same name.
+def first_or_nickname(w: Float) -> Part = Part(field: Field.FirstName, matcher: Matcher.Typical, weight: w, nicknames: true)
+
+# How alike a nickname and its name count: below an exact name (1.0) and a
+# long name's typo, above what rule 3 or 4 needs of its first name (0.86).
+pub NICKNAME = 0.90
 
 # Tried in this order: the rules with an id, then the address rules, then
 # the steward's, so the first that merges is the strongest.
 pub RULES = [
   Rule(code: "SOW_03_FUZZY_FIRST_DOB_SSN", auto_merge: true, min_score: 0.95, parts: [
-    Part(field: Field.FirstName, matcher: Matcher.Typical, weight: 0.34), exact(Field.BirthDate, 0.33), exact(Field.SsnHash, 0.33),
+    first_or_nickname(0.34), exact(Field.BirthDate, 0.33), exact(Field.SsnHash, 0.33),
   ]),
   Rule(code: "SOW_04_FUZZY_FIRST_DOB_MBI", auto_merge: true, min_score: 0.95, parts: [
-    Part(field: Field.FirstName, matcher: Matcher.Typical, weight: 0.34), exact(Field.BirthDate, 0.33), exact(Field.Mbi, 0.33),
+    first_or_nickname(0.34), exact(Field.BirthDate, 0.33), exact(Field.Mbi, 0.33),
   ]),
   Rule(code: "SOW_09_FIRST_DOB_CAGM", auto_merge: true, min_score: 0.95, parts: [
     exact(Field.FirstName, 0.17), exact(Field.BirthDate, 0.17),
@@ -66,20 +83,16 @@ pub RULES = [
   # id and an address both join is credited to the id, the stronger of them.
   Rule(code: "SOW_06_FIRST_DOB_FUZZY_ADDR_CITY", auto_merge: true, min_score: 0.95, parts: [
     exact(Field.FirstName, 0.25), exact(Field.BirthDate, 0.25),
-    Part(field: Field.AddressLine, matcher: Matcher.Typical, weight: 0.25), exact(Field.CityState, 0.25),
+    fuzzy_part(Field.AddressLine, Matcher.Typical, 0.25), exact(Field.CityState, 0.25),
   ]),
   Rule(code: "SOW_07_FIRST_DOB_FUZZY_ADDR_CITY_ZIP", auto_merge: true, min_score: 0.95, parts: [
     exact(Field.FirstName, 0.20), exact(Field.BirthDate, 0.20),
-    Part(field: Field.AddressLine, matcher: Matcher.Typical, weight: 0.20), exact(Field.CityState, 0.20),
+    fuzzy_part(Field.AddressLine, Matcher.Typical, 0.20), exact(Field.CityState, 0.20),
     exact(Field.Zip, 0.20),
   ]),
   Rule(code: "SOW_15_REVIEW_CONSERVATIVE_FIRST_DOB_ZIP_CARRIER_ACCT", auto_merge: false, min_score: 0.80, parts: [
-    Part(field: Field.FirstName, matcher: Matcher.Conservative, weight: 0.20), exact(Field.BirthDate, 0.20), exact(Field.Zip, 0.20),
+    fuzzy_part(Field.FirstName, Matcher.Conservative, 0.20), exact(Field.BirthDate, 0.20), exact(Field.Zip, 0.20),
     exact(Field.Carrier, 0.20), exact(Field.Account, 0.20),
-  ]),
-  Rule(code: "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR", auto_merge: false, min_score: 0.80, parts: [
-    Part(field: Field.FirstName, matcher: Matcher.Loose, weight: 0.20), exact(Field.BirthDate, 0.20),
-    exact(Field.AddressLine, 0.20), exact(Field.CityState, 0.20), exact(Field.Zip, 0.20),
   ]),
 ]
 
@@ -100,6 +113,7 @@ pub struct Seen:
   longest: Int       # the longer value's length, for two fuzzy values that differ
   first_same: Bool   # the two begin with the same letter (a fuzzy field's)
   sounds_same: Bool  # in one phonetic bucket (fuzzy.bucket_key), for a matcher
+  nickname: Bool     # a first name and one it goes by (nickname.lume)
 
 # How a record's fuzzy fields sound, worked out once for a record and not
 # for each pair it is in: the phonetic bucket a bulk merge asks of a fuzzy
@@ -151,45 +165,52 @@ pub struct Comparison:
 # fuzzily (FUZZY), whose edit distance is worked out when the two differ.
 # The values are read where they are, never copied: a pair is most of a
 # load's work, and copying its fields was most of a pair's.
-def seen_of(x: Str?, y: Str?, fuzzy_field: Bool, sounds_same: Bool) -> Seen:
+def seen_of(x: Str?, y: Str?, fuzzy_field: Bool, sounds_same: Bool, n: Nicknames?) -> Seen:
   match x:
     Some(av) ->
       match y:
         Some(bv) ->
           if av == bv:
-            Seen(there: true, distance: 0, longest: 0, first_same: true, sounds_same: sounds_same)
+            Seen(there: true, distance: 0, longest: 0, first_same: true, sounds_same: sounds_same, nickname: false)
           elif fuzzy_field:
             Seen(there: true, distance: fuzzy.levenshtein_within(av, bv, fuzzy.FAR), longest: av.len.max(bv.len),
-              first_same: fuzzy.first_lower(av) == fuzzy.first_lower(bv), sounds_same: sounds_same)
+              first_same: fuzzy.first_lower(av) == fuzzy.first_lower(bv), sounds_same: sounds_same,
+              nickname: n.map { |v| v.links(av, bv) }.or(false))
           else:
-            Seen(there: true, distance: 1, longest: 0, first_same: false, sounds_same: false)
+            Seen(there: true, distance: 1, longest: 0, first_same: false, sounds_same: false, nickname: false)
         None -> NOT_THERE
     None -> NOT_THERE
 
-NOT_THERE = Seen(there: false, distance: 0, longest: 0, first_same: false, sounds_same: false)
+NOT_THERE = Seen(there: false, distance: 0, longest: 0, first_same: false, sounds_same: false, nickname: false)
 
 # Compares two records, each field once, in the order of FIELDS. `sa` and
-# `sb` are how they sound (`sound`), worked out once for each record of a load.
-pub def compare_sounded(a: Person, sa: Sound, b: Person, sb: Sound) -> Comparison =
+# `sb` are how they sound (`sound`), worked out once for each record of a load;
+# `n` the nicknames, read for the load or the record.
+pub def compare_sounded(a: Person, sa: Sound, b: Person, sb: Sound, n: Nicknames) -> Comparison =
   Comparison(seen: [
-    seen_of(a.ssn_hash, b.ssn_hash, false, false),
-    seen_of(a.first_name, b.first_name, true, sounds_alike(sa.first_name, sb.first_name)),
-    seen_of(a.last_name, b.last_name, false, false),
-    seen_of(a.dob, b.dob, false, false),
-    seen_of(a.address, b.address, true, sounds_alike(sa.address, sb.address)),
-    seen_of(a.city_state, b.city_state, false, false),
-    seen_of(a.zip, b.zip, false, false),
-    seen_of(a.ids.mbi, b.ids.mbi, false, false),
-    seen_of(a.ids.hicn, b.ids.hicn, false, false),
-    seen_of(a.ids.carrier, b.ids.carrier, false, false),
-    seen_of(a.ids.account, b.ids.account, false, false),
-    seen_of(a.ids.group, b.ids.group, false, false),
-    seen_of(a.ids.member_id, b.ids.member_id, false, false),
+    seen_of(a.ssn_hash, b.ssn_hash, false, false, None),
+    seen_of(a.first_name, b.first_name, true, sounds_alike(sa.first_name, sb.first_name), Some(n)),
+    seen_of(a.last_name, b.last_name, false, false, None),
+    seen_of(a.dob, b.dob, false, false, None),
+    seen_of(a.address, b.address, true, sounds_alike(sa.address, sb.address), None),
+    seen_of(a.city_state, b.city_state, false, false, None),
+    seen_of(a.zip, b.zip, false, false, None),
+    seen_of(a.ids.mbi, b.ids.mbi, false, false, None),
+    seen_of(a.ids.hicn, b.ids.hicn, false, false, None),
+    seen_of(a.ids.carrier, b.ids.carrier, false, false, None),
+    seen_of(a.ids.account, b.ids.account, false, false, None),
+    seen_of(a.ids.group, b.ids.group, false, false, None),
+    seen_of(a.ids.member_id, b.ids.member_id, false, false, None),
   ])
 
-pub def compare(a: Person, b: Person) -> Comparison = compare_sounded(a, sound(a), b, sound(b))
+pub def compare_with(a: Person, b: Person, n: Nicknames) -> Comparison = compare_sounded(a, sound(a), b, sound(b), n)
 
-def similarity_of(s: Seen, m: Matcher) -> Float = fuzzy.similarity_at(s.distance, s.first_same, s.longest, m)
+# With no nicknames: the tests' pairs, and what was matched before the list.
+pub def compare(a: Person, b: Person) -> Comparison = compare_with(a, b, nickname.none())
+
+def similarity_of(s: Seen, p: Part) -> Float:
+  alike = fuzzy.similarity_at(s.distance, s.first_same, s.longest, p.matcher)
+  if p.nicknames and s.nickname: alike.max(NICKNAME) else: alike
 
 # A pair under a rule: `None` when either record lacks one of its fields,
 # so it cannot be judged by that rule at all.
@@ -198,7 +219,7 @@ pub def score_compared(c: Comparison, rule: Rule) -> Pass?:
   for p in rule.parts:
     s = c.of(p.field)
     return None if not s.there
-    total += p.weight * similarity_of(s, p.matcher)
+    total += p.weight * similarity_of(s, p)
   matched = total >= rule.min_score
   Some(Pass(rule: rule.code, score: total, matched: matched, auto_merge: matched and rule.auto_merge))
 
@@ -255,6 +276,7 @@ pub def best_compared(c: Comparison) -> Pass?:
     None -> passes.max_by { |p| p.score }
 
 pub def best(a: Person, b: Person) -> Pass? = best_compared(compare(a, b))
+pub def best_with(a: Person, b: Person, n: Nicknames) -> Pass? = best_compared(compare_with(a, b, n))
 
 # Whether a rule joins two records as Verity's bulk clustering has it
 # (cluster.rs): every field there on both sides and close enough, and a fuzzy
@@ -265,8 +287,9 @@ pub def best(a: Person, b: Person) -> Pass? = best_compared(compare(a, b))
 def joins(c: Comparison, rule: Rule) -> Bool:
   for p in rule.parts:
     s = c.of(p.field)
-    return false if not s.there or not fuzzy.passes_at(s.distance, s.first_same, p.matcher)
-    return false if p.matcher != Matcher.Exact and not s.sounds_same and s.distance != 0
+    nick = p.nicknames and s.nickname
+    return false if not s.there or not (nick or fuzzy.passes_at(s.distance, s.first_same, p.matcher))
+    return false if p.matcher != Matcher.Exact and not s.sounds_same and s.distance != 0 and not nick
   true
 
 # The verdict on a pair of many records, as a load or a batch asks it: the
@@ -280,6 +303,7 @@ pub def bulk_compared(c: Comparison) -> Pass?:
     None -> best_compared(c).map { |p| Pass(rule: p.rule, score: p.score, matched: p.matched, auto_merge: false) }
 
 pub def bulk(a: Person, b: Person) -> Pass? = bulk_compared(compare(a, b))
+pub def bulk_with(a: Person, b: Person, n: Nicknames) -> Pass? = bulk_compared(compare_with(a, b, n))
 
 # A pair under a rule as it was scored before a pair was compared once: each
 # field, with fuzzy.similarity, for the test above to hold the new way to.
@@ -336,7 +360,7 @@ test "the same person matches every rule; the anchored ones merge alone":
     p = score(planned("John", all_ids()), planned("John", all_ids()), r).or_error("no score")!
     assert p.matched
     # rules 3, 4 and 9 to 11 have an SSN, a Medicare number or a carrier's
-    # ids to anchor them, and 6 and 7 an address; 15 and 16 go to a steward
+    # ids to anchor them, and 6 and 7 an address; 15 goes to a steward
     n = r.code.slice(4, 2).to_int!
     assert p.auto_merge == [3, 4, 6, 7, 9, 10, 11].contains?(n)
 
@@ -387,10 +411,10 @@ test "a typo in the first name, with the SSN, merges by rule 3":
 
 # Rule 3's first name weighs 0.34 of a 0.95 minimum, so its similarity must
 # be 0.86 or more: one letter wrong in seven. "Jon" for "John" is 0.75, and
-# goes to a steward by the address instead.
+# scores 0.915: a near miss, for a steward.
 test "in a short name, one typo is too many for rule 3":
   p = best(johnny("123-45-6789", "John"), johnny("123-45-6789", "Jon")).or_error("no score")!
-  assert p.rule == "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR" and not p.auto_merge
+  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN_NEAR" and not p.auto_merge
 
 test "in bulk, a short name's typo merges by rule 3, as Verity clusters it":
   p = bulk(johnny("123-45-6789", "John"), johnny("123-45-6789", "Jon")).or_error("no score")!
@@ -450,8 +474,8 @@ test "another SSN is no merge by rule 3, but rule 6 merges on the address":
   p = best(johnny("123-45-6789", "John"), johnny("123-45-6780", "John")).or_error("no score")!
   assert p.rule == "SOW_06_FIRST_DOB_FUZZY_ADDR_CITY" and p.matched and p.auto_merge
 
-test "rules 6 and 7 merge, alone and in bulk; 15 and 16 go to a steward":
-  for code, merges in [("SOW_06", true), ("SOW_07", true), ("SOW_15", false), ("SOW_16", false)]:
+test "rules 6 and 7 merge, alone and in bulk; 15 goes to a steward":
+  for code, merges in [("SOW_06", true), ("SOW_07", true), ("SOW_15", false)]:
     assert (code, rule(code)!.auto_merge) == (code, merges)
   b = person.from_source("B", "John", "Smith", "1980-01-15", "12 Elmm St", "Boston", "MA", "02134")
   for how, p in [("alone", best(john("02134"), b)), ("in bulk", bulk(john("02134"), b))]:
@@ -496,17 +520,48 @@ test "a pair each retired rule matched comes to what it did, by the rule kept":
     for how, p in [("alone", best(a, b)), ("in bulk", bulk(a, b))]:
       assert (was, how, outcome(p), p.map { |v| v.rule.slice(0, 6) }) == (was, how, comes_to, Some(by))
 
-test "a nickname is only for the loose review rule":
+test "with no id, a nickname and one address go to no one":
   b = person.from_source("B", "Johnny", "Smith", "1980-01-15", "12 Elm St", "Boston", "MA", "02134")
-  assert best(john("02134"), b).map { |p| p.rule } == Some("SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR")
+  assert outcome(best_with(john("02134"), b, nicks())) == "none"
 
-# Rule 16's minimum, 0.80, is what its other four fields add up to: so
-# two records alike in all but the birth date still go to a steward.
-test "another birth date still meets rule 16":
+test "another birth date, with one address, is no match now rule 16 is gone":
   b = person.from_source("B", "John", "Smith", "1981-01-15", "12 Elm St", "Boston", "MA", "02134")
-  p = best(john("02134"), b).or_error("no score")!
-  assert p.rule == "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR" and p.matched
-  assert p.score.decimals(2) == "0.80"
+  assert outcome(best(john("02134"), b)) == "none"
+
+# A few pairs of the list (data/nicknames), as tests read them.
+def nicks -> nickname.Nicknames = nickname.of([("robert", "bob"), ("william", "bill"), ("thomas", "tom"), ("john", "johnny")])
+
+test "Bob and Robert, with one SSN and birth date, merge by rule 3, alone and in bulk":
+  (a, b) = (johnny("123-45-6789", "Robert"), johnny("123-45-6789", "Bob"))
+  for how, p in [("alone", best_with(a, b, nicks())), ("in bulk", bulk_with(a, b, nicks()))]:
+    assert (how, p.map { |v| (v.rule, v.auto_merge) }) == (how, Some(("SOW_03_FUZZY_FIRST_DOB_SSN", true)))
+  # a nickname is 0.90 alike: below a typo's best, above rule 3's minimum
+  assert best_with(a, b, nicks()).map { |v| v.score.decimals(3) } == Some("0.966")
+
+test "Bill and William, with one MBI and birth date, merge by rule 4":
+  (a, b) = (mbi_named("A", "William", "Okoro"), mbi_named("B", "Bill", "Okafor"))
+  for how, p in [("alone", best_with(a, b, nicks())), ("in bulk", bulk_with(a, b, nicks()))]:
+    assert (how, p.map { |v| (v.rule, v.auto_merge) }) == (how, Some(("SOW_04_FUZZY_FIRST_DOB_MBI", true)))
+
+test "with no nickname listed, Bob and Robert are two people":
+  (a, b) = (johnny("123-45-6789", "Robert"), johnny("123-45-6789", "Bob"))
+  for how, p in [("alone", best(a, b)), ("in bulk", bulk(a, b))]:
+    assert (how, outcome(p)) == (how, "none")
+
+test "a nickname is for rules 3 and 4 alone: an address does not merge Tom and Thomas":
+  a = person.from_source("A", "Thomas", "Ramos", "1970-02-03", "9 Oak Rd", "Austin", "TX", "73301")
+  b = person.from_source("B", "Tom", "Ramos", "1970-02-03", "9 Oak Rd", "Austin", "TX", "73301")
+  for how, p in [("alone", best_with(a, b, nicks())), ("in bulk", bulk_with(a, b, nicks()))]:
+    assert (how, outcome(p)) == (how, "none")
+  for r in RULES:
+    for part in r.parts:
+      assert part.nicknames == (part.field == Field.FirstName and ["SOW_03", "SOW_04"].contains?(r.code.slice(0, 6)))
+
+test "rule 16 is retired":
+  match rule("SOW_16"):
+    Ok(_) -> assert false
+    Error(_) -> ()
+  assert not RULES.any? { |r| r.code.starts_with?("SOW_16") }
 
 # Rule 3 wants 0.95, and "Jamaa" for "Jamaal" scores 0.943; their ZIP has
 # three digits, so no address rule can judge them. Verity's rules leave them
@@ -529,9 +584,11 @@ test "a near miss wants every exact field the same":
   assert best(a, c).map { |p| p.matched } == Some(false)
 
 test "a steward's rule that matches comes before a near miss":
-  # one SSN, and an address rule sees the rest: rule 16 is met, so no near miss
-  p = best(johnny("123-45-6789", "John"), johnny("123-45-6789", "Jon")).or_error("no score")!
-  assert p.rule == "SOW_16_REVIEW_LOOSE_FIRST_DOB_ADDR"
+  # one SSN, and rule 15 sees the carrier and account: it is met, so no near miss
+  ids = person.ids_of("", "", "AETNA", "ACC1", "", "")
+  (a, b) = (person.with_ids(johnny("123-45-6789", "John"), ids), person.with_ids(johnny("123-45-6789", "Jon"), ids))
+  p = best(a, b).or_error("no score")!
+  assert p.rule == "SOW_15_REVIEW_CONSERVATIVE_FIRST_DOB_ZIP_CARRIER_ACCT"
 
 test "another birth date and city match nothing":
   b = person.from_source("B", "John", "Smith", "1981-01-15", "12 Elm St", "Salem", "MA", "02134")
