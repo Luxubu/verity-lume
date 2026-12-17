@@ -20,6 +20,9 @@ export const FIELD_WORDS: Record<string, string> = {
   account: 'Account',
   group: 'Group',
   member_id: 'Member id',
+  phone: 'Phone',
+  email: 'Email',
+  language: 'Language',
 }
 
 export const fieldWords = (f: string) => FIELD_WORDS[f] ?? f

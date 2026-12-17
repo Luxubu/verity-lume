@@ -25,6 +25,7 @@ import dq
 import dq.Finding
 import quality
 import quality.Record
+import contacts
 import rust.regex
 
 SCHEMA = """
@@ -57,6 +58,12 @@ SCHEMA = """
     account    text,
     group_id   text,
     member_id  text,
+    -- how to reach the member, kept and shown, never matched on
+    -- (contacts.lume); and when a source last sent the record
+    phone      text,
+    email      text,
+    language   text,
+    seen_at    timestamptz NOT NULL DEFAULT now(),
     -- the ids a data-quality rule found wrong, kept to be shown and matched
     -- on by no rule (quality.lume): each by its field, an SSN as its hash
     set_aside  jsonb,
@@ -196,6 +203,23 @@ SCHEMA = """
     -- the SSN's hash before, to put it back; never shown
     ssn_hash_before text
   );
+  -- what a steward chose among a person's addresses, phones, emails and
+  -- languages (contacts.lume): a value the `primary` of its kind, or one
+  -- `outdated`; kept with the records that held the value, so it goes where
+  -- they go, and kept when withdrawn
+  CREATE TABLE mdm.contact_choice (
+    id           serial PRIMARY KEY,
+    kind         text NOT NULL CHECK (kind IN ('address', 'phone', 'email', 'language')),
+    value_key    text NOT NULL,
+    choice       text NOT NULL CHECK (choice IN ('primary', 'outdated')),
+    records      text[] NOT NULL,
+    reason       text NOT NULL,
+    made_by      text NOT NULL,
+    made_at      timestamptz NOT NULL DEFAULT now(),
+    withdrawn_by text,
+    withdrawn_at timestamptz
+  );
+  CREATE INDEX contact_choice_records ON mdm.contact_choice USING gin (records);
   """
 
 # What the records' tables are kept by, made once they are loaded: an index
@@ -306,7 +330,8 @@ pub async def read_csv(path: Str, rules: ([dq.DqRule], {Str: regex.Regex})) -> C
       for name in ["source_object_id", "ssn", "first_name", "last_name", "dob", "addr_line1", "city", "state", "zip"]:
         at.push(header.index_of(name).or_error("#{path} has no column `#{name}`")?)
       # a health plan's ids, where the file has them, by Verity's CIL names
-      for names in [["mbi", "medicare_beneficiary_identifier"], ["hicn", "HICN"], ["carrier_id", "carrier"], ["account_id", "account"], ["group_id", "group"], ["member_id"]]:
+      for names in [["mbi", "medicare_beneficiary_identifier"], ["hicn", "HICN"], ["carrier_id", "carrier"], ["account_id", "account"], ["group_id", "group"], ["member_id"],
+          ["phone", "phone_number", "telephone"], ["email", "email_address"], ["language", "preferred_language", "primary_language"]]:
         at.push(first_column(header, names))
       next
     if r.len != header.len:
@@ -377,7 +402,8 @@ def checked(rows: [[Str]], lines: [Int], at: [Int], rules: ([dq.DqRule], {Str: r
 
 def person_of_row(r: [Str], at: [Int]) -> Person:
   p = person.with_ssn(r.at(at.at(0)), r.at(at.at(1)), r.at(at.at(2)), r.at(at.at(3)), r.at(at.at(4)), r.at(at.at(5)), r.at(at.at(6)), r.at(at.at(7)), r.at(at.at(8)))
-  person.with_ids(p, person.ids_of(cell(r, at, 9), cell(r, at, 10), cell(r, at, 11), cell(r, at, 12), cell(r, at, 13), cell(r, at, 14)))
+  with = person.with_ids(p, person.ids_of(cell(r, at, 9), cell(r, at, 10), cell(r, at, 11), cell(r, at, 12), cell(r, at, 13), cell(r, at, 14)))
+  person.with_contact(with, cell(r, at, 15), cell(r, at, 16), cell(r, at, 17))
 
 # A row as it came, as the checks read it: its fields by their places, but
 # its SSN; "" for one the row has not, and an id the file has no column of
@@ -387,7 +413,7 @@ def record_of_row(r: [Str], at: [Int]) -> Record =
     source_object_id: cell(r, at, 0).trim, first_name: cell(r, at, 2), last_name: cell(r, at, 3), dob: cell(r, at, 4),
     addr_line1: cell(r, at, 5), city: cell(r, at, 6), state: cell(r, at, 7), zip: cell(r, at, 8),
     mbi: id_of(r, at, 9), hicn: id_of(r, at, 10), carrier: id_of(r, at, 11), account: id_of(r, at, 12), group: id_of(r, at, 13),
-    member_id: id_of(r, at, 14),
+    member_id: id_of(r, at, 14), phone: id_of(r, at, 15), email: id_of(r, at, 16), language: id_of(r, at, 17),
   )
 
 # an id as it came: `None` for none
@@ -410,10 +436,11 @@ def cell(r: [Str], at: [Int], k: Int) -> Str = if at.at(k) < 0: "" else: r[at.at
 
 def fields(p: Person) -> [postgres.Value] = [p.first_name.sql, p.last_name.sql, p.dob.sql, p.address.sql, p.city_state.sql, p.zip.sql]
 
-# a record's ids, in the order IDS names their columns
-def id_fields(p: Person) -> [postgres.Value] = [p.ids.mbi.sql, p.ids.hicn.sql, p.ids.carrier.sql, p.ids.account.sql, p.ids.group.sql, p.ids.member_id.sql]
+# a record's ids, then how to reach the member, in the order IDS names their columns
+def id_fields(p: Person) -> [postgres.Value] =
+  [p.ids.mbi.sql, p.ids.hicn.sql, p.ids.carrier.sql, p.ids.account.sql, p.ids.group.sql, p.ids.member_id.sql, p.phone.sql, p.email.sql, p.language.sql]
 
-IDS = "mbi, hicn, carrier, account, group_id, member_id"
+IDS = "mbi, hicn, carrier, account, group_id, member_id, phone, email, language"
 
 pub def from_row(r: Row) -> Person or Error =
   Ok(Person(
@@ -425,11 +452,14 @@ pub def from_row(r: Row) -> Person or Error =
     address: r.opt_str("address")?,
     city_state: r.opt_str("city_state")?,
     zip: r.opt_str("zip")?,
+    phone: r.opt_str("phone")?,
+    email: r.opt_str("email")?,
+    language: r.opt_str("language")?,
     ids: person.Ids(mbi: r.opt_str("mbi")?, hicn: r.opt_str("hicn")?, carrier: r.opt_str("carrier")?, account: r.opt_str("account")?,
       group: r.opt_str("group_id")?, member_id: r.opt_str("member_id")?),
   ))
 
-pub COLUMNS = "p.id, p.ssn_hash, p.first_name, p.last_name, p.dob, p.address, p.city_state, p.zip, p.mbi, p.hicn, p.carrier, p.account, p.group_id, p.member_id"
+pub COLUMNS = "p.id, p.ssn_hash, p.first_name, p.last_name, p.dob, p.address, p.city_state, p.zip, p.mbi, p.hicn, p.carrier, p.account, p.group_id, p.member_id, p.phone, p.email, p.language"
 
 # What a load made.
 pub struct Loaded:
@@ -700,15 +730,36 @@ pub def find(db: Db, id: Str) -> Person? or Error:
 
 # Works out a master's record again from the records it has.
 pub def regild(tx: Db, master: Int) -> Int or Error:
-  members = tx.query("SELECT #{COLUMNS} FROM mdm.person p WHERE p.master_id = $1", [master.sql])?.try_map(from_row)?
+  held = held_of(tx, master)?
+  members = held.map { |h| h.record }.to_list
   # the policy read, and held till this is kept: a new one's `regild_all`
   # waits for every change that read the old one
   tx.execute("SELECT pg_advisory_xact_lock_shared(#{POLICY_LOCK})", [])?
-  g = survive.golden("", members, survive.policy(tx)?)
+  policy = survive.policy(tx)?
+  g = addressed(tx, survive.golden("", members, policy), held, policy)?
   tx.execute("""
     UPDATE mdm.master SET first_name = $2, last_name = $3, dob = $4, address = $5, city_state = $6, zip = $7, records = $8
     WHERE id = $1
     """, [master.sql] + fields(g) + [members.len.sql])
+
+# A master's records as its contacts read them: each with when a source
+# last sent it.
+pub def held_of(tx: Db, master: Int) -> [contacts.Held] or Error =
+  tx.query("SELECT #{COLUMNS}, (extract(epoch FROM p.seen_at) * 1000)::bigint AS seen_ms FROM mdm.person p WHERE p.master_id = $1 ORDER BY p.id",
+    [master.sql])?.try_map { |r| from_row(r).map { |p| contacts.Held(record: p, seen_ms: r.int("seen_ms").or(0)) } }
+
+# A golden record whose address is the primary a steward chose, or not one
+# a steward marked outdated: the address the policy picks, otherwise.
+def addressed(tx: Db, g: Person, held: [contacts.Held], policy: Policy) -> Person or Error:
+  chosen = contacts.in_force_for(tx, held.map { |h| h.record.id }.to_list)?.filter { |c| c.kind == "address" }.to_list
+  return Ok(g) if chosen.empty?
+  pick = contacts.items(held, chosen, contacts.key_of("address", g), policy).find { |i| i.kind == "address" and i.primary }
+  # every address outdated: the golden record has none
+  (a, cs, z) = match pick:
+    Some(i) -> (Some(i.value), i.city_state, i.zip)
+    None -> (None, None, None)
+  Ok(Person(id: g.id, ssn_hash: g.ssn_hash, first_name: g.first_name, last_name: g.last_name, dob: g.dob, address: a,
+    city_state: cs, zip: z, phone: g.phone, email: g.email, language: g.language, ids: g.ids))
 
 # What became of a record that came in: `kind` is `merged`, `review` (a
 # master of its own, put to a steward) or `new` (a master of its own).
@@ -747,7 +798,7 @@ pub def add_in(tx: Db, p: Person, by: Str, in_batch: Bool, nicks: Nicknames) -> 
     # the master it joins, held until this is kept: where its record is now
     Some(s) -> lock_masters(tx, [s.0.id], Some([s.1]))?.at(0)
     None -> tx.query_one("INSERT INTO mdm.master (records) VALUES (0) RETURNING id", [])?.int("id")?
-  tx.execute("INSERT INTO mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+  tx.execute("INSERT INTO mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
     [p.id.sql, p.ssn_hash.sql] + fields(p) + [master.sql, merge.map { |s| s.2.rule }.sql] + id_fields(p))?
   # its few keys in one statement: a `copy` is for many rows
   tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [p.block_keys.sql, p.id.sql])?
@@ -1367,6 +1418,12 @@ pub def regild_all(db: Db, policy: Policy) -> Int or Error:
           SELECT 1 FROM golden_from f LEFT JOIN mdm.person p ON p.id = f.person AND p.master_id = f.master
           WHERE f.master = m.id AND p.id IS NULL)
       """, [])?
+    # a master whose address a steward chose is worked out again with it
+    for r in tx.query("""
+        SELECT DISTINCT p.master_id FROM mdm.contact_choice c JOIN mdm.person p ON p.id = ANY(c.records)
+        WHERE c.kind = 'address' AND c.withdrawn_at IS NULL ORDER BY 1
+        """, [])?:
+      _ = regild(tx, r.int("master_id")?)?
     feed.note(tx, "masters.regilded", [("changed", n)])?
     Ok(n)
   kept
@@ -1398,7 +1455,8 @@ def master_of(r: Row) -> Master or Error =
   Ok(Master(
     id: r.int("id")?,
     record: Person(id: "", ssn_hash: None, first_name: r.opt_str("first_name")?, last_name: r.opt_str("last_name")?, dob: r.opt_str("dob")?,
-      address: r.opt_str("address")?, city_state: r.opt_str("city_state")?, zip: r.opt_str("zip")?, ids: person.no_ids()),
+      address: r.opt_str("address")?, city_state: r.opt_str("city_state")?, zip: r.opt_str("zip")?,
+      phone: None, email: None, language: None, ids: person.no_ids()),
     records: r.int("records")?,
   ))
 

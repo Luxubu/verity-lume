@@ -11,6 +11,53 @@ export interface Person {
   city_state: string | null
   zip: string | null
   ids: Ids
+  // how to reach the member: a phone's digits, and as people write it; an
+  // email; a language's code and its name
+  phone?: string | null
+  phone_shown?: string | null
+  email?: string | null
+  language?: string | null
+  language_name?: string | null
+}
+
+// A person's ways to reach them, each kind's values once (contacts.lume).
+export const CONTACT_KINDS = ['address', 'phone', 'email', 'language'] as const
+export type ContactKind = (typeof CONTACT_KINDS)[number]
+
+// What a steward chose for one value: the primary of its kind, or outdated.
+export interface ContactChoice {
+  id: number
+  kind: ContactKind
+  value: string
+  choice: 'primary' | 'outdated'
+  reason: string
+  made_by: string
+  made_ms: number
+  withdrawn_by: string | null
+  withdrawn_ms: number | null
+}
+
+export interface ContactItem {
+  kind: ContactKind
+  // what a choice names it by
+  key: string
+  value: string
+  // as people read it: "(206) 555-0142", "Spanish", "1 Elm Street, Boston, MA 02134"
+  shown: string
+  city_state: string | null
+  zip: string | null
+  sources: string[]
+  records: string[]
+  last_seen_ms: number
+  primary: boolean
+  how: 'chosen' | 'automatic' | ''
+  chosen: ContactChoice | null
+  outdated: ContactChoice | null
+}
+
+export interface Contacts {
+  items: ContactItem[]
+  history: ContactChoice[]
 }
 
 // a health plan's ids: a Medicare number, and a carrier's account, group
@@ -180,7 +227,7 @@ export interface MasterDetail {
 // has one and whether it changed, never its digits.
 export type CorrectionValues = Partial<Record<CorrectField, string>> & { has_ssn: boolean; ssn_changed: boolean }
 
-export const CORRECT_FIELDS = ['first_name', 'last_name', 'dob', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
+export const CORRECT_FIELDS = ['first_name', 'last_name', 'dob', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id', 'phone', 'email', 'language'] as const
 export type CorrectField = (typeof CORRECT_FIELDS)[number]
 
 // A correction of a record: by a steward, or sent by its source by the API
@@ -215,7 +262,7 @@ export interface Corrected {
 // A record's new values; a blank SSN keeps the one it has.
 export type CorrectIn = Partial<Record<CorrectField, string>> & { ssn?: string; reason: string }
 
-export const DQ_FIELDS = ['source_object_id', 'name', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
+export const DQ_FIELDS = ['source_object_id', 'name', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id', 'phone', 'email', 'language'] as const
 export const DQ_CHECKS = ['required', 'format', 'range', 'one_of', 'not_one_of'] as const
 export const DQ_SEVERITIES = ['fatal', 'warn', 'info'] as const
 
@@ -430,6 +477,9 @@ export interface NewRecord {
   city?: string
   state?: string
   zip?: string
+  phone?: string
+  email?: string
+  language?: string
 }
 
 export interface Added {
@@ -496,7 +546,7 @@ export interface AuditRow {
   address: string | null
 }
 
-export const FIELDS = ['source_object_id', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id'] as const
+export const FIELDS = ['source_object_id', 'first_name', 'last_name', 'dob', 'ssn', 'addr_line1', 'city', 'state', 'zip', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id', 'phone', 'email', 'language'] as const
 export type Field = (typeof FIELDS)[number]
 export type Mapping = Record<Field, string | null>
 
@@ -547,6 +597,9 @@ export interface HeldRecord {
   account?: string | null
   group?: string | null
   member_id?: string | null
+  phone?: string | null
+  email?: string | null
+  language?: string | null
 }
 
 export interface Held {
@@ -657,6 +710,10 @@ export const api = {
   setSurvivorship: (p: Policy) => call<{ policy: Policy; changed: number }>('/survivorship', { method: 'PUT', body: JSON.stringify(p) }),
   masterHistory: (id: number) => call<MergeEvent[]>(`/masters/${id}/history`),
   masterTree: (id: number) => call<MergeTree>(`/masters/${id}/tree`),
+  contacts: (id: number) => call<Contacts>(`/masters/${id}/contacts`),
+  chooseContact: (id: number, kind: ContactKind, key: string, choice: 'primary' | 'outdated', reason: string) =>
+    post<Contacts>(`/masters/${id}/contacts`, { kind, key, choice, reason }),
+  withdrawContact: (id: number, choice: number) => post<Contacts>(`/masters/${id}/contacts/${choice}/withdraw`, {}),
   unmerge: (id: number, what: { record: string } | { event: number }, reason: string) => post<{ event: number; master: number; how: string }>(`/masters/${id}/unmerge`, { ...what, reason }),
   undo: (event: number, reason: string) => post<{ event: number; master: number; how: string }>(`/merges/${event}/undo`, { reason }),
   person: (id: string) => call<Person>(`/people/${encodeURIComponent(id)}`),

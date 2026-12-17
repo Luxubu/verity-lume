@@ -1,0 +1,354 @@
+# contacts.lume — how to reach a person: the addresses, phones, emails and
+# languages their records carry, each once, with the sources that sent it,
+# how many records say it and when a source last sent one. One of each kind
+# is the primary: the one a steward chose, or else the one the app picks —
+# for an address, the golden record's; for the others, the one from the most
+# trusted source, then the one most records say, then the one sent last. A
+# steward may mark a value outdated (mail came back, a number is gone): it is
+# kept, shown apart, and never the primary.
+#
+# A steward's choice is kept with the records that held the value when it
+# was made, not with the master: so it goes where they go, merged or undone,
+# and a record corrected to another value is no longer one it speaks for.
+# These are shown, never matched on: the rules (rules.lume) never read them.
+
+import json
+import postgres
+import postgres.Db
+import postgres.Row
+import normalize
+import person
+import person.Person
+import survive
+import survive.Policy
+
+pub KINDS = ["address", "phone", "email", "language"]
+
+# A record as a person's contacts read it: the record, and when a source last
+# sent it, in milliseconds.
+pub struct Held:
+  record: Person
+  seen_ms: Int
+
+# What a steward chose for one value of one kind: `primary` or `outdated`.
+pub struct Choice:
+  id: Int
+  kind: Str
+  value_key: Str
+  choice: Str
+  # the records that held the value when it was chosen
+  records: [Str]
+  reason: Str
+  made_by: Str
+  made_ms: Int
+  # who took it back, and when; none for one in force
+  withdrawn_by: Str?
+  withdrawn_ms: Int?
+
+# One value of one kind, as a person's contacts show it.
+pub struct Item:
+  kind: Str
+  # what a choice names it by: an address its street, city and ZIP as one
+  key: Str
+  # the value: a phone's digits, an email, a language's code, an address's street
+  value: Str
+  # an address's city and state ("BOSTON|MA") and ZIP
+  city_state: Str?
+  zip: Str?
+  # each source that sent it, and each record, in the order of their ids
+  sources: [Str]
+  records: [Str]
+  last_seen_ms: Int
+  primary: Bool
+  # `chosen` (a steward's), `automatic`, or "" for a value not the primary
+  how: Str
+  # the steward's choice that makes it the primary, and that marks it outdated
+  chosen: Choice?
+  outdated: Choice?
+
+def source_of(id: Str) -> Str = id.split("-").first.or(id)
+
+# A record's value of a kind, as a choice names it; `None` for one it lacks.
+pub def key_of(kind: Str, p: Person) -> Str?:
+  match kind:
+    "phone" -> p.phone
+    "email" -> p.email
+    "language" -> p.language
+    _ ->
+      match p.address:
+        Some(a) -> Some("#{a}|#{p.city_state.or("")}|#{p.zip.or("")}")
+        None -> None
+
+# Each kind's values, the primary first, then the others, then the outdated.
+# `golden` is the golden record's address key, the address the app picks.
+pub def items(members: [Held], choices: [Choice], golden: Str?, p: Policy) -> [Item]:
+  ms = members.sort_by { |h| h.record.id }.to_list
+  var out: [Item] = []
+  for kind in KINDS:
+    mine = choices.filter { |c| c.kind == kind }.to_list
+    out = out + of_kind(kind, ms, mine, golden, p)
+  out
+
+# A choice in force for a value: the latest of `what`, among those that
+# speak for a record of these that still holds it.
+def in_force(choices: [Choice], what: Str, key: Str, holding: [Str]) -> Choice?:
+  var best: Choice? = None
+  for c in choices:
+    next if c.choice != what or c.value_key != key
+    next if not speaks_for(c, holding)
+    best = Some(c) if made_of(Some(c)) > made_of(best)
+  best
+
+# whether a choice was made for a record of these
+def speaks_for(c: Choice, holding: [Str]) -> Bool:
+  for r in c.records:
+    return true if holding.contains?(r)
+  false
+
+def of_kind(kind: Str, ms: [Held], choices: [Choice], golden: Str?, p: Policy) -> [Item]:
+  var keys: [Str] = []
+  var holding: {Str: [Held]} = {}
+  for h in ms:
+    match key_of(kind, h.record):
+      Some(k) ->
+        keys.push(k) if holding[k] == None
+        holding[k] = holding[k].or([]) + [h]
+      None -> ()
+  return [] if keys.empty?
+  var found: [Item] = []
+  for k in keys:
+    hs = holding[k].or([])
+    first = hs.at(0).record
+    held_ids = hs.map { |h| h.record.id }.to_list
+    value = if kind == "address": first.address.or("") else: k
+    found.push(Item(kind: kind, key: k, value: value, city_state: if kind == "address": first.city_state else: None,
+      zip: if kind == "address": first.zip else: None,
+      sources: hs.map { |h| source_of(h.record.id) }.to_list.uniq, records: held_ids,
+      last_seen_ms: hs.map { |h| h.seen_ms }.max.or(0), primary: false, how: "",
+      chosen: in_force(choices, "primary", k, held_ids), outdated: in_force(choices, "outdated", k, held_ids)))
+  live = found.filter { |i| i.outdated == None }.to_list
+  # a steward's choice: the latest made of those in force on a value not outdated
+  chosen = live.filter { |i| i.chosen != None }.to_list.sort_by { |i| made_of(i.chosen) }.last
+  pick = match chosen:
+    Some(i) -> Some((i.key, "chosen"))
+    None ->
+      auto = if kind == "address": live.find { |i| Some(i.key) == golden } else: None
+      match auto:
+        Some(i) -> Some((i.key, "automatic"))
+        None -> live.min_by { |i| (if usable?(kind, i.key): 0 else: 1, best_rank(p, kind, i.sources), -i.records.len, -i.last_seen_ms, i.key) }.map { |i| (i.key, "automatic") }
+  var primary: [Item] = []
+  var rest: [Item] = []
+  var outdated: [Item] = []
+  for i in found:
+    match pick:
+      Some((k, how)) if k == i.key ->
+        primary.push(Item(kind: i.kind, key: i.key, value: i.value, city_state: i.city_state, zip: i.zip, sources: i.sources, records: i.records,
+          last_seen_ms: i.last_seen_ms, primary: true, how: how, chosen: if how == "chosen": i.chosen else: None, outdated: None))
+      _ ->
+        if i.outdated != None: outdated.push(no_choice(i)) else: rest.push(no_choice(i))
+  primary + rest.sort_by { |i| (-i.records.len, -i.last_seen_ms, i.key) }.to_list + outdated
+
+# when a choice was made, and its id, to order choices by
+def made_of(c: Choice?) -> (Int, Int) = c.map { |x| (x.made_ms, x.id) }.or((0, 0))
+
+# a value not the primary: no primary choice in force on it is shown
+def no_choice(i: Item) -> Item =
+  Item(kind: i.kind, key: i.key, value: i.value, city_state: i.city_state, zip: i.zip, sources: i.sources, records: i.records,
+    last_seen_ms: i.last_seen_ms, primary: false, how: "", chosen: None, outdated: i.outdated)
+
+# Whether a value is one a member can be reached by, as the ready-made
+# checks see it: a phone of 10 digits, an email with one @ and a domain, a
+# language the app knows. One that is not is picked only when there is no other.
+pub def usable?(kind: Str, key: Str) -> Bool:
+  match kind:
+    "phone" -> key.len == 10 and key.chars.all? { |c| c.digit? }
+    "email" -> email_usable?(key)
+    "language" -> normalize.language_known?(key)
+    _ -> true
+
+def email_usable?(key: Str) -> Bool:
+  parts = key.split("@").to_list
+  return false if parts.len != 2 or parts.at(0).empty? or key.contains?(" ")
+  domain = parts.at(1)
+  domain.contains?(".") and not domain.starts_with?(".") and not domain.ends_with?(".")
+
+# the best rank of the sources that sent a value, as the survivorship policy
+# ranks sources; an address by its own kind of field
+def best_rank(p: Policy, kind: Str, sources: [Str]) -> Int =
+  sources.map { |s| survive.rank(p, s, if kind == "address": "address" else: "contact") }.min.or(1000)
+
+# ---- kept in the database
+
+CHOICE_COLUMNS = """
+  c.id, c.kind, c.value_key, c.choice, c.records, c.reason, c.made_by, (extract(epoch FROM c.made_at) * 1000)::bigint AS made_ms,
+  c.withdrawn_by, (extract(epoch FROM c.withdrawn_at) * 1000)::bigint AS withdrawn_ms
+  """
+
+pub def choice_of(r: Row) -> Choice or Error =
+  Ok(Choice(id: r.int("id")?, kind: r.str("kind")?, value_key: r.str("value_key")?, choice: r.str("choice")?, records: r.strs("records")?,
+    reason: r.str("reason")?, made_by: r.str("made_by")?, made_ms: r.int("made_ms")?, withdrawn_by: r.opt_str("withdrawn_by")?,
+    withdrawn_ms: r.opt_int("withdrawn_ms")?))
+
+# The choices in force that speak for any of these records.
+pub def in_force_for(tx: Db, records: [Str]) -> [Choice] or Error =
+  tx.query("SELECT #{CHOICE_COLUMNS} FROM mdm.contact_choice c WHERE c.withdrawn_at IS NULL AND c.records && $1::text[] ORDER BY c.id",
+    [records.sql])?.try_map(choice_of)
+
+# Every choice made for any of these records, the latest first, those taken
+# back too: a person's history of them.
+pub def history_for(tx: Db, records: [Str]) -> [Choice] or Error =
+  tx.query("SELECT #{CHOICE_COLUMNS} FROM mdm.contact_choice c WHERE c.records && $1::text[] ORDER BY c.made_at DESC, c.id DESC",
+    [records.sql])?.try_map(choice_of)
+
+# ---- as the API shows them
+
+pub def choice_json(c: Choice) -> json.Json =
+  json.obj([("id", c.id.to_json), ("kind", c.kind.to_json), ("value", shown_key(c.kind, c.value_key).to_json), ("choice", c.choice.to_json),
+    ("reason", c.reason.to_json), ("made_by", c.made_by.to_json), ("made_ms", c.made_ms.to_json),
+    ("withdrawn_by", c.withdrawn_by.to_json), ("withdrawn_ms", c.withdrawn_ms.to_json)])
+
+pub def item_json(i: Item) -> json.Json =
+  json.obj([("kind", i.kind.to_json), ("key", i.key.to_json), ("value", i.value.to_json), ("shown", shown(i).to_json),
+    ("city_state", i.city_state.to_json), ("zip", i.zip.to_json), ("sources", i.sources.to_json), ("records", i.records.to_json),
+    ("last_seen_ms", i.last_seen_ms.to_json), ("primary", i.primary.to_json), ("how", i.how.to_json),
+    ("chosen", i.chosen.map(choice_json).to_json), ("outdated", i.outdated.map(choice_json).to_json)])
+
+# A value as people read it: a phone as (206) 555-0142, a language by its
+# name, an address with its city, state and ZIP.
+pub def shown(i: Item) -> Str =
+  match i.kind:
+    "address" -> address_shown(i.value, i.city_state, i.zip)
+    _ -> shown_key(i.kind, i.key)
+
+def shown_key(kind: Str, key: Str) -> Str =
+  match kind:
+    "phone" -> normalize.phone_shown(key)
+    "language" -> normalize.language_name(key)
+    "address" ->
+      # street|CITY|ST|zip, or street||zip with no city and state
+      parts = key.split("|").to_list
+      if parts.len >= 4: address_shown(parts.at(0), some("#{parts.at(1)}|#{parts.at(2)}"), some(parts.at(3)))
+      else: address_shown(parts[0].or(""), None, some(parts[2].or("")))
+    _ -> key
+
+def some(s: Str) -> Str? = if s.empty? or s == "|": None else: Some(s)
+
+test "a value as people read it":
+  assert shown_key("phone", "2065550142") == "(206) 555-0142"
+  assert shown_key("language", "es") == "Spanish"
+  assert shown_key("address", "1 elm street|BOSTON|MA|02134") == "1 Elm Street, Boston, MA 02134"
+  assert shown_key("address", "1 elm street||02134") == "1 Elm Street, 02134"
+  assert address_shown("9 oak road", Some("NEW YORK|NY"), None) == "9 Oak Road, New York, NY"
+
+# "1 elm street", "BOSTON|MA", "02134" as "1 Elm Street, Boston, MA 02134"
+pub def address_shown(street: Str, city_state: Str?, zip: Str?) -> Str:
+  words = street.split(" ").map { |w| w.capitalize }.join(" ")
+  place = match city_state:
+    Some(cs) ->
+      bits = cs.split("|").to_list
+      city = bits.at(0).downcase.split(" ").map { |w| w.capitalize }.join(" ")
+      "#{city}, #{bits.at(1)}"
+    None -> ""
+  tail = [place, zip.or("")].filter { |x| not x.empty? }.join(" ")
+  if tail.empty?: words else: "#{words}, #{tail}"
+
+test "one value however many records say it, with each source":
+  a = held("ENROLLMENT-1", "2065550142", 1000)
+  b = held("PHARMACY-7", "2065550142", 3000)
+  got = items([a, b], [], None, survive.plain()).filter { |i| i.kind == "phone" }.to_list
+  assert got.len == 1
+  assert got.at(0).sources == ["ENROLLMENT", "PHARMACY"]
+  assert got.at(0).records == ["ENROLLMENT-1", "PHARMACY-7"]
+  assert got.at(0).last_seen_ms == 3000
+  assert got.at(0).primary
+  assert got.at(0).how == "automatic"
+
+test "the app picks the most trusted source, then most records, then the latest":
+  ms = [held("CLAIMS-1", "1111111111", 1000), held("CLAIMS-2", "1111111111", 1000), held("PORTAL-1", "2222222222", 5000)]
+  plain = phones(items(ms, [], None, survive.plain()))
+  assert plain.at(0).value == "1111111111"
+  ranked = Policy(ranks: {"PORTAL": 1, "CLAIMS": 2}, name: survive.Strategy.MostCommon, dob: survive.Strategy.MostCommon,
+    address: survive.Strategy.MostCommon, overrides: [])
+  assert phones(items(ms, [], None, ranked)).at(0).value == "2222222222"
+  tied = [held("CLAIMS-1", "1111111111", 1000), held("CLAIMS-2", "2222222222", 9000)]
+  assert phones(items(tied, [], None, survive.plain())).at(0).value == "2222222222"
+
+test "a steward's choice is the primary, and the latest choice of a kind wins":
+  ms = [held("CLAIMS-1", "1111111111", 1000), held("CLAIMS-2", "1111111111", 1000), held("PORTAL-1", "2222222222", 5000)]
+  first = choice(1, "phone", "2222222222", "primary", ["PORTAL-1"], 100)
+  got = phones(items(ms, [first], None, survive.plain()))
+  assert got.at(0).value == "2222222222"
+  assert got.at(0).how == "chosen"
+  assert got.at(0).chosen.map { |c| c.made_by } == Some("ada")
+  assert not got.at(1).primary
+  later = choice(2, "phone", "1111111111", "primary", ["CLAIMS-1", "CLAIMS-2"], 200)
+  assert phones(items(ms, [first, later], None, survive.plain())).at(0).value == "1111111111"
+
+test "an outdated value is never the primary, and comes last":
+  ms = [held("CLAIMS-1", "1111111111", 1000), held("CLAIMS-2", "1111111111", 1000), held("PORTAL-1", "2222222222", 5000)]
+  gone = choice(1, "phone", "1111111111", "outdated", ["CLAIMS-1", "CLAIMS-2"], 100)
+  got = phones(items(ms, [gone], None, survive.plain()))
+  assert got.at(0).value == "2222222222"
+  assert got.at(0).primary
+  assert got.at(1).value == "1111111111"
+  assert not got.at(1).primary
+  assert got.at(1).outdated != None
+  # chosen, then marked outdated: outdated wins
+  picked = choice(2, "phone", "1111111111", "primary", ["CLAIMS-1"], 50)
+  assert phones(items(ms, [picked, gone], None, survive.plain())).at(0).value == "2222222222"
+
+test "every value outdated leaves no primary":
+  ms = [held("CLAIMS-1", "1111111111", 1000)]
+  gone = choice(1, "phone", "1111111111", "outdated", ["CLAIMS-1"], 100)
+  assert not phones(items(ms, [gone], None, survive.plain())).any? { |i| i.primary }
+
+test "a choice speaks only for records that still hold its value":
+  # CLAIMS-1 was corrected to another number after the choice was made
+  ms = [held("CLAIMS-1", "3333333333", 1000), held("PORTAL-1", "2222222222", 5000)]
+  stale = choice(1, "phone", "1111111111", "primary", ["CLAIMS-1"], 100)
+  got = phones(items(ms, [stale], None, survive.plain()))
+  assert got.all? { |i| i.how != "chosen" }
+  # and one for a record not among these speaks for nothing
+  other = choice(2, "phone", "3333333333", "outdated", ["CLAIMS-9"], 100)
+  assert phones(items(ms, [other], None, survive.plain())).all? { |i| i.outdated == None }
+
+test "the address the app picks is the golden record's":
+  a = with_address(held("CLAIMS-1", "", 1000), "1 elm street", "BOSTON|MA", "02134")
+  b = with_address(held("CLAIMS-2", "", 1000), "1 elm street", "BOSTON|MA", "02134")
+  c = with_address(held("PORTAL-1", "", 9000), "9 oak road", "SALEM|MA", "01970")
+  golden = key_of("address", c.record)
+  got = items([a, b, c], [], golden, survive.plain()).filter { |i| i.kind == "address" }.to_list
+  assert got.at(0).value == "9 oak road"
+  assert got.at(0).city_state == Some("SALEM|MA")
+  assert got.at(0).how == "automatic"
+  assert got.at(1).records == ["CLAIMS-1", "CLAIMS-2"]
+
+test "kinds a person has none of are not there; each kind in its order":
+  a = with_address(held("CLAIMS-1", "2065550142", 1000), "1 elm street", "BOSTON|MA", "02134")
+  got = items([a], [], key_of("address", a.record), survive.plain())
+  assert got.map { |i| i.kind }.to_list == ["address", "phone"]
+
+def held(id: Str, phone: Str, seen: Int) -> Held =
+  Held(record: Person(id: id, ssn_hash: None, first_name: Some("ann"), last_name: Some("lee"), dob: Some("1950-01-02"), address: None,
+    city_state: None, zip: None, phone: if phone.empty?: None else: Some(phone), email: None, language: None, ids: person.no_ids()),
+    seen_ms: seen)
+
+def with_address(h: Held, a: Str, cs: Str, z: Str) -> Held:
+  p = h.record
+  Held(record: Person(id: p.id, ssn_hash: None, first_name: p.first_name, last_name: p.last_name, dob: p.dob, address: Some(a),
+    city_state: Some(cs), zip: Some(z), phone: p.phone, email: None, language: None, ids: person.no_ids()), seen_ms: h.seen_ms)
+
+def choice(id: Int, kind: Str, key: Str, what: Str, records: [Str], at: Int) -> Choice =
+  Choice(id: id, kind: kind, value_key: key, choice: what, records: records, reason: "test", made_by: "ada", made_ms: at, withdrawn_by: None, withdrawn_ms: None)
+
+def phones(all: [Item]) -> [Item] = all.filter { |i| i.kind == "phone" }.to_list
+
+test "the app picks a value that passes its checks before one that does not":
+  # the 7-digit phone came last, and still is not the primary
+  ms = [held("CLAIMS-1", "2065550142", 1000), held("PORTAL-1", "5550142", 9000)]
+  assert phones(items(ms, [], None, survive.plain())).at(0).value == "2065550142"
+  assert usable?("email", "iris.vale@example.com")
+  assert not usable?("email", "iris@example")
+  assert usable?("language", "es")
+  assert not usable?("language", "klingon")
+  assert not usable?("phone", "5550142")

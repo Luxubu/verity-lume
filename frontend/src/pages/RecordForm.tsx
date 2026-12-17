@@ -26,6 +26,9 @@ const FIELDS: { key: keyof NewRecord; label: string; placeholder: string; wide?:
   { key: 'account', label: 'Account', placeholder: 'ACC-10' },
   { key: 'group', label: 'Group', placeholder: 'GRP-7' },
   { key: 'member_id', label: 'Member id', placeholder: 'M-0001' },
+  { key: 'phone', label: 'Phone', placeholder: '(206) 555-0142' },
+  { key: 'email', label: 'Email', placeholder: 'conor.ryan@example.com' },
+  { key: 'language', label: 'Preferred language', placeholder: 'English, Spanish or es' },
 ]
 
 const EXAMPLE: NewRecord = { first_name: 'CONOR', last_name: 'Ryan', dob: '10/04/1954', addr_line1: '428 Bethel Manr', city: 'Bins ville', state: 'Massachusetts', zip: '50373-0001' }

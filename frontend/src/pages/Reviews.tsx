@@ -57,6 +57,18 @@ function rowsOf(r: Review): Row[] {
     const b = r.b.ids?.[key] ?? null
     if (a || b) rows.push(row(label, a, b, plain, field, false))
   }
+  // how to reach them: shown for the steward to read, never matched on
+  const contact: [string, string | null | undefined, string | null | undefined, (v: string) => string][] = [
+    ['Phone', r.a.phone, r.b.phone, (v) => (v === r.a.phone ? r.a.phone_shown : r.b.phone_shown) ?? v],
+    ['Email', r.a.email, r.b.email, (v) => v],
+    ['Language', r.a.language, r.b.language, (v) => (v === r.a.language ? r.a.language_name : r.b.language_name) ?? v],
+  ]
+  for (const [label, a, b, show] of contact) {
+    if (!a && !b) continue
+    const c = row(label, a ?? null, b ?? null, (v) => (v ? show(v) : '—'), undefined, false)
+    c.why = `${MARKS[c.verdict].why}. Shown to help you decide: the rules never match on it`
+    rows.push(c)
+  }
   return rows
 }
 

@@ -22,6 +22,9 @@ export const FIELD_LABELS: Record<string, string> = {
   account: 'Account id',
   group: 'Group id',
   member_id: 'Member id',
+  phone: 'Phone',
+  email: 'Email',
+  language: 'Preferred language',
 }
 
 // the fields that are ids: one a flag finds wrong is set aside, not matched on
@@ -92,6 +95,20 @@ export const PRESETS: Preset[] = [
     says: () => 'be 9 digits and a letter, with a letter or digit after it, if any',
   },
   { id: 'state', label: 'Is one of these states', fields: ['state'], check: 'one_of', param: 'list', expr: 'MA, NH, VT', says: (e) => `be one of ${fewOf(e)}` },
+  {
+    id: 'phone', label: 'Is a US phone of 10 digits', fields: ['phone'], check: 'format', param: 'none',
+    expr: '^(\\+?1[ .-]?)?(\\([0-9]{3}\\)|[0-9]{3})[ .-]?[0-9]{3}[ .-]?[0-9]{4}$',
+    says: () => 'be a US number of 10 digits, as (206) 555-0142',
+  },
+  {
+    id: 'email', label: 'Is an email address', fields: ['email'], check: 'format', param: 'none', expr: '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$',
+    says: () => 'have one @ and a domain, as jane.doe@example.com',
+  },
+  {
+    id: 'language', label: 'Is a language the app knows', fields: ['language'], check: 'one_of', param: 'list',
+    expr: 'en, es, zh, vi, ko, tl, ru, ar, fr, ht, pt, de, it, pl, ja, hi, fa, ur, bn, pa, gu, hy, km, hmn, so, am, uk, el, he, ne, my, lo, th, sw, ase',
+    says: () => 'be a language the app knows, by its name or code (Spanish, es)',
+  },
   { id: 'one_of', label: 'Is one of a list', check: 'one_of', param: 'list', expr: '', says: (e) => `be one of ${fewOf(e)}` },
   { id: 'not_one_of', label: 'Is none of a list', check: 'not_one_of', param: 'list', expr: '', says: (e) => `not be any of ${fewOf(e)}` },
   { id: 'custom', label: 'Matches a pattern I write', check: 'format', param: 'pattern', expr: '', says: (e) => `match the pattern ${e ?? ''}` },
