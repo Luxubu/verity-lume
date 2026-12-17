@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ChevronLeft, ChevronRight, ChevronRight as Go, Download, GitCompareArrows, Layers, Search, ShieldCheck, Users, X } from 'lucide-react'
+import { AlertTriangle, ChevronLeft, ChevronRight, Download, Eye, GitCompareArrows, History as HistoryIcon, Layers, Network, Search, ShieldCheck, Users, X } from 'lucide-react'
 import { api, type ListedMaster, type MasterFilter, type MasterSort } from '../api/client'
 import { Card } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { Button } from '../components/ui/button'
 import { Failed, Loading, Page, SourceChip } from '../components/bits'
+import { Tooltip } from '../components/ui/tooltip'
 import { formatDob, place } from '../lib/format'
 import { cn } from '../lib/utils'
 
@@ -71,15 +72,45 @@ function Tile({ label, hint, value, icon, tone, on, onClick, sticky }: {
   )
 }
 
+// The three things people most often want from a row, as in Verity's
+// golden records: the person, the records that make them up, and how they
+// came together. Links beside the row's own link, never inside it.
+const ACTIONS = [
+  { label: 'View golden record', icon: Eye, to: (id: number) => `/masters/${id}` },
+  { label: 'Source records', icon: Network, to: (id: number) => `/masters/${id}/tree` },
+  { label: 'Merge history', icon: HistoryIcon, to: (id: number) => `/merges?q=${encodeURIComponent(`#${id}`)}` },
+] as const
+
+function Actions({ m, name }: { m: ListedMaster; name: string }) {
+  return (
+    <div
+      className="-mt-2 flex flex-shrink-0 items-center gap-0.5 pb-2 pl-[3.75rem] transition-opacity sm:mt-0 sm:pb-0 sm:pl-0 sm:pr-4 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+      aria-label={`Actions for ${name}`}
+    >
+      {ACTIONS.map(({ label, icon: Icon, to }) => (
+        <Tooltip key={label} content={label} side="top">
+          <Link
+            to={to(m.id)}
+            aria-label={`${label}: ${name}`}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted transition-colors hover:bg-surface hover:text-brand-700 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300"
+          >
+            <Icon className="h-4 w-4" aria-hidden />
+          </Link>
+        </Tooltip>
+      ))}
+    </div>
+  )
+}
+
 function Row({ m }: { m: ListedMaster }) {
   const name = m.name || 'No name'
   const years = age(m.dob)
   const where = m.city_state ? place(m.city_state) : null
   return (
-    <li>
+    <li className="group flex flex-col transition-colors sm:flex-row sm:items-center hover:bg-surface-subtle focus-within:bg-surface-subtle">
       <Link
         to={`/masters/${m.id}`}
-        className="group flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-surface-subtle focus:outline-none focus-visible:bg-surface-subtle sm:flex-row sm:items-center sm:px-5"
+        className="flex min-w-0 flex-1 flex-col gap-3 py-3.5 pl-4 pr-2 focus:outline-none sm:flex-row sm:items-center sm:pl-5 sm:pr-3"
       >
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <Initials name={name} id={m.id} />
@@ -106,9 +137,9 @@ function Row({ m }: { m: ListedMaster }) {
           <span className="ml-auto inline-flex flex-shrink-0 items-center gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-xs font-medium tabular-nums text-ink-secondary sm:ml-0">
             {m.records} {m.records === 1 ? 'record' : 'records'}
           </span>
-          <Go className="hidden h-4 w-4 flex-shrink-0 text-ink-muted group-hover:text-brand-600 sm:block" aria-hidden />
         </div>
       </Link>
+      <Actions m={m} name={name} />
     </li>
   )
 }
