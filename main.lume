@@ -900,6 +900,7 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(masters_line("GET /api/masters?source=hosp&filter=problems&sort=name&limit=3", as_(session, "GET", "#{api_}/masters?source=hosp&filter=problems&sort=name&limit=3").send))
   seen.push(masters_line("GET /api/masters?sort=newest&limit=2", as_(session, "GET", "#{api_}/masters?sort=newest&limit=2").send))
   seen.push(masters_line("GET /api/masters?sort=name&limit=2", as_(session, "GET", "#{api_}/masters?sort=name&limit=2").send))
+  seen.push(masters_line("GET /api/masters?sort=born&limit=2", as_(session, "GET", "#{api_}/masters?sort=born&limit=2").send))
   seen.push(line("GET /api/masters?filter=bad", as_(session, "GET", "#{api_}/masters?filter=bad").send))
   seen.push(line("GET /api/masters?sort=bad", as_(session, "GET", "#{api_}/masters?sort=bad").send))
   seen.push(masters_line("POST /api/masters/find, a name", post_as(session, "#{api_}/masters/find", json.obj([("q", "hana lind".to_json)]))))
