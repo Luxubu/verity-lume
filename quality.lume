@@ -35,6 +35,10 @@ pub struct Record:
   account: Str?
   group: Str?
   member_id: Str?
+  # how to reach the member, as they came; missing in a row with no column of them
+  phone: Str?
+  email: Str?
+  language: Str?
 
 # The source a record's id says it is from: what it begins with.
 pub def source_of(id: Str) -> Str = id.split("-").first.or(id)
@@ -77,9 +81,18 @@ pub def raw_values(r: Record, ssn: Str) -> {Str: Str} =
     "addr_line1": r.addr_line1, "city": r.city, "state": r.state, "zip": r.zip,
     "mbi": r.mbi.or(""), "hicn": r.hicn.or(""), "carrier": r.carrier.or(""), "account": r.account.or(""),
     "group": r.group.or(""), "member_id": r.member_id.or(""),
+    "phone": r.phone.or(""), "email": r.email.or(""), "language": language_as_came(r.language.or("")),
   }
 
 def some(s: Str) -> Str? = if s.empty?: None else: Some(s)
+
+# A language as the rules read it as it came: one known by any of its names
+# is its code, so that "Spanish" is not said to be fixed into "es"; one not
+# known as it came.
+def language_as_came(s: Str) -> Str =
+  match normalize.language(s):
+    Some(c) if normalize.language_known?(c) -> c
+    _ -> s
 
 # The same, as the record keeps them, where it can: names in lower case, a
 # birth date as 1980-01-15, an address spelled out, a city in capitals and a
@@ -97,6 +110,7 @@ pub def kept_values(r: Record, ssn: Str) -> {Str: Str}:
     ("mbi", normalize.id_token(r.mbi.or(""))), ("hicn", normalize.id_token(r.hicn.or(""))),
     ("carrier", normalize.id_token(r.carrier.or(""))), ("account", normalize.id_token(r.account.or(""))),
     ("group", normalize.id_token(r.group.or(""))), ("member_id", normalize.id_token(r.member_id.or(""))),
+    ("phone", normalize.phone(r.phone.or(""))), ("email", normalize.email(r.email.or(""))), ("language", normalize.language(r.language.or(""))),
   ]
   var out: {Str: Str} = {}
   for k, v in each:
@@ -129,6 +143,9 @@ pub def person_of(r: Record, ssn_hash: Str?) -> Person =
     address: normalize.address(r.addr_line1, ""),
     city_state: normalize.city_state(r.city, r.state),
     zip: normalize.zip(r.zip),
+    phone: normalize.phone(r.phone.or("")),
+    email: normalize.email(r.email.or("")),
+    language: normalize.language(r.language.or("")),
     ids: person.ids_of(r.mbi.or(""), r.hicn.or(""), r.carrier.or(""), r.account.or(""), r.group.or(""), r.member_id.or("")),
   )
 
@@ -151,7 +168,7 @@ pub def set_aside(p: Person, found: [Finding]) -> (Person, [(Str, Str)]):
     member_id: kept_or_aside(wrong, "member_id", p.ids.member_id, aside),
   )
   kept = Person(id: p.id, ssn_hash: ssn, first_name: p.first_name, last_name: p.last_name, dob: p.dob,
-    address: p.address, city_state: p.city_state, zip: p.zip, ids: ids)
+    address: p.address, city_state: p.city_state, zip: p.zip, phone: p.phone, email: p.email, language: p.language, ids: ids)
   (kept, aside)
 
 def kept_or_aside(wrong: [Str], field: Str, v: Str?, var aside: [(Str, Str)]) -> Str?:
@@ -246,10 +263,10 @@ pub def finding_doc(f: Finding) -> Json =
 
 test "what cannot be read is held before any rule is asked":
   ok = Record(source_object_id: "P-1", first_name: "Ada", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "",
-    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None, phone: None, email: None, language: None)
   assert unreadable(ok).empty?
   bad = Record(source_object_id: "", first_name: " ", last_name: "", dob: "1815-13-01", addr_line1: "", city: "", state: "Narnia", zip: "123",
-    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None, phone: None, email: None, language: None)
   assert held(unreadable(bad)) == [
     "no id", "the birth date `1815-13-01` is not one: write it 1980-01-15 or 01/15/1980", "the state `Narnia` is not one of the United States'",
   ]
@@ -261,7 +278,7 @@ test "the rules hold a record, or note it":
   ssn = dq.DqRule(code: "ssn", field: "ssn", check: "format", expr: Some("^[0-9]{9}$"), severity: "warn", source: None, active: true, description: "nine digits", preset: None)
   rules = dq.ready([dob, name, ssn])!
   r = Record(source_object_id: "P-1", first_name: "", last_name: "", dob: "12/10/1815", addr_line1: "", city: "", state: "", zip: "",
-    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None, phone: None, email: None, language: None)
   found = judge(rules, r, "123-45", "P")
   assert held(found) == ["a birth date in the past: `12/10/1815` (rule dob_range)"]
   assert noted(found) == ["a name (rule name)", "nine digits: (not shown) (rule ssn)"]
@@ -270,7 +287,7 @@ test "a ZIP that lost its leading zero is read, not noted":
   zip = dq.DqRule(code: "zip", field: "zip", check: "format", expr: Some("^[0-9]{5}(-[0-9]{4})?$"), severity: "warn", source: None, active: true, description: "a ZIP is 5 or 9 digits", preset: None)
   rules = dq.ready([zip])!
   r = Record(source_object_id: "P-1", first_name: "Wren", last_name: "", dob: "02/03/1990", addr_line1: "", city: "", state: "", zip: "9730",
-    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None, phone: None, email: None, language: None)
   found = judge(rules, r, "", "P")
   assert held(found).empty?
   assert noted(found).empty?
@@ -282,7 +299,7 @@ test "an id a warn rule finds wrong is set aside, and an info rule's is not":
   fake = dq.DqRule(code: "fake", field: "ssn", check: "not_one_of", expr: Some("123456789"), severity: "warn", source: None, active: true, description: "a placeholder", preset: None)
   rules = dq.ready([mbi, hicn, fake])!
   r = Record(source_object_id: "CIL-1", first_name: "Hana", last_name: "", dob: "1948-09-10", addr_line1: "", city: "", state: "", zip: "",
-    mbi: Some("0bg4te5mk73"), hicn: Some("12345678"), carrier: None, account: None, group: None, member_id: None)
+    mbi: Some("0bg4te5mk73"), hicn: Some("12345678"), carrier: None, account: None, group: None, member_id: None, phone: None, email: None, language: None)
   found = judge(rules, r, "123-45-6789", "CIL")
   (p, aside) = set_aside(person.with_ssn("CIL-1", "123-45-6789", "Hana", "", "1948-09-10", "", "", "", ""), found)
   base = person.with_ids(person.with_ssn("CIL-1", "123-45-6789", "Hana", "", "1948-09-10", "", "", "", ""), person.ids_of("0bg4te5mk73", "12345678", "", "", "", ""))
@@ -313,27 +330,22 @@ pub struct Tried:
 
 def blank(id: Str) -> Record =
   Record(source_object_id: id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "",
-    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
+    mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None, phone: None, email: None, language: None)
 
 # A record with only this one field, as a value tried is read.
 def with_field(field: Str, v: Str) -> Record:
-  b = blank("TRY-1")
-  match field:
-    "source_object_id" -> blank(v)
-    "name" | "first_name" -> Record(source_object_id: b.source_object_id, first_name: v, last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-    "last_name" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: v, dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-    "dob" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: v, addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-    "addr_line1" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: v, city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-    "city" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: v, state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-    "state" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: v, zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-    "zip" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: v, mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: None)
-    "mbi" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: Some(v), hicn: None, carrier: None, account: None, group: None, member_id: None)
-    "hicn" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: Some(v), carrier: None, account: None, group: None, member_id: None)
-    "carrier" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: Some(v), account: None, group: None, member_id: None)
-    "account" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: Some(v), group: None, member_id: None)
-    "group" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: Some(v), member_id: None)
-    "member_id" -> Record(source_object_id: b.source_object_id, first_name: "", last_name: "", dob: "", addr_line1: "", city: "", state: "", zip: "", mbi: None, hicn: None, carrier: None, account: None, group: None, member_id: Some(v))
-    _ -> b
+  return blank(v) if field == "source_object_id"
+  f = if field == "name": "first_name" else: field
+  Record(source_object_id: "TRY-1", first_name: only(f, "first_name", v), last_name: only(f, "last_name", v), dob: only(f, "dob", v),
+    addr_line1: only(f, "addr_line1", v), city: only(f, "city", v), state: only(f, "state", v), zip: only(f, "zip", v),
+    mbi: maybe(f, "mbi", v), hicn: maybe(f, "hicn", v), carrier: maybe(f, "carrier", v), account: maybe(f, "account", v),
+    group: maybe(f, "group", v), member_id: maybe(f, "member_id", v), phone: maybe(f, "phone", v), email: maybe(f, "email", v),
+    language: maybe(f, "language", v))
+
+# the value tried, in its own field; nothing in any other
+def only(field: Str, here: Str, v: Str) -> Str = if field == here: v else: ""
+
+def maybe(field: Str, here: Str, v: Str) -> Str? = if field == here: Some(v) else: None
 
 # A value tried against a rule, as a record with it would be judged; the
 # rule as it is sent, whether kept or not, and on or off.

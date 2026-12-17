@@ -117,6 +117,9 @@ def row_of(id: Str, n: Int) -> quality.Record = quality.Record(
   account: None,
   group: None,
   member_id: None,
+  phone: None,
+  email: None,
+  language: None,
 )
 
 # A row of quarantine fixed: what a steward sends.

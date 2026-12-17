@@ -145,6 +145,93 @@ pub def city_state(city: Str, state: Str) -> Str?:
   c = city.trim.upcase
   if c.empty?: None else: Some("#{c}|#{code}")
 
+# ---- a person's contact details: shown and kept, never matched on
+
+# A phone as its digits, a leading country code of 1 dropped from eleven;
+# `None` for one with no digits at all. One of the wrong length is kept as
+# it is, for a data-quality rule to flag.
+pub def phone(s: Str) -> Str?:
+  d = s.chars.filter { |c| c.digit? }.map { |c| c.to_s }.join("")
+  return None if d.empty?
+  if d.len == 11 and d.starts_with?("1"): Some(d.slice(1, 10)) else: Some(d)
+
+# A phone as people write one: (206) 555-0142; one not of ten digits as it is.
+pub def phone_shown(d: Str) -> Str =
+  if d.len == 10: "(#{d.slice(0, 3)}) #{d.slice(3, 3)}-#{d.slice(6, 4)}" elif d.len == 7: "#{d.slice(0, 3)}-#{d.slice(3, 4)}" else: d
+
+# An email in lower case, trimmed.
+pub def email(s: Str) -> Str?:
+  t = s.trim.downcase
+  if t.empty?: None else: Some(t)
+
+# The languages a member may prefer: each its ISO 639 code, its name in
+# English, and what else a source calls it — its own name, its three letters.
+LANGUAGES: [(Str, Str, [Str])] = [
+  ("en", "English", ["english", "eng"]),
+  ("es", "Spanish", ["spanish", "español", "espanol", "castellano", "spa"]),
+  ("zh", "Chinese", ["chinese", "mandarin", "cantonese", "中文", "chi", "zho"]),
+  ("vi", "Vietnamese", ["vietnamese", "tiếng việt", "tieng viet", "vie"]),
+  ("ko", "Korean", ["korean", "한국어", "kor"]),
+  ("tl", "Tagalog", ["tagalog", "filipino", "tgl", "fil"]),
+  ("ru", "Russian", ["russian", "русский", "rus"]),
+  ("ar", "Arabic", ["arabic", "العربية", "ara"]),
+  ("fr", "French", ["french", "français", "francais", "fre", "fra"]),
+  ("ht", "Haitian Creole", ["haitian creole", "haitian", "creole", "kreyòl", "kreyol", "hat"]),
+  ("pt", "Portuguese", ["portuguese", "português", "portugues", "por"]),
+  ("de", "German", ["german", "deutsch", "ger", "deu"]),
+  ("it", "Italian", ["italian", "italiano", "ita"]),
+  ("pl", "Polish", ["polish", "polski", "pol"]),
+  ("ja", "Japanese", ["japanese", "日本語", "jpn"]),
+  ("hi", "Hindi", ["hindi", "हिन्दी", "hin"]),
+  ("fa", "Persian", ["persian", "farsi", "فارسی", "fas", "per"]),
+  ("ur", "Urdu", ["urdu", "urd"]),
+  ("bn", "Bengali", ["bengali", "bangla", "ben"]),
+  ("pa", "Punjabi", ["punjabi", "pan"]),
+  ("gu", "Gujarati", ["gujarati", "guj"]),
+  ("hy", "Armenian", ["armenian", "arm", "hye"]),
+  ("km", "Khmer", ["khmer", "cambodian", "khm"]),
+  ("hmn", "Hmong", ["hmong"]),
+  ("so", "Somali", ["somali", "som"]),
+  ("am", "Amharic", ["amharic", "amh"]),
+  ("uk", "Ukrainian", ["ukrainian", "українська", "ukr"]),
+  ("el", "Greek", ["greek", "ελληνικά", "ell", "gre"]),
+  ("he", "Hebrew", ["hebrew", "עברית", "heb"]),
+  ("ne", "Nepali", ["nepali", "nep"]),
+  ("my", "Burmese", ["burmese", "mya", "bur"]),
+  ("lo", "Lao", ["lao", "laotian"]),
+  ("th", "Thai", ["thai", "tha"]),
+  ("sw", "Swahili", ["swahili", "kiswahili", "swa"]),
+  ("ase", "American Sign Language", ["american sign language", "asl", "sign language"]),
+]
+
+# each name and code a language goes by, to its code
+LANGUAGE_CODES: {Str: Str} = language_codes()
+
+def language_codes -> {Str: Str}:
+  var out: {Str: Str} = {}
+  for code, name, others in LANGUAGES:
+    out[code] = code
+    out[name.downcase] = code
+    for o in others:
+      out[o] = code
+  out
+
+# A language as its code, from its code, its name or another it goes by; one
+# not known as it came, in lower case, for a data-quality rule to flag.
+pub def language(s: Str) -> Str?:
+  t = s.trim.downcase
+  return None if t.empty?
+  Some(LANGUAGE_CODES[t].or(t))
+
+# Whether a language kept is one known.
+pub def language_known?(code: Str) -> Bool = LANGUAGES.any? { |c, _, _| c == code }
+
+# A language's name in English; one not known as it is.
+pub def language_name(code: Str) -> Str = LANGUAGES.find { |c, _, _| c == code }.map { |_, n, _| n }.or(code)
+
+# The codes of the languages known, for the rule that flags one not known.
+pub def language_codes_listed -> Str = LANGUAGES.map { |c, _, _| c }.join(", ")
+
 # Verity's own cases, from normalize.rs.
 
 test "first_name lowercases and trims":
@@ -228,3 +315,34 @@ test "zip takes the first five digits":
 test "a ZIP of four digits lost its leading zero":
   assert zip("2134") == Some("02134")
   assert zip(" 1902 ") == Some("01902")
+
+test "a phone keeps its digits, the country's 1 dropped":
+  assert phone("(206) 555-0142") == Some("2065550142")
+  assert phone("+1 206.555.0142") == Some("2065550142")
+  assert phone("1-206-555-0142") == Some("2065550142")
+  assert phone(" 555-0142 ") == Some("5550142")
+  assert phone("n/a") == None
+  assert phone("") == None
+
+test "a phone shown, as people write one":
+  assert phone_shown("2065550142") == "(206) 555-0142"
+  assert phone_shown("5550142") == "555-0142"
+  assert phone_shown("12345") == "12345"
+
+test "an email in lower case, trimmed":
+  assert email("  Jane.Doe@Example.COM ") == Some("jane.doe@example.com")
+  assert email(" ") == None
+
+test "a language is its code, whatever it is called":
+  assert language("Spanish") == Some("es")
+  assert language("ES") == Some("es")
+  assert language(" español ") == Some("es")
+  assert language("spa") == Some("es")
+  assert language("Mandarin") == Some("zh")
+  assert language("English") == Some("en")
+  assert language("Klingon") == Some("klingon")
+  assert language("") == None
+  assert language_known?("es")
+  assert not language_known?("klingon")
+  assert language_name("es") == "Spanish"
+  assert language_name("klingon") == "klingon"

@@ -117,6 +117,9 @@ def chosen_from(id: Str, ms: [Person], p: Policy) -> Person:
     address: field_of(address, ms, "address"),
     city_state: field_of(address, ms, "city_state"),
     zip: field_of(address, ms, "zip"),
+    phone: None,
+    email: None,
+    language: None,
     ids: person.no_ids(),
   )
 
@@ -129,6 +132,9 @@ def own(id: Str, m: Person) -> Person = Person(
   address: m.address,
   city_state: m.city_state,
   zip: m.zip,
+  phone: None,
+  email: None,
+  language: None,
   ids: person.no_ids(),
 )
 

@@ -1,0 +1,101 @@
+# choices.lume — a person's addresses, phones, emails and languages, as the
+# web app shows them (contacts.lume), and what a steward chooses among them:
+# a value the primary of its kind, or one outdated; and taking a choice back.
+# Each choice says why, and who made it, and is kept when taken back.
+
+import json
+import postgres
+import postgres.Db
+import contacts
+import contacts.Choice
+import contacts.Item
+import store
+import survive
+import feed
+
+# A person's contacts: each kind's values, the primary first; and every
+# choice made for their records, the latest first.
+pub struct Contacts:
+  items: [Item]
+  history: [Choice]
+
+  def to_json -> json.Json =
+    json.obj([("items", items.map(contacts.item_json).to_list.to_json), ("history", history.map(contacts.choice_json).to_list.to_json)])
+
+pub WHATS = ["primary", "outdated"]
+
+# A master's contacts, as they are now.
+pub def of_master(db: Db, master: Int) -> Contacts or Error = db.transaction { |tx| read(tx, master) }
+
+def read(tx: Db, master: Int) -> Contacts or Error:
+  held = store.held_of(tx, master)?
+  return Error("there is no master #{master}") if held.empty?
+  ids = held.map { |h| h.record.id }.to_list
+  g = tx.query_one("SELECT address, city_state, zip FROM mdm.master WHERE id = $1", [master.sql])?
+  golden = match g.opt_str("address")?:
+    Some(a) -> Some("#{a}|#{g.opt_str("city_state")?.or("")}|#{g.opt_str("zip")?.or("")}")
+    None -> None
+  items = contacts.items(held, contacts.in_force_for(tx, ids)?, golden, survive.policy(tx)?)
+  Ok(Contacts(items: items, history: contacts.history_for(tx, ids)?))
+
+# The master's records, held until the transaction ends; an error if one of
+# them is now in another master, as when two were merged while a steward
+# looked: the page is read again.
+def hold(tx: Db, master: Int) -> [contacts.Held] or Error:
+  held = store.held_of(tx, master)?
+  return Error("there is no master #{master}") if held.empty?
+  now = store.lock_master_of(tx, held.at(0).record.id)?
+  return Error("this person changed while you looked: read the page again") if now != master
+  Ok(store.held_of(tx, master)?)
+
+# A steward's choice: `what` is `primary` or `outdated`, for the value of
+# `kind` named `key`. A new primary of a kind takes the place of the last;
+# an outdated value cannot be made the primary until it is restored.
+pub def choose(db: Db, master: Int, kind: Str, key: Str, what: Str, reason: Str?, by: Str) -> Contacts or Error:
+  return Error("`#{kind}` is not a kind: they are #{contacts.KINDS.join(", ")}") if not contacts.KINDS.contains?(kind)
+  return Error("`#{what}` is not a choice: it is primary or outdated") if not WHATS.contains?(what)
+  why = reason.or("").trim
+  return Error("say why: a reason is kept with the choice") if why.empty?
+  db.transaction do |tx|
+    held = hold(tx, master)?
+    ids = held.map { |h| h.record.id }.to_list
+    holding = held.filter { |h| contacts.key_of(kind, h.record) == Some(key) }.map { |h| h.record.id }.to_list
+    return Error("this person has no such #{kind}") if holding.empty?
+    now = read(tx, master)?
+    item = now.items.find { |i| i.kind == kind and i.key == key }.or_error("this person has no such #{kind}")?
+    if what == "primary":
+      return Error("this #{kind} is marked outdated: restore it first") if item.outdated != None
+      return Error("this #{kind} is the primary already") if item.how == "chosen"
+      # the primary chosen before, of this kind, is taken back
+      tx.execute("""
+        UPDATE mdm.contact_choice SET withdrawn_by = $3, withdrawn_at = now()
+        WHERE kind = $1 AND choice = 'primary' AND withdrawn_at IS NULL AND records && $2::text[]
+        """, [kind.sql, ids.sql, by.sql])?
+    else:
+      return Error("this #{kind} is marked outdated already") if item.outdated != None
+      # a value outdated is no longer the primary a steward chose
+      tx.execute("""
+        UPDATE mdm.contact_choice SET withdrawn_by = $4, withdrawn_at = now()
+        WHERE kind = $1 AND value_key = $2 AND choice = 'primary' AND withdrawn_at IS NULL AND records && $3::text[]
+        """, [kind.sql, key.sql, ids.sql, by.sql])?
+    tx.execute("""
+      INSERT INTO mdm.contact_choice (kind, value_key, choice, records, reason, made_by) VALUES ($1, $2, $3, $4::text[], $5, $6)
+      """, [kind.sql, key.sql, what.sql, holding.sql, why.sql, by.sql])?
+    _ = store.regild(tx, master)?
+    feed.note(tx, "contact.chosen", [("master", master), ("kind", kind), ("choice", what)])?
+    read(tx, master)
+
+# A choice taken back: a primary chosen, so the app picks again; a value
+# outdated, restored.
+pub def withdraw(db: Db, master: Int, id: Int, by: Str) -> Contacts or Error =
+  db.transaction do |tx|
+    held = hold(tx, master)?
+    ids = held.map { |h| h.record.id }.to_list
+    n = tx.execute("""
+      UPDATE mdm.contact_choice SET withdrawn_by = $3, withdrawn_at = now()
+      WHERE id = $1 AND withdrawn_at IS NULL AND records && $2::text[]
+      """, [id.sql, ids.sql, by.sql])?
+    return Error("no choice #{id} in force for this person") if n == 0
+    _ = store.regild(tx, master)?
+    feed.note(tx, "contact.withdrawn", [("master", master), ("choice", id)])?
+    read(tx, master)

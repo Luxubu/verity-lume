@@ -8,6 +8,10 @@
 #   GET  /api/masters/<id>/history    what joined it, what it took in, and what was undone
 #   GET  /api/masters/<id>/tree       what it is made of: its records, the merges they came through,
 #                                     and what was taken out of it
+#   GET  /api/masters/<id>/contacts   its addresses, phones, emails and languages, each once, the primary first,
+#                                     and every steward's choice among them
+#   POST /api/masters/<id>/contacts   {"kind", "key", "choice": "primary" | "outdated", "reason"}: a steward's choice
+#   POST /api/masters/<id>/contacts/<choice>/withdraw   a choice taken back: the app picks again, or a value restored
 #   POST /api/masters/<id>/unmerge    {"record"} or {"event"}, {"reason"?}: one record, or a steward's merge,
 #                                     taken out
 #   POST /api/merges/<id>/undo        {"reason"?}: a joining undone: a steward's merge, or a rule's join
@@ -116,6 +120,9 @@ import sso.Sso
 import findings
 import nickname
 import fixes
+import choices
+import choices.Contacts
+import normalize
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -181,6 +188,13 @@ struct Decide:
 
 # what to take out of a master: a record by its id, or a steward's merge
 # by its event
+# a steward's choice among a person's contacts
+struct ContactIn:
+  kind: Str
+  key: Str
+  choice: Str
+  reason: Str?
+
 struct UnmergeIn:
   record: Str?
   event: Int?
@@ -229,6 +243,10 @@ struct RecordIn:
   account: Str?
   group: Str?
   member_id: Str?
+  # how to reach the member
+  phone: Str?
+  email: Str?
+  language: Str?
 
 def problem(status: Int, why: Str) -> http.Reply =
   http.reply_json(status, json.obj([("error", why.to_json)]))
@@ -246,6 +264,8 @@ def person_fields(p: Person) -> [(Str, Json)] =
     ("first_name", p.first_name.to_json), ("last_name", p.last_name.to_json), ("dob", p.dob.to_json),
     ("address", p.address.to_json), ("city_state", p.city_state.to_json), ("zip", p.zip.to_json),
     ("ids", p.ids.to_json),
+    ("phone", p.phone.to_json), ("phone_shown", p.phone.map { |x| normalize.phone_shown(x) }.to_json), ("email", p.email.to_json),
+    ("language", p.language.to_json), ("language_name", p.language.map { |x| normalize.language_name(x) }.to_json),
   ]
 
 def master_json(m: Master) -> Json:
@@ -290,7 +310,8 @@ def incoming(r: RecordIn, id: Str) -> Person:
     id, r.ssn.or(""), r.first_name.or(""), r.last_name.or(""), r.dob.or(""),
     r.addr_line1.or(""), r.city.or(""), r.state.or(""), r.zip.or(""),
   )
-  person.with_ids(p, person.ids_of(r.mbi.or(""), r.hicn.or(""), r.carrier.or(""), r.account.or(""), r.group.or(""), r.member_id.or("")))
+  with = person.with_ids(p, person.ids_of(r.mbi.or(""), r.hicn.or(""), r.carrier.or(""), r.account.or(""), r.group.or(""), r.member_id.or("")))
+  person.with_contact(with, r.phone.or(""), r.email.or(""), r.language.or(""))
 
 # A record sent alone as the checks read it.
 def record_in(r: RecordIn, id: Str) -> quality.Record =
@@ -298,6 +319,7 @@ def record_in(r: RecordIn, id: Str) -> quality.Record =
     source_object_id: id, first_name: r.first_name.or(""), last_name: r.last_name.or(""), dob: r.dob.or(""),
     addr_line1: r.addr_line1.or(""), city: r.city.or(""), state: r.state.or(""), zip: r.zip.or(""),
     mbi: r.mbi, hicn: r.hicn, carrier: r.carrier, account: r.account, group: r.group, member_id: r.member_id,
+    phone: r.phone, email: r.email, language: r.language,
   )
 
 # What the data-quality rules that are on find in a record sent alone, as
@@ -470,6 +492,15 @@ def unmerge(db: Db, id: Str, req: http.Incoming, u: User) -> http.Reply:
         Error(e) if e.message.starts_with?("no master") -> problem(404, e.message)
         Error(e) if e.message.contains?("is not in master") or e.message.contains?("is all there is") -> problem(409, e.message)
         Error(e) -> problem(500, e.message)
+
+# A person's contacts, or what kept them from being read or chosen.
+def contacts_reply(got: Contacts or Error, status: Int) -> http.Reply =
+  match got:
+    Ok(c) -> http.reply_json(status, c.to_json)
+    Error(e) if e.message.starts_with?("there is no master") or e.message.starts_with?("no choice") -> problem(404, e.message)
+    Error(e) if e.message.contains?("changed while you looked") -> problem(409, e.message)
+    Error(e) if e.message.starts_with?("this ") or e.message.starts_with?("say why") or e.message.contains?("is not a") -> problem(400, e.message)
+    Error(e) -> problem(500, e.message)
 
 def denied(u: User, what: Str) -> http.Reply = problem(403, "#{u.username} is a #{u.role.name}, and #{what}")
 
@@ -754,6 +785,20 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Some(Error(e)) -> problem(500, e.message)
         _ -> problem(404, "no master #{id}")
     ("POST", ["masters", id, "unmerge"]) -> unmerge(db, id, req, u)
+    ("POST", ["masters", _, "contacts", ..]) if not u.role.may_decide? -> denied(u, "only a steward or an admin chooses among a person's contacts")
+    ("GET", ["masters", id, "contacts"]) ->
+      match id.to_int:
+        Ok(n) -> contacts_reply(choices.of_master(db, n), 200)
+        Error(_) -> problem(404, "no master #{id}")
+    ("POST", ["masters", id, "contacts"]) ->
+      match (id.to_int, req.json.and_then { |d| ContactIn.from_json(d) }):
+        (Error(_), _) -> problem(404, "no master #{id}")
+        (_, Error(e)) -> problem(400, e.message)
+        (Ok(n), Ok(c)) -> contacts_reply(choices.choose(db, n, c.kind, c.key, c.choice, c.reason, u.username), 201)
+    ("POST", ["masters", id, "contacts", choice, "withdraw"]) ->
+      match (id.to_int, choice.to_int):
+        (Ok(n), Ok(c)) -> contacts_reply(choices.withdraw(db, n, c, u.username), 201)
+        _ -> problem(404, "no choice #{choice} for master #{id}")
     ("POST", ["merges", id, "undo"]) ->
       # no body is a reason not given
       why: Str? or Error = if req.body.empty? and not req.body_left: Ok(None) else: req.json.and_then { |d| UndoIn.from_json(d) }.map { |d| said(d.reason) }

@@ -126,12 +126,18 @@ pub def ssn_given(s: Str?) -> Ssn =
     _ -> keep_ssn()
 
 # the fields a correction keeps, before and after, in this order
-SHOWN_FIELDS = ["first_name", "last_name", "dob", "addr_line1", "city", "state", "zip", "mbi", "hicn", "carrier", "account", "group", "member_id"]
+SHOWN_FIELDS = ["first_name", "last_name", "dob", "addr_line1", "city", "state", "zip", "mbi", "hicn", "carrier", "account", "group", "member_id",
+  "phone", "email", "language"]
 
 def shown(values: {Str: Str}) -> [(Str, Str)] =
   SHOWN_FIELDS.filter { |k| values[k] != None }.map { |k| (k, values[k].or("")) }.to_list
 
 def opt(m: {Str: Str}, k: Str) -> Str? = m[k]
+
+# A way to reach the member a correction does not name — a file with no
+# column of it, a body without it — is kept as the record has it; one named
+# empty is taken away.
+def kept(given: Str?, had: Str?) -> Str? = if given == None: had else: given
 
 # A record's values as a correction keeps them, made a record again.
 pub def record_of(id: Str, m: {Str: Str}) -> quality.Record =
@@ -140,6 +146,8 @@ pub def record_of(id: Str, m: {Str: Str}) -> quality.Record =
     addr_line1: m["addr_line1"].or(""), city: m["city"].or(""), state: m["state"].or(""), zip: m["zip"].or(""),
     mbi: opt(m, "mbi"), hicn: opt(m, "hicn"), carrier: opt(m, "carrier"), account: opt(m, "account"), group: opt(m, "group"),
     member_id: opt(m, "member_id"),
+    # what it had not is taken away again: none is "" here, not left as it is
+    phone: Some(m["phone"].or("")), email: Some(m["email"].or("")), language: Some(m["language"].or("")),
   )
 
 def values_json(v: [(Str, Str)], has_ssn: Bool, ssn_changed: Bool) -> Str =
@@ -168,7 +176,7 @@ pub def correct_in(tx: Db, id: Str, r: quality.Record, ssn: Ssn, via: Str, by: S
   source = quality.source_of(id)
   rec = quality.Record(source_object_id: id, first_name: r.first_name, last_name: r.last_name, dob: r.dob, addr_line1: r.addr_line1,
     city: r.city, state: r.state, zip: r.zip, mbi: r.mbi, hicn: r.hicn, carrier: r.carrier, account: r.account, group: r.group,
-    member_id: r.member_id)
+    member_id: r.member_id, phone: kept(r.phone, whole.phone), email: kept(r.email, whole.email), language: kept(r.language, whole.language))
   hash = match ssn.how:
     "given" -> normalize.ssn_hash(ssn.digits, person.salt())
     "restore" -> ssn.hash
@@ -215,11 +223,12 @@ pub def correct_in(tx: Db, id: Str, r: quality.Record, ssn: Ssn, via: Str, by: S
   tx.execute("UPDATE mdm.finding SET corrected_by = $2 WHERE id = ANY($1)", [gone.sql, c.sql])? if not gone.empty?
   tx.execute("""
     UPDATE mdm.person SET ssn_hash = $2, first_name = $3, last_name = $4, dob = $5, address = $6, city_state = $7, zip = $8,
-      mbi = $9, hicn = $10, carrier = $11, account = $12, group_id = $13, member_id = $14, set_aside = $15::text::jsonb, came = NULL
+      mbi = $9, hicn = $10, carrier = $11, account = $12, group_id = $13, member_id = $14, set_aside = $15::text::jsonb, came = NULL,
+      phone = $16, email = $17, language = $18, seen_at = now()
     WHERE id = $1
     """, [id.sql, now.ssn_hash.sql, now.first_name.sql, now.last_name.sql, now.dob.sql, now.address.sql, now.city_state.sql, now.zip.sql,
       now.ids.mbi.sql, now.ids.hicn.sql, now.ids.carrier.sql, now.ids.account.sql, now.ids.group.sql, now.ids.member_id.sql,
-      quality.aside_json(set).sql])?
+      quality.aside_json(set).sql, now.phone.sql, now.email.sql, now.language.sql])?
   if now.block_keys != old.block_keys:
     tx.execute("DELETE FROM mdm.block WHERE person_id = $1", [id.sql])?
     tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [now.block_keys.sql, id.sql])?
@@ -275,6 +284,12 @@ test "a blank SSN sent with a correction keeps the one the record has":
   assert ssn_given(Some("  ")).how == "keep"
   s = ssn_given(Some(" 512-34-6701 "))
   assert s.how == "given" and s.digits == "512-34-6701"
+
+test "a way to reach the member a correction does not name is kept; one named empty goes":
+  assert kept(None, Some("2065550142")) == Some("2065550142")
+  assert kept(Some(""), Some("2065550142")) == Some("")
+  assert kept(Some("206 555 0177"), Some("2065550142")) == Some("206 555 0177")
+  assert shown({"phone": "2065550142", "language": "es"}) == [("phone", "2065550142"), ("language", "es")]
 
 test "the values a correction keeps make the record again, to put it back":
   kept = shown({"first_name": "hana", "last_name": "lind", "dob": "1948-09-10", "mbi": "1BG4TE5MK73", "source_object_id": "CIL-1", "name": "hana lind"})

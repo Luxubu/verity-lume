@@ -57,6 +57,8 @@ import recheck
 import feed
 import feed.Feed
 import race
+import contacts
+import choices
 import sso
 import sso.Sso
 import rust.tikv_jemallocator
@@ -352,6 +354,35 @@ def record(first: Str, last: Str, dob: Str, addr: Str, city: Str, state: Str, zi
     ("first_name", first.to_json), ("last_name", last.to_json), ("dob", dob.to_json),
     ("addr_line1", addr.to_json), ("city", city.to_json), ("state", state.to_json), ("zip", zip.to_json),
   ]
+
+# A person's contacts, shortly: each value of each kind, the primary marked
+# with how it came to be, its sources and records, one outdated with why;
+# then the choices made, the latest first.
+def contacts_line(what: Str, r: http.Response or Error) -> Str:
+  match r:
+    Error(e) -> "#{what}\n  -> #{e.message}"
+    Ok(resp) ->
+      match resp.json.ok:
+        Some(j) if resp.status < 300 ->
+          items = j.get("items").map { |is| is.items.map { |i| contact_item(i) }.to_list }.or([])
+          made = j.get("history").map { |hs| hs.items.map { |c| "#{text(c, "choice")} #{text(c, "kind")} #{text(c, "value")} by #{text(c, "made_by")}#{if text(c, "withdrawn_by") == "-": "" else: ", taken back"}" }.to_list }.or([])
+          "#{what}\n  -> #{resp.status}\n" + items.map { |x| "     #{x}" }.join("\n") + "\n     choices: #{if made.empty?: "none" else: made.join("; ")}"
+        _ -> "#{what}\n  -> #{resp.status} #{resp.body.slice(0, 300)}"
+
+def contact_item(i: Json) -> Str:
+  mark = if i.get("primary").and_then { |b| b.bool } == Some(true): " [primary, #{text(i, "how")}]" else: ""
+  old = match i.get("outdated").and_then { |o| o.get("reason") }.and_then { |v| v.str }:
+    Some(why) -> " [outdated: #{why}]"
+    None -> ""
+  srcs = i.get("sources").map { |xs| xs.items.map { |x| x.str.or("?") }.to_list.join(", ") }.or("")
+  n = i.get("records").map { |xs| xs.items.len }.or(0)
+  "#{text(i, "kind")}: #{text(i, "shown")}#{mark}#{old}, from #{srcs}, #{n} record(s)"
+
+# A master's golden address, as its page shows it.
+def golden_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("master") }:
+    Some(m) -> "#{what}\n  -> #{text(m, "address")}, #{text(m, "city_state")} #{text(m, "zip")}"
+    None -> line(what, r)
 
 # A number in an answer's JSON, under `list` then its first item's `key`.
 def first_id(r: http.Response or Error, list: Str, key: Str) -> Int =
@@ -964,6 +995,63 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   for l in sheet_lines.take(4):
     seen.push("  #{l.split(",").to_list.take(6).join(",")}")
   seen.push("  the SSN's digits in it: #{problem_sheet.map { |r| r.body.contains?(ssn.replace("-", "")) or r.body.contains?(ssn) }.or(true)}")
+  # how to reach a person: three records of Iris Vale, from three sources,
+  # one SSN, each with its phone, email and language as sources write them;
+  # each value once, the primary first. A steward chooses another primary
+  # address, and the golden record's address follows it; marks a phone
+  # outdated, so another is the primary; cannot make it the primary until it
+  # is restored. Her portal record taken out takes the address it holds with
+  # it, chosen, and merged back brings the choice back. A viewer chooses
+  # nothing, and the phone, email and language the rules do not like are flagged.
+  for cid, phone_, email_, lang_, addr_, city_, zip_ in [
+      ("ENR-iris-1", "(206) 555-0142", "Iris.Vale@Example.com", "Spanish", "1 Elm St", "Boston", "02134"),
+      ("PHR-iris-2", "206.555.0199", "", "es", "9 Oak Rd", "Salem", "01970"),
+      ("WEB-iris-3", "555-0142", "iris@example", "Klingon", "1 Elm Street", "Boston", "02134")]:
+    seen.push(line("POST /api/records, #{cid}", post_as(session, "#{api_}/records", json.obj([("source_object_id", cid.to_json), ("ssn", "512-34-7788".to_json),
+      ("phone", phone_.to_json), ("email", email_.to_json), ("language", lang_.to_json)] + record("Iris", "Vale", "1972-05-06", addr_, city_, "MA", zip_)))).slice(0, 200))
+  iris = first_id(as_(session, "GET", "#{api_}/masters?q=iris%20vale").send, "masters", "id")
+  seen.push(contacts_line("GET /api/masters/<Iris>/contacts", as_(session, "GET", "#{api_}/masters/#{iris}/contacts").send))
+  seen.push(problems_line("GET /api/quality/problems?q=WEB-iris-3", as_(session, "GET", "#{api_}/quality/problems?q=WEB-iris-3").send))
+  oak = "9 oak road|SALEM|MA|01970"
+  pick_oak = json.obj([("kind", "address".to_json), ("key", oak.to_json), ("choice", "primary".to_json), ("reason", "she moved, the pharmacy says".to_json)])
+  seen.push(line("POST /api/masters/<Iris>/contacts, the viewer", post_as(viewer_sees, "#{api_}/masters/#{iris}/contacts", pick_oak)))
+  seen.push(line("POST /api/masters/<Iris>/contacts, no reason", post_as(session, "#{api_}/masters/#{iris}/contacts",
+    json.obj([("kind", "address".to_json), ("key", oak.to_json), ("choice", "primary".to_json)]))))
+  seen.push(line("POST /api/masters/<Iris>/contacts, an address she has not", post_as(session, "#{api_}/masters/#{iris}/contacts",
+    json.obj([("kind", "address".to_json), ("key", "2 nowhere lane||00000".to_json), ("choice", "primary".to_json), ("reason", "x".to_json)]))))
+  seen.push(line("POST /api/masters/<Iris>/contacts, a kind there is not", post_as(session, "#{api_}/masters/#{iris}/contacts",
+    json.obj([("kind", "fax".to_json), ("key", oak.to_json), ("choice", "primary".to_json), ("reason", "x".to_json)]))))
+  seen.push(contacts_line("POST /api/masters/<Iris>/contacts, Oak Road the primary", post_as(session, "#{api_}/masters/#{iris}/contacts", pick_oak)))
+  seen.push(line("POST /api/masters/<Iris>/contacts, Oak Road again", post_as(session, "#{api_}/masters/#{iris}/contacts", pick_oak)))
+  seen.push(golden_line("GET /api/masters/<Iris>, the golden address", as_(session, "GET", "#{api_}/masters/#{iris}").send))
+  gone_phone = json.obj([("kind", "phone".to_json), ("key", "2065550142".to_json), ("choice", "outdated".to_json), ("reason", "disconnected, the member says".to_json)])
+  outdated_made = post_as(session, "#{api_}/masters/#{iris}/contacts", gone_phone)
+  seen.push(contacts_line("POST /api/masters/<Iris>/contacts, (206) 555-0142 outdated", outdated_made))
+  seen.push(line("POST /api/masters/<Iris>/contacts, the outdated phone the primary", post_as(session, "#{api_}/masters/#{iris}/contacts",
+    json.obj([("kind", "phone".to_json), ("key", "2065550142".to_json), ("choice", "primary".to_json), ("reason", "x".to_json)]))))
+  gone_id = outdated_made.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("history") }.and_then { |h| h.at(0) }.and_then { |c| c.get("id") }.and_then { |v| v.int }.or(0)
+  seen.push(line("POST /api/masters/<Iris>/contacts/<it>/withdraw, the viewer", post_as(viewer_sees, "#{api_}/masters/#{iris}/contacts/#{gone_id}/withdraw", json.obj([]))))
+  seen.push(contacts_line("POST /api/masters/<Iris>/contacts/<it>/withdraw, restored", post_as(session, "#{api_}/masters/#{iris}/contacts/#{gone_id}/withdraw", json.obj([]))))
+  seen.push(line("POST /api/masters/<Iris>/contacts/<it>/withdraw, again", post_as(session, "#{api_}/masters/#{iris}/contacts/#{gone_id}/withdraw", json.obj([]))))
+  apart = post_as(session, "#{api_}/masters/#{iris}/unmerge", json.obj([("record", "PHR-iris-2".to_json), ("reason", "to see the choice go with it".to_json)]))
+  seen.push(line("POST /api/masters/<Iris>/unmerge, her pharmacy record", apart).slice(0, 120))
+  pharmacy = first_of(apart, "master")
+  seen.push(golden_line("GET /api/masters/<Iris>, without it", as_(session, "GET", "#{api_}/masters/#{iris}").send))
+  seen.push(contacts_line("GET /api/masters/<her pharmacy record's>/contacts", as_(session, "GET", "#{api_}/masters/#{pharmacy}/contacts").send))
+  back = as_(session, "GET", "#{api_}/reviews?limit=200").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("reviews") }
+    .and_then { |rs| rs.items.find { |x| text(x.get("a").or(Json.Null), "id") == "PHR-iris-2" or text(x.get("b").or(Json.Null), "id") == "PHR-iris-2" } }
+    .and_then { |x| x.get("id") }.and_then { |v| v.int }.or(0)
+  seen.push(line("POST /api/reviews/<hers>, merge", post_as(session, "#{api_}/reviews/#{back}", json.obj([("decision", "merge".to_json)]))).slice(0, 120))
+  merged_iris = first_id(as_(session, "GET", "#{api_}/masters?q=iris%20vale").send, "masters", "id")
+  seen.push(golden_line("GET /api/masters/<Iris>, merged back", as_(session, "GET", "#{api_}/masters/#{merged_iris}").send))
+  seen.push(contacts_line("GET /api/masters/<Iris>/contacts, merged back", as_(session, "GET", "#{api_}/masters/#{merged_iris}/contacts").send))
+  # her web record sent again, its phone and email right and no language:
+  # the language it had is kept, and only it is a problem still
+  web_again = json.obj([("source_object_id", "WEB-iris-3".to_json), ("phone", "206 555 0177".to_json), ("email", "iris@example.org".to_json)]
+    + record("Iris", "Vale", "1972-05-06", "1 Elm Street", "Boston", "MA", "02134"))
+  seen.push(corrected_line("PUT /api/records/WEB-iris-3, a phone and email right", as_(session, "PUT", "#{api_}/records/WEB-iris-3").with_body(json.show(web_again), "application/json").send))
+  seen.push(problems_line("GET /api/quality/problems?q=WEB-iris-3&status=open", as_(session, "GET", "#{api_}/quality/problems?q=WEB-iris-3&status=open").send))
+  seen.push(contacts_line("GET /api/masters/<Iris>/contacts, her web record corrected", as_(session, "GET", "#{api_}/masters/#{merged_iris}/contacts").send))
   # nicknames: rules 3 and 4 count one as the same first name; an admin
   # adds a pair, or switches one off, and a viewer only reads them
   seen.push(pairs_line("GET /api/nicknames?q=bob&limit=2", as_(session, "GET", "#{api_}/nicknames?q=bob&limit=2").send))

@@ -22,7 +22,7 @@ import rust.regex
 # `name`, its first and last together
 pub FIELDS = [
   "source_object_id", "name", "first_name", "last_name", "dob", "ssn", "addr_line1", "city", "state", "zip",
-  "mbi", "hicn", "carrier", "account", "group", "member_id",
+  "mbi", "hicn", "carrier", "account", "group", "member_id", "phone", "email", "language",
 ]
 pub CHECKS = ["required", "format", "range", "one_of", "not_one_of"]
 pub SEVERITIES = ["fatal", "warn", "info"]
@@ -31,7 +31,8 @@ pub SEVERITIES = ["fatal", "warn", "info"]
 # them, and `custom`, one written by hand: kept with the rule to say it in a
 # sentence and offer it again; the check and its `expr` are what is asked.
 pub PRESETS = [
-  "required", "date_range", "zip", "ssn", "ssn_issued", "placeholder", "mbi", "hicn", "state", "one_of", "not_one_of", "custom",
+  "required", "date_range", "zip", "ssn", "ssn_issued", "placeholder", "mbi", "hicn", "state", "phone", "email", "language", "one_of", "not_one_of",
+  "custom",
 ]
 
 # What to do about what a rule made from each ready-made check finds, said
@@ -48,6 +49,9 @@ pub PRESET_ADVICE = [
   ("mbi", "Check the member's Medicare card. An MBI is 11 characters, as 1EG4-TE5-MK73, with no S, L, O, I, B or Z."),
   ("hicn", "Check the HICN on the member's older Medicare card: 9 digits and a letter, as 123456789A."),
   ("state", "Use the state's two-letter code, as MA. Check it against the city and ZIP code."),
+  ("phone", "Check the number with the member or the source: a US phone has 10 digits, as (206) 555-0142."),
+  ("email", "Check the address with the member: it has one @ and a domain, as jane.doe@example.com."),
+  ("language", "Use the language's name or code, as Spanish or es. If it is a language the app does not know, accept the problem."),
   ("one_of", "Change the value to one the rule lists, or ask an admin to add it to the list."),
   ("not_one_of", "Ask the source for the real value; if this one is right, accept the problem."),
 ]
@@ -299,7 +303,7 @@ test "what is wrong with a rule":
   assert check(rule("bad pat", "zip", "format", Some("^a"), "warn", "x")).error?
   assert check(rule("p", "zip", "format", Some("^(?!000)"), "warn", "x")).error.map { |e| e.message.contains?("look-around") } == Some(true)
   assert check(rule("r", "dob", "range", Some("1900..today"), "warn", "x")).error.map { |e| e.message } == Some("`1900` is not a date: write it 1900-01-01, or `today`")
-  assert check(rule("f", "email", "required", None, "warn", "x")).error?
+  assert check(rule("f", "fax", "required", None, "warn", "x")).error?
   assert check(rule("ok", "mbi", "format", Some("^[1-9][A-Z0-9]{10}$"), "warn", "an MBI")).ok?
   assert check(rule("l", "state", "one_of", Some(" , "), "warn", "x")).error.map { |e| e.message.starts_with?("a list rule needs its values") } == Some(true)
   assert check(rule("l", "state", "not_one_of", Some("XX, YY"), "warn", "x")).ok?

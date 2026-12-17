@@ -49,6 +49,9 @@ FIELDS = [
   ("account", ["account_id", "account", "account_number"]),
   ("group", ["group_id", "group", "group_number"]),
   ("member_id", ["member_id", "member", "subscriber_id"]),
+  ("phone", ["phone", "phone_number", "telephone", "tel", "mobile", "cell", "home_phone"]),
+  ("email", ["email", "email_address", "e_mail", "mail"]),
+  ("language", ["language", "preferred_language", "primary_language", "lang", "spoken_language"]),
 ]
 
 # Which column of a file goes to each of Verity's: a column's name, or none.
@@ -68,11 +71,15 @@ pub struct Mapping:
   account: Str?
   group: Str?
   member_id: Str?
+  phone: Str?
+  email: Str?
+  language: Str?
 
   def columns -> [(Str, Str?)] = [
     ("source_object_id", source_object_id), ("first_name", first_name), ("last_name", last_name), ("dob", dob), ("ssn", ssn),
     ("addr_line1", addr_line1), ("city", city), ("state", state), ("zip", zip),
     ("mbi", mbi), ("hicn", hicn), ("carrier", carrier), ("account", account), ("group", group), ("member_id", member_id),
+    ("phone", phone), ("email", email), ("language", language),
   ]
 
 # "First Name" and "first-name" as "first_name"
@@ -92,6 +99,7 @@ pub def suggest(header: [Str]) -> Mapping:
     source_object_id: found["source_object_id"], first_name: found["first_name"], last_name: found["last_name"],
     dob: found["dob"], ssn: found["ssn"], addr_line1: found["addr_line1"], city: found["city"], state: found["state"], zip: found["zip"],
     mbi: found["mbi"], hicn: found["hicn"], carrier: found["carrier"], account: found["account"], group: found["group"], member_id: found["member_id"],
+    phone: found["phone"], email: found["email"], language: found["language"],
   )
 
 # ---- an upload, before it is a batch
@@ -243,6 +251,10 @@ struct Tally:
 def id_cell(row: [Str], at: {Str: Int}, field: Str) -> Str? =
   at[field].and_then { |i| row[i] }.and_then { |v| if v.trim.empty?: None else: Some(v.trim) }
 
+# a row's way to reach the member: `None` for a column the file has not, so
+# that an update keeps what the record has; "" for one it has, empty
+def contact_cell(row: [Str], at: {Str: Int}, field: Str) -> Str? = at[field].map { |i| row[i].or("").trim }
+
 # a row's field for one of Verity's columns, "" for one not mapped
 def cell(row: [Str], at: {Str: Int}, field: Str) -> Str = at[field].and_then { |i| row[i] }.or("")
 
@@ -309,6 +321,7 @@ def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, fr
       dob: cell(row, at, "dob"), addr_line1: cell(row, at, "addr_line1"), city: cell(row, at, "city"), state: cell(row, at, "state"), zip: cell(row, at, "zip"),
       mbi: id_cell(row, at, "mbi"), hicn: id_cell(row, at, "hicn"), carrier: id_cell(row, at, "carrier"), account: id_cell(row, at, "account"),
       group: id_cell(row, at, "group"), member_id: id_cell(row, at, "member_id"),
+      phone: contact_cell(row, at, "phone"), email: contact_cell(row, at, "email"), language: contact_cell(row, at, "language"),
     )
     ssn = cell(row, at, "ssn")
     hash = normalize.ssn_hash(ssn, person.salt())
