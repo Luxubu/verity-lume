@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ChevronRight, Circle, FileUp, Gauge, GitMerge, History, KeyRound, Layers, Lock, Merge, Scale, ShieldAlert, LayoutDashboard, LogOut, Menu, ScrollText, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
+import { AlertTriangle, BookA, ChevronRight, Circle, FileUp, Gauge, GitMerge, History, KeyRound, Layers, Lock, Merge, Scale, ShieldAlert, LayoutDashboard, LogOut, Menu, ScrollText, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
 import { useSession } from '../auth'
 import { RoleChip } from '../pages/Admin'
 import { api } from '../api/client'
@@ -13,6 +13,7 @@ const LABELS: Record<string, string> = {
   reviews: 'Review queue',
   history: 'Decisions',
   merges: 'Merge history',
+  nicknames: 'Nicknames',
   match: 'Match a record',
   add: 'Add a record',
   load: 'Load a file',
@@ -121,6 +122,7 @@ export default function Layout() {
           <NavItem to="/reviews" icon={<GitMerge className="w-4 h-4" />} label="Review queue" badge={summary?.open_reviews} />
           <NavItem to="/history" icon={<History className="w-4 h-4" />} label="Decisions" />
           <NavItem to="/merges" icon={<Merge className="w-4 h-4" />} label="Merge history" />
+          <NavItem to="/nicknames" icon={<BookA className="w-4 h-4" />} label="Nicknames" />
           <NavSection label="Records" />
           <NavItem to="/match" icon={<Search className="w-4 h-4" />} label="Match a record" />
           <NavItem to="/add" icon={<UserPlus className="w-4 h-4" />} label="Add a record" />

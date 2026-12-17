@@ -22,6 +22,8 @@ import quality
 import quality.Record
 import log
 import feed
+import nickname
+import nickname.Nicknames
 
 # where uploads are kept, each in a folder of its own
 UPLOADS = "uploads"
@@ -275,6 +277,8 @@ def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, fr
     for_review: so_far.int("for_review")?, quarantined: so_far.int("quarantined")?, noted: so_far.int("noted")?,
   )
   rules = dq.ready(dq.rules(db)?)?
+  # the nicknames, read once for the batch: a change applies to the next one
+  nicks = nickname.load(db)?
   for got in csv.each(path):
     (line, row) = got?
     if header.empty?:
@@ -296,7 +300,7 @@ def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, fr
     ssn = cell(row, at, "ssn")
     hash = normalize.ssn_hash(ssn, person.salt())
     found = if row.len != header.len: [quality.misshapen(row.len, header.len)] else: quality.judge(rules, r, ssn, source)
-    kept = db.transaction { |tx| keep_row(tx, batch, reader, line, r, hash, found, source, t) }?
+    kept = db.transaction { |tx| keep_row(tx, batch, reader, line, r, hash, found, source, t, nicks) }?
     match kept:
       Some(n) -> t = n
       None -> return Ok(false)
@@ -308,7 +312,7 @@ def read(db: Db, batch: Int, reader: Str, path: Str, source: Str, m: Mapping, fr
 # kept. The batch is held first, so its rows are kept one at a time; `None`
 # where another reads it now. What was found in the row is kept with the
 # record, or with the row held, and an id a rule found wrong is set aside.
-def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, found: [Finding], source: Str, t: Tally) -> Tally? or Error:
+def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, found: [Finding], source: Str, t: Tally, nicks: Nicknames) -> Tally? or Error:
   b = tx.query_one("SELECT reader FROM mdm.batch WHERE id = $1 FOR UPDATE", [batch.sql])?
   return Ok(None) if b.opt_str("reader")? != Some(reader)
   var n = Tally(rows: t.rows + 1, merged: t.merged, new_masters: t.new_masters, for_review: t.for_review, quarantined: t.quarantined, noted: t.noted)
@@ -321,7 +325,7 @@ def keep_row(tx: Db, batch: Int, reader: Str, line: Int, r: Record, hash: Str?, 
     n.quarantined += 1
   else:
     (p, aside) = quality.set_aside(quality.person_of(r, hash), found)
-    match store.add_in(tx, p, "batch #{batch}", true):
+    match store.add_in(tx, p, "batch #{batch}", true, nicks):
       Ok(a) ->
         quality.note_aside(tx, p.id, aside)?
         quality.keep(tx, found, Some(p.id), None, Some(batch), source, aside)?
@@ -442,7 +446,7 @@ pub def fix(db: Db, id: Int, r: Record, ssn: Str?, by: Str) -> store.Added or Er
     why = quality.held(found)
     return Error(why.join("; ")) if not why.empty?
     (p, aside) = quality.set_aside(quality.person_of(r, hash), found)
-    a = store.add_in(tx, p, by, true)?
+    a = store.add_in(tx, p, by, true, nickname.load(tx)?)?
     quality.note_aside(tx, p.id, aside)?
     quality.keep(tx, found, Some(p.id), None, Some(row.int("batch_id")?), source, aside)?
     col = if a.kind == "merged": "merged" elif a.kind == "new": "new_masters" else: "for_review"

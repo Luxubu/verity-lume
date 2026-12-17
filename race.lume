@@ -36,10 +36,15 @@ def word(n: Int) -> Str:
   out.capitalize
 
 # A record of person `n`: with an SSN, a rule merges another of them alone.
-# Without one, the first name is a letter off: two such merge by their
-# address (rule 6), and one beside a record with the SSN goes to a steward
-# (rule 16).
+# Without one, the first name is a letter off, and nothing joins it to one
+# with the SSN.
 def person(id: Str, n: Int, ssn: Bool) -> Json = living(id, n, ssn, "Oak St")
+
+# The same, on one carrier's account with a member id of its own: one beside
+# a record with the SSN, its first name a letter off, goes to a steward
+# (rule 15).
+def on_plan(id: Str, n: Int, ssn: Bool) -> Json =
+  json.obj(living(id, n, ssn, "Oak St").pairs + [("carrier", "HCP".to_json), ("account", "A#{n}".to_json), ("member_id", "M-#{id}".to_json)])
 
 # the same, living on `street`
 def living(id: Str, n: Int, ssn: Bool, street: Str) -> Json:
@@ -190,8 +195,8 @@ async def cases(db: Db, api: Str, password: Str) -> [Str] or Error:
     for n in 1..10:
       m = if decisions.at(1) == "merge": 300 + n else: 400 + n
       (a, b) = ("RX-#{m}", "RY-#{m}")
-      _ = post(session, records, person(a, m, true))
-      _ = post(session, records, person(b, m, false))
+      _ = post(session, records, on_plan(a, m, true))
+      _ = post(session, records, on_plan(b, m, false))
       rv = review_of(db, a, b)?.or_error("no review between #{a} and #{b}")?
       rounds.push(await together(session, decisions.map { |d| ("#{api}/reviews/#{rv}", json.obj([("decision", d.to_json), ("reason", "the race test".to_json)])) }.to_list))
     twice = count(db, "SELECT count(*)::int AS n FROM (SELECT review_id FROM mdm.merge_event WHERE kind = 'steward' GROUP BY 1 HAVING count(*) > 1) x", [])?
@@ -211,8 +216,8 @@ async def cases(db: Db, api: Str, password: Str) -> [Str] or Error:
   var together_after = 0
   for n in 1..10:
     m = 500 + n
-    _ = post(session, records, person("RD-#{m}", m, false))
-    first = person("RT-#{m}", m, true)
+    _ = post(session, records, on_plan("RD-#{m}", m, false))
+    first = on_plan("RT-#{m}", m, true)
     _ = post(session, records, first)
     rv = review_of(db, "RD-#{m}", "RT-#{m}")?.or_error("no review for RT-#{m}")?
     rounds.push(await together(session, [

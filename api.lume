@@ -103,6 +103,7 @@ import crypto
 import sso
 import sso.Sso
 import findings
+import nickname
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -120,6 +121,17 @@ struct TryIn:
 
 struct PreviewIn:
   rule: DqRule
+
+# a nickname an admin adds: a full name and a name it goes by
+struct NewNickname:
+  full_name: Str
+  nickname: Str
+  note: Str?
+
+# a nickname switched on or off, and why
+struct NicknameSwitch:
+  active: Bool
+  note: Str?
 
 # a user added: with a password, or, with none, to sign in through single
 # sign-on alone
@@ -231,8 +243,12 @@ def tree_json(t: store.Tree) -> Json =
 
 def round3(f: Float) -> Float = (f * 1000.0).round / 1000.0
 
-def review_json(r: store.Review) -> Json =
+# A review, and whether its first names are a name and one it goes by:
+# `{"full": "thomas", "nick": "tom"}`, or null.
+def review_json(r: store.Review, nicks: nickname.Nicknames) -> Json =
   json.obj([
+    ("nickname", r.a.first_name.and_then { |x| r.b.first_name.and_then { |y| nicks.which(x, y) } }
+      .map { |f, n| json.obj([("full", f.to_json), ("nick", n.to_json)]) }.to_json),
     ("id", r.id.to_json), ("rule", r.rule.to_json), ("score", round3(r.score).to_json),
     ("a", person_json(r.a)), ("b", person_json(r.b)), ("master_a", r.ma.to_json), ("master_b", r.mb.to_json),
     ("likelihood", r.weighed.map { |w| round3(w.likelihood) }.to_json),
@@ -287,7 +303,7 @@ def add_record(db: Db, r: RecordIn, id: Str, by: Str) -> http.Reply:
     ]))
   (p, aside) = quality.set_aside(incoming(r, id), found)
   added = db.transaction do |tx|
-    a = store.add_in(tx, p, by, false)?
+    a = store.add_in(tx, p, by, false, nickname.load(tx)?)?
     quality.note_aside(tx, p.id, aside)?
     quality.keep(tx, found, Some(p.id), None, None, source_of(id), aside)?
     Ok(a)
@@ -304,9 +320,10 @@ def match_record(db: Db, r: RecordIn) -> Json or Error:
   (p, aside) = quality.set_aside(incoming(r, "incoming"), seen)
   keys = p.block_keys
   found = store.candidates(db, keys)?
+  nicks = nickname.load(db)?
   var scored: [(Str, Int, Pass)] = []
   for c, m in found:
-    match rules.best(p, c):
+    match rules.best_with(p, c, nicks):
       Some(v) -> scored.push((c.id, m, v))
       None -> ()
   best = scored.sort_by { |id, _, v| (if v.matched: 0 else: 1, -v.score, id) }.take(5)
@@ -606,6 +623,26 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
             Error(e) -> problem(400, e.message)
     ("GET", ["survivorship"]) -> ok_json(survivorship(db))
     ("GET", ["dq-rules"]) -> ok_json(dq.kept(db).map(rules_json))
+    ("GET", ["nicknames"]) -> ok_json(nicknames_json(db, req))
+    ("POST", ["nicknames"]) ->
+      return denied(u, "only an admin keeps the nicknames") if not u.role.may_admin?
+      match req.json.and_then { |d| NewNickname.from_json(d) }:
+        Error(e) -> problem(400, e.message)
+        Ok(n) ->
+          match nickname.add(db, n.full_name, n.nickname, n.note.and_then { |v| if v.trim.empty?: None else: Some(v.trim) }, u.username):
+            Ok(p) -> http.reply_json(201, p.to_json)
+            Error(e) -> problem(if e.message.contains?("already"): 409 else: 400, e.message)
+    ("PUT", ["nicknames", id]) ->
+      return denied(u, "only an admin keeps the nicknames") if not u.role.may_admin?
+      match (id.to_int, req.json.and_then { |d| NicknameSwitch.from_json(d) }):
+        (Error(_), _) -> problem(404, "no nickname #{id}")
+        (_, Error(e)) -> problem(400, e.message)
+        (Ok(n), Ok(s)) ->
+          match nickname.switch(db, n, s.active, s.note.and_then { |v| if v.trim.empty?: None else: Some(v.trim) }, u.username):
+            Ok(Some(p)) -> http.reply_json(200, p.to_json)
+            Ok(None) -> problem(404, "no nickname #{id}")
+            Error(e) -> problem(500, e.message)
+    (_, ["nicknames"] | ["nicknames", _]) -> problem(405, "#{req.method} is not one of this path's methods")
     ("GET", ["events"]) -> ok_json(changes(db, req))
     ("POST", ["events", "ticket"]) ->
       match auth.ticket(db, u):
@@ -718,7 +755,10 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
     ("GET", ["reviews"]) ->
       order = if http.value(req.params.or([]), "order") == Some("unlikeliest"): store.Order.Unlikeliest else: store.Order.Likeliest
       page = store.reviews(db, number(req, "limit", 20, 100).max(1), number(req, "offset", 0, 1000000), order)
-      ok_json(page.map { |rs, total| json.obj([("total", total.to_json), ("reviews", rs.map(review_json).to_list.to_json)]) })
+      nicks = match nickname.load(db):
+        Ok(n) -> n
+        Error(e) -> return problem(500, e.message)
+      ok_json(page.map { |rs, total| json.obj([("total", total.to_json), ("reviews", rs.map { |r| review_json(r, nicks) }.to_list.to_json)]) })
     ("POST", ["reviews", id]) ->
       match (id.to_int, req.json.and_then { |d| Decide.from_json(d) }):
         (Error(_), _) -> problem(404, "no review #{id}")
@@ -743,6 +783,16 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
     ("GET", ["quality", "rules"]) -> ok_json(findings.found_rules(db).map { |rs| rs.to_json })
     (_, ["masters"] | ["records"] | ["reviews"] | ["match"] | ["merges"] | ["merges", "rules"] | ["quality", "summary"] | ["quality", "problems"] | ["quality", "rules"] | ["quality", "recheck"]) -> problem(405, "#{req.method} is not one of this path's methods")
     _ -> problem(404, "no such API: #{req.method} #{req.path}")
+
+# The nicknames whose full name or nickname begins with `q`, a page of
+# them, and how many there are.
+def nicknames_json(db: Db, req: http.Incoming) -> Json or Error:
+  (pairs, total) = nickname.search(db, given(req, "q").or(""), number(req, "limit", 50, 500).max(1), number(req, "offset", 0, 1000000))?
+  (all, on, admin) = nickname.counts(db)?
+  Ok(json.obj([
+    ("total", total.to_json), ("pairs", pairs.to_json),
+    ("counts", json.obj([("pairs", all.to_json), ("on", on.to_json), ("added_by_admins", admin.to_json)])),
+  ]))
 
 # The policy set, and the sources there are to rank.
 def survivorship(db: Db) -> Json or Error =

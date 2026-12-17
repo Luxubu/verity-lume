@@ -37,24 +37,24 @@ The sources, in the order they are loaded, and what each shows:
   and a typo in the name: a steward decides (rule 15). ZIP codes lost
   their leading zero in a spreadsheet: they get it back, noted as fixed.
 - PHARMACY, in capitals, merges by the carrier, member id and both names
-  (rule 10). A Bill for a William, a Jim, a Tom go to a steward (rule 16);
-  a member who married and took a new last name merges by the address
-  (rule 6).
+  (rule 10); a member who married and took a new last name merges by the
+  address (rule 6).
 - MEDICARE, from CMS, merges by the MBI (rule 4), a name spelt a little
   differently or not; the two keyed wrong at enrollment merge by the
   address (rule 6).
 - LEGACY_MA, the plan's older Medicare system, merges by the HICN, the
   number before the MBI (rule 11), whatever address it has kept.
-- EHR, a clinic's records, merges by the SSN (rule 3); a record without
-  one merges by the address (rules 6 and 7). A father and son
-  with one name and address go to a steward. Patients who are not members
+- EHR, a clinic's records, merges by the SSN (rule 3), a Bill for a
+  William, a Jim, a Tom and a Mike too: the nickname table says they are one
+  first name; a record without an SSN merges by the address (rules 6 and 7).
+  A father and son with one name and address stay apart: their birth dates
+  and SSNs differ, and no rule joins them. Patients who are not members
   are masters of their own; three rows cannot be read and are held.
 - PORTAL, the members' website, has no ids at all: each sign-up merges by
   its address (rule 6), and one exported without its id is held.
 
-Then `load` decides a few reviews, as a steward would: it merges four
-(three reissued cards and a Bill), keeps the twins and the father and son
-apart, and undoes the merge of a portal sign-up. A master's *Merge tree*
+Then `load` decides a few reviews, as a steward would: it merges the
+three reissued cards, keeps the twins apart, and undoes the merge of a portal sign-up. A master's *Merge tree*
 then shows records from up to seven sources, merged by six rules, a
 steward's merge, and an undo.
 """
@@ -123,8 +123,8 @@ SOUNDS_LIKE = {
     "Steven": "Stephen", "Jeffrey": "Jeffery",
 }
 
-# What a member goes by: within four edits of the name, so rule 16, a
-# steward's, still finds the two alike.
+# What a member goes by: each pair is in the nickname table, so rule 3
+# merges the clinic's record by the SSN.
 NICKNAMES = {"William": "Bill", "James": "Jim", "Thomas": "Tom", "Michael": "Mike", "Susan": "Sue", "Daniel": "Dan"}
 
 # A typo that keeps the first letter, one edit away: rule 15's "close but
@@ -406,8 +406,7 @@ def mark_cases(g):
                 p["cases"].add(case)
                 break
 
-    rename("nickname-pharmacy", ["William", "James", "Thomas"])
-    rename("nickname-portal", ["Michael", "Susan"])
+    rename("nickname-ehr", ["William", "James", "Thomas", "Michael"])
     rename("typo-claims", list(TYPOS), pool=[p for p in adults if not p["mbi"]])
     # some names that sound alike, for rules 3 and 4 to merge
     rename("sounds-like", list(SOUNDS_LIKE)[:8], pool=medicare)
@@ -482,20 +481,15 @@ def rows_for(g):
                                   "reason": f"Same person: a new card and member id, and {first} is a typo for {p['first']} (demo)"})
 
         # PHARMACY: capitals, US dates, no account or group
-        if show or "nickname-pharmacy" in c or "married" in c or (not p.get("minor") and r.random() < 0.5) or r.random() < 0.2:
+        if show or "married" in c or (not p.get("minor") and r.random() < 0.5) or r.random() < 0.2:
             first, last = p["first"], p["last"]
-            if "nickname-pharmacy" in c:
-                first = NICKNAMES[first]
             if "married" in c:
                 last = p["new_last"]
-            with_address = show or "nickname-pharmacy" in c or "married" in c or r.random() < 0.7
+            with_address = show or "married" in c or r.random() < 0.7
             rows["PHARMACY"].append([g.record_id("RX", 7), first.upper(), last.upper(), us(p["dob"]), m["carrier"], m["id"],
                                      p["street"].upper() if with_address else "", city.upper() if with_address else "",
                                      state if with_address else "", zip_ if with_address else ""])
             rid = f"PHARMACY-{rows['PHARMACY'][-1][0]}"
-            if "nickname-pharmacy" in c and first == "Bill":
-                decisions.append({"merge": rid, "who": f"{p['first']} {p['last']}",
-                                  "reason": "Same person: Bill is short for William, with the same birth date and address (demo)"})
             if "married" in c:
                 decisions.append({"merge": rid, "who": f"{p['first']} {p['last']}",
                                   "reason": f"Same person: she married, and the pharmacy has her new last name, {last.title()} (demo)"})
@@ -518,9 +512,10 @@ def rows_for(g):
 
         # EHR: the clinic's patients
         sounds = "sounds-like" in c and not p["mbi"]
-        if show or sounds or "second-mrn" in c or "twin" in c or "father" in c or r.random() < 0.55:
-            first = SOUNDS_LIKE[p["first"]] if sounds else p["first"]
-            sure = show or sounds or "second-mrn" in c or "twin" in c or "father" in c
+        nick = "nickname-ehr" in c
+        if show or sounds or nick or "second-mrn" in c or "twin" in c or "father" in c or r.random() < 0.55:
+            first = SOUNDS_LIKE[p["first"]] if sounds else NICKNAMES[p["first"]] if nick else p["first"]
+            sure = show or sounds or nick or "second-mrn" in c or "twin" in c or "father" in c
             ssn = "" if (not sure and r.random() < 0.13) else p["ssn"]
             rows["EHR"].append([g.record_id("MRN", 6), first, p["last"], us(p["dob"]), ssn,
                                 street_variant(g, p["street"]), city, state, zip_])
@@ -529,8 +524,8 @@ def rows_for(g):
                                     p["street"], city, state, zip_])
 
         # PORTAL: adults who signed up
-        if show or "nickname-portal" in c or (not p.get("minor") and r.random() < 0.07):
-            first = NICKNAMES[p["first"]] if "nickname-portal" in c else p["first"]
+        if show or (not p.get("minor") and r.random() < 0.07):
+            first = p["first"]
             rows["PORTAL"].append([g.record_id("U", 6), first, p["last"], p["dob"].isoformat(),
                                    street_variant(g, p["street"]), city, state, zip_])
             if show and p["showcase"] <= 6:
@@ -563,12 +558,9 @@ def rows_for(g):
     rows["PORTAL"].append(["", p["first"], p["last"], p["dob"].isoformat(), p["street"], city, state, zip_])
     held.append(f"PORTAL, {p['first']} {p['last']}: no id")
 
-    # the twins, and the father and son, kept apart
+    # the twins kept apart
     twin = next(p for p in g.people if p["first"] == "Evan" and "twin" in p["cases"])
     decisions.append({"separate": f"ENROLLMENT-{twin['member']['id']}", "who": "Ethan and Evan Brooks, twins"})
-    jr = next(p for p in g.people if "junior" in p["cases"])
-    jr_row = next(row for row in rows["EHR"] if row[1] == "Robert" and row[2] == "Hale" and row[3] == us(jr["dob"]))
-    decisions.append({"separate": f"EHR-{jr_row[0]}", "who": "Robert Hale and Robert Hale Jr., father and son"})
     # and the first portal merge undone
     first = next(d for d in decisions if d.get("showcase") == 1)
     decisions.append({"undo": first["merge"], "who": first["who"],

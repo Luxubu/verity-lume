@@ -248,6 +248,25 @@ def match_line(what: Str, r: http.Response or Error) -> Str:
     None -> line(what, r)
 
 def num(j: Json, key: Str) -> Int = j.get(key).and_then { |v| v.int }.or(0)
+
+# A nickname pair's answer, without the time it changed.
+def pair_text(j: Json) -> Str =
+  "#{j.get("full_name").and_then { |v| v.str }.or("?")} -> #{j.get("nickname").and_then { |v| v.str }.or("?")}, #{j.get("source").and_then { |v| v.str }.or("?")}, on #{j.get("active").map { |v| json.show(v) }.or("?")}, note #{j.get("note").map { |v| json.show(v) }.or("?")}, by #{j.get("created_by").and_then { |v| v.str }.or("?")} / #{j.get("updated_by").and_then { |v| v.str }.or("?")}"
+
+def pair_line(what: Str, r: http.Response or Error) -> Str:
+  match r:
+    Ok(resp) ->
+      match resp.json.ok:
+        Some(j) -> j.get("full_name").map { |_| "#{what}\n  -> #{resp.status} #{pair_text(j)}" }.or(line(what, r))
+        None -> line(what, r)
+    Error(_) -> line(what, r)
+
+def pairs_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| x.json.ok }:
+    Some(j) ->
+      pairs = j.get("pairs").map { |ps| ps.items.map { |p| pair_text(p) }.to_list }.or([]).join("; ")
+      "#{what}\n  -> #{num(j, "total")} in all: #{pairs}"
+    None -> line(what, r)
 def text(j: Json, key: Str) -> Str = j.get(key).and_then { |v| v.str }.or("-")
 
 # The quality overview's answer, a line for each part: how things stand, each
@@ -837,6 +856,26 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(post_as(session, "#{api_}/quality/recheck", json.obj([])).map { |r| "POST /api/quality/recheck\n  -> #{r.status}" }.or("POST /api/quality/recheck\n  -> no answer"))
   seen.push("the records checked again\n" + await rechecked(session, api_))
   seen.push(quality_line("GET /api/quality/summary, checked again", as_(session, "GET", "#{api_}/quality/summary").send))
+  # nicknames: rules 3 and 4 count one as the same first name; an admin
+  # adds a pair, or switches one off, and a viewer only reads them
+  seen.push(pairs_line("GET /api/nicknames?q=bob&limit=2", as_(session, "GET", "#{api_}/nicknames?q=bob&limit=2").send))
+  quen = json.obj([("full_name", "Quentavious".to_json), ("nickname", " Quen ".to_json), ("note", "a member's own name".to_json)])
+  seen.push(line("POST /api/nicknames, the viewer", post_as(viewer_sees, "#{api_}/nicknames", quen)))
+  added = post_as(session, "#{api_}/nicknames", quen)
+  seen.push(pair_line("POST /api/nicknames, Quentavious and Quen", added))
+  seen.push(line("POST /api/nicknames, again", post_as(session, "#{api_}/nicknames", quen)))
+  seen.push(line("POST /api/nicknames, a name with itself", post_as(session, "#{api_}/nicknames", json.obj([("full_name", "Ann".to_json), ("nickname", "ann".to_json)]))))
+  quen_id = added.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("id") }.and_then { |v| v.int }.or(0)
+  for id, first, ssn_ in [("PORTAL-nick-1", "Quentavious", "512-34-6701"), ("PORTAL-nick-2", "Quen", "512-34-6701"), ("PORTAL-nick-3", "Robert", "512-34-6702"), ("PORTAL-nick-4", "Bob", "512-34-6702")]:
+    seen.push(line("POST /api/records, #{first} with SSN …#{ssn_.slice(9, 2)}",
+      post_as(session, "#{api_}/records", json.obj([("source_object_id", id.to_json), ("ssn", ssn_.to_json)] + record(first, "Okonkwo", "1961-07-08", "", "", "", "")))).slice(0, 200))
+  seen.push(line("PUT /api/nicknames/<Quen>, the viewer", as_(viewer_sees, "PUT", "#{api_}/nicknames/#{quen_id}").with_body(json.show(json.obj([("active", false.to_json)])), "application/json").send))
+  seen.push(pair_line("PUT /api/nicknames/<Quen>, switched off", as_(session, "PUT", "#{api_}/nicknames/#{quen_id}")
+    .with_body(json.show(json.obj([("active", false.to_json), ("note", "not this member's".to_json)])), "application/json").send))
+  for id, first in [("PORTAL-nick-5", "Quentavious"), ("PORTAL-nick-6", "Quen")]:
+    seen.push(line("POST /api/records, #{first} with SSN …03, the pair off",
+      post_as(session, "#{api_}/records", json.obj([("source_object_id", id.to_json), ("ssn", "512-34-6703".to_json)] + record(first, "Okonkwo", "1961-07-08", "", "", "", "")))).slice(0, 200))
+  seen.push(line("PUT /api/nicknames/999999", as_(session, "PUT", "#{api_}/nicknames/999999").with_body(json.show(json.obj([("active", true.to_json)])), "application/json").send))
   for path in ["/", "/masters/1", "/reviews", "/audit", "/merges"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")

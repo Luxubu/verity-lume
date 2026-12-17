@@ -9,6 +9,8 @@ import postgres.Row
 import person
 import person.Person
 import rules
+import nickname
+import nickname.Nicknames
 import cluster
 import cluster.Scored
 import pairs
@@ -421,7 +423,7 @@ pub async def load(db: Db, c: Checked, file: Str) -> Loaded or Error:
   # and the masters kept, on a connection of its own
   block_index = spawn: db.batch(BLOCK_INDEX)
   t = took("block keys kept", t, [("keys", keys)])
-  judged = judge(c.people, order, tagged)
+  judged = judge(c.people, order, tagged, nickname.load(db)?)
   t = took("pairs found and judged", t, [("pairs", judged.pairs), ("matched", judged.scored.len)])
   # what one person's records have in common, learned from the pairs found
   model = triage.train(judged.patterns, judged.merged, judged.apart, triage.chance(c.people, CHANCE_PAIRS))
@@ -604,7 +606,7 @@ struct Judged:
 # `people`. `order` is every record's place, in the order of their ids; the
 # pairs are judged in that order, the first record of a pair before the
 # second, as the plan wants them.
-def judge(people: [Person], order: [Int], tagged: [(Int, Int)]) -> Judged:
+def judge(people: [Person], order: [Int], tagged: [(Int, Int)], nicks: Nicknames) -> Judged:
   # how each record sounds, once, and not for every pair it is in
   var t = Time.now_ms
   sounds = people.map { |p| rules.sound(p) }.to_list
@@ -626,7 +628,7 @@ def judge(people: [Person], order: [Int], tagged: [(Int, Int)]) -> Judged:
       pa = people.at(ia)
       sa = sounds.at(ia)
     ib = order.at(pairs.second(packed))
-    c = rules.compare_sounded(pa, sa, people.at(ib), sounds.at(ib))
+    c = rules.compare_sounded(pa, sa, people.at(ib), sounds.at(ib), nicks)
     pattern = triage.pattern(c, pa, people.at(ib))
     patterns[pattern] = patterns[pattern].or(0) + 1
     verdict = match rules.bulk_compared(c):
@@ -682,11 +684,11 @@ pub struct Added:
 # a batch is judged as Verity's batches are (`rules.bulk`), a record sent
 # alone by its score (`rules.best`), as Verity's API does.
 pub def add(db: Db, p: Person, by: Str, in_batch: Bool) -> Added or Error =
-  db.transaction { |tx| add_in(tx, p, by, in_batch) }
+  db.transaction { |tx| add_in(tx, p, by, in_batch, nickname.load(tx)?) }
 
 # The same, in a transaction the caller keeps: a batch's row with its
 # count, a row of quarantine fixed with its state.
-pub def add_in(tx: Db, p: Person, by: Str, in_batch: Bool) -> Added or Error:
+pub def add_in(tx: Db, p: Person, by: Str, in_batch: Bool, nicks: Nicknames) -> Added or Error:
   # Records that share a key, or an id, are added one at a time, as
   # Verity's staging worker adds them: two of one person sent together
   # would each find no other, and be two masters with no review.
@@ -696,7 +698,7 @@ pub def add_in(tx: Db, p: Person, by: Str, in_batch: Bool) -> Added or Error:
   found = candidates(tx, p.block_keys)?
   var scored: [(Person, Int, rules.Pass)] = []
   for c, m in found:
-    match if in_batch: rules.bulk(p, c) else: rules.best(p, c):
+    match if in_batch: rules.bulk_with(p, c, nicks) else: rules.best_with(p, c, nicks):
       Some(v) if v.matched -> scored.push((c, m, v))
       _ -> ()
   # the strongest rule that merges, an id before an address; then the score
@@ -1214,7 +1216,7 @@ pub def unmerge(db: Db, master: Int, part: Part, by: Str, reason: Str?) -> Undon
 def likeness(db: Db, a: Str, b: Str) -> (Str, Float) or Error:
   pa = find(db, a)?.or_error("no record #{a}")?
   pb = find(db, b)?.or_error("no record #{b}")?
-  Ok(rules.best(pa, pb).map { |p| (p.rule, p.score) }.or(("undone", 0.0)))
+  Ok(rules.best_with(pa, pb, nickname.load(db)?).map { |p| (p.rule, p.score) }.or(("undone", 0.0)))
 
 def merged(id: Int, kind: Str, kept: Int, gone: Int?, records: [Str], reverses: Int?) -> MergeEvent =
   MergeEvent(id: id, kind: kind, kept: kept, gone: gone, records: records, rule: None, score: None, review: None, by: "t", at_ms: 0, reverses: reverses, reversed_by: None, reason: None)

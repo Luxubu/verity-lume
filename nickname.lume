@@ -1,0 +1,158 @@
+# nickname.lume — the names a first name goes by: Robert and Bob, William
+# and Bill. Rules 3 and 4 count a nickname as the same first name (a part
+# with `nicknames`, rules.lume), so Bob and Robert with one SSN, or one MBI,
+# and one birth date are merged; no other rule does.
+#
+# The pairs are kept in mdm_config.name_nickname (migrations/018), seeded
+# from an open list (data/nicknames) and changed by admins: a pair added, or
+# switched off or on; none is deleted. Two first names are nicknames of each
+# other when a pair that is on links them, either way round. Only so: Bob
+# and Rob, both short for Robert, are not linked to each other, and "al",
+# short for Albert and for Alfred, links neither to the other.
+#
+# The pairs are read from the database for each record matched, or once for
+# a load or a batch, so a change applies to what is matched after it; what
+# was merged before is left as it is.
+
+import fuzzy
+import postgres
+import postgres.Db
+import postgres.Row
+
+pub struct Nicknames:
+  # "full|nick" for each pair that is on
+  linked: {Str: Bool}
+  count: Int
+
+  # Whether two first names, as a record keeps them, are a name and one it
+  # goes by, either way round.
+  def links(x: Str, y: Str) -> Bool:
+    return false if count == 0
+    (a, b) = (fold(x), fold(y))
+    a != b and (linked[key(a, b)] != None or linked[key(b, a)] != None)
+
+  # Which of the two is the full name: `Some((full, nick))`.
+  def which(x: Str, y: Str) -> (Str, Str)?:
+    (a, b) = (fold(x), fold(y))
+    if linked[key(a, b)] != None:
+      Some((a, b))
+    elif linked[key(b, a)] != None:
+      Some((b, a))
+    else:
+      None
+
+def key(full: Str, nick: Str) -> Str = "#{full}|#{nick}"
+
+# A name as the list keeps it: lowercase, its accents gone, its spaces one.
+pub def fold(s: Str) -> Str:
+  plain = fuzzy.fold(s.trim).downcase
+  one: Str = rust:
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+  one
+
+# Whether a name may be kept: letters, with an apostrophe, a hyphen or a
+# space between them.
+pub def well_formed(s: Str) -> Bool:
+  ok: Bool = rust:
+    {
+      let b = s.as_bytes();
+      b.len() >= 2 && b[0].is_ascii_lowercase() && b[b.len() - 1].is_ascii_lowercase()
+        && b.iter().all(|c| c.is_ascii_lowercase() || *c == b'\'' || *c == b'-' || *c == b' ')
+    }
+  ok
+
+pub def of(pairs: [(Str, Str)]) -> Nicknames:
+  var linked: {Str: Bool} = {}
+  for full, nick in pairs:
+    linked[key(fold(full), fold(nick))] = true
+  Nicknames(linked: linked, count: linked.len)
+
+# No nicknames at all: what matching knew before the list.
+pub def none -> Nicknames = of([])
+
+# The pairs that are on, as matching reads them.
+pub def load(db: Db) -> Nicknames or Error:
+  rows = db.query("SELECT full_name, nickname FROM mdm_config.name_nickname WHERE active", [])?
+  Ok(of(rows.try_map { |r| Ok((r.str("full_name")?, r.str("nickname")?)) }?))
+
+# One pair as the Nicknames page shows it.
+pub struct Pair:
+  id: Int
+  full_name: Str
+  nickname: Str
+  source: Str
+  active: Bool
+  note: Str?
+  created_by: Str
+  updated_by: Str
+  updated_ms: Int
+
+def pair_of(r: Row) -> Pair or Error =
+  Ok(Pair(id: r.int("id")?, full_name: r.str("full_name")?, nickname: r.str("nickname")?, source: r.str("source")?,
+    active: r.bool("active")?, note: r.opt_str("note")?, created_by: r.str("created_by")?, updated_by: r.str("updated_by")?,
+    updated_ms: r.int("updated_ms")?))
+
+PAIR_COLUMNS = "id, full_name, nickname, source, active, note, created_by, updated_by, (extract(epoch FROM updated_at) * 1000)::bigint AS updated_ms"
+
+# The pairs whose full name or nickname begins with `q` (all with none),
+# switched-off ones too, and how many there are in all.
+pub def search(db: Db, q: Str, limit: Int, offset: Int) -> ([Pair], Int) or Error:
+  prefix = "#{fold(q)}%"
+  rows = db.query("""
+    SELECT #{PAIR_COLUMNS} FROM mdm_config.name_nickname
+    WHERE full_name LIKE $1 OR nickname LIKE $1
+    ORDER BY full_name, nickname LIMIT $2 OFFSET $3
+    """, [prefix.sql, limit.sql, offset.sql])?.try_map(pair_of)?
+  total = db.query_one("SELECT count(*)::bigint AS n FROM mdm_config.name_nickname WHERE full_name LIKE $1 OR nickname LIKE $1", [prefix.sql])?.int("n")?
+  Ok((rows, total))
+
+# Counts for the page's heading: pairs in all, on, and added by admins.
+pub def counts(db: Db) -> (Int, Int, Int) or Error:
+  r = db.query_one("""
+    SELECT count(*)::bigint AS total, count(*) FILTER (WHERE active)::bigint AS on_,
+      count(*) FILTER (WHERE source = 'admin')::bigint AS admin FROM mdm_config.name_nickname
+    """, [])?
+  Ok((r.int("total")?, r.int("on_")?, r.int("admin")?))
+
+# A pair an admin adds. An `Error` that says what is wrong for a name not
+# well formed, a name paired with itself, or a pair there already.
+pub def add(db: Db, full: Str, nick: Str, note: Str?, by: Str) -> Pair or Error:
+  (f, n) = (fold(full), fold(nick))
+  return Error("a name is letters, with an apostrophe, a hyphen or a space between them: `#{full}`") if not well_formed(f)
+  return Error("a name is letters, with an apostrophe, a hyphen or a space between them: `#{nick}`") if not well_formed(n)
+  return Error("a name is not a nickname of itself") if f == n
+  match db.query_opt("SELECT #{PAIR_COLUMNS} FROM mdm_config.name_nickname WHERE full_name = $1 AND nickname = $2", [f.sql, n.sql])?:
+    Some(r) ->
+      p = pair_of(r)?
+      Error("#{n} is listed for #{f} already#{if p.active: "" else: ", switched off"}")
+    None ->
+      r = db.query_one("""
+        INSERT INTO mdm_config.name_nickname (full_name, nickname, source, note, created_by, updated_by)
+        VALUES ($1, $2, 'admin', $3, $4, $4) RETURNING #{PAIR_COLUMNS}
+        """, [f.sql, n.sql, note.sql, by.sql])?
+      pair_of(r)
+
+# A pair switched on or off, with why. `None` for no such pair.
+pub def switch(db: Db, id: Int, active: Bool, note: Str?, by: Str) -> Pair? or Error:
+  match db.query_opt("""
+    UPDATE mdm_config.name_nickname SET active = $2, note = coalesce($3, note), updated_by = $4, updated_at = now()
+    WHERE id = $1 RETURNING #{PAIR_COLUMNS}
+    """, [id.sql, active.sql, note.sql, by.sql])?:
+    Some(r) -> Ok(Some(pair_of(r)?))
+    None -> Ok(None)
+
+test "a nickname links its name either way round, and nothing else":
+  n = of([("robert", "bob"), ("robert", "rob"), ("albert", "al"), ("alfred", "al")])
+  assert n.links("Robert", "Bob") and n.links("bob", "ROBERT")
+  assert not n.links("Bob", "Rob")
+  assert not n.links("Albert", "Alfred")
+  assert not n.links("Robert", "Robert")
+  assert n.which("Bob", "robert") == Some(("robert", "bob"))
+  assert n.which("Bob", "Rob") == None
+  assert not none().links("Robert", "Bob")
+
+test "a name is folded as the list keeps it":
+  assert fold("  José  ") == "jose"
+  assert fold("Mary  Ann") == "mary ann"
+  assert well_formed("o'neil") and well_formed("mary ann") and well_formed("jean-luc")
+  assert not well_formed("k.c.") and not well_formed("a") and not well_formed("bob ")

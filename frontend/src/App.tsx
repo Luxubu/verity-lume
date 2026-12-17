@@ -17,6 +17,7 @@ import Survivorship from './pages/Survivorship'
 import DataQuality from './pages/DataQuality'
 import Quality from './pages/Quality'
 import Problems from './pages/Problems'
+import Nicknames from './pages/Nicknames'
 import ChangePassword from './pages/ChangePassword'
 import { Page } from './components/bits'
 
@@ -42,6 +43,7 @@ export default function App() {
         <Route path="quality/problems" element={<Problems />} />
         <Route path="quality/rules" element={<DataQuality />} />
         <Route path="data-quality" element={<Navigate to="/quality/rules" replace />} />
+        <Route path="nicknames" element={<Nicknames />} />
         <Route path="users" element={<UsersPage />} />
         <Route path="keys" element={<KeysPage />} />
         <Route path="audit" element={<Audit />} />
