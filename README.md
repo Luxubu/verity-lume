@@ -156,8 +156,8 @@ same name (a similarity of 0.90, just under one typo) when the two records
 have the same last name: Bob Hale and Robert Hale with one SSN and birth
 date score 0.966 and merge, alone or in a load. With two last names, or one
 missing, a nickname counts for nothing: a placeholder SSN shared by
-thousands, with one birth date, would otherwise join Jerry Simmons and
-Gerald Cox. No other rule uses nicknames — an address and a nickname are too
+thousands, with one birth date, would otherwise join Jerry Lane and
+Gerald Moss. No other rule uses nicknames — an address and a nickname are too
 little to merge two people, as a father Robert and a son Bob at one address
 show.
 
