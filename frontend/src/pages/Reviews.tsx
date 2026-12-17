@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Check, ChevronLeft, ChevronRight, Keyboard, Split } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Check, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, EqualApproximately, Keyboard, Split } from 'lucide-react'
 import { api, type Evidence, type Person, type Review, type ReviewOrder } from '../api/client'
 import { ConfirmReason, type Side as MergeSide } from '../components/ConfirmReason'
 import { Card } from '../components/ui/card'
@@ -10,18 +10,95 @@ import { Failed, Likelihood, Loading, MasterLink, Page, RuleChip, ScoreBar, Sour
 import { Tooltip } from '../components/ui/tooltip'
 import { formatDob, fullName, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
+import { compareSsn, compareValues, levelOf, tally, type Verdict, type Weighed } from '../lib/compare'
 import { useSession } from '../auth'
 
 const PAGE = 10
 
-const ROWS: { key: keyof Person; label: string; show: (v: string | null) => string }[] = [
-  { key: 'first_name', label: 'First name', show: (v) => titleCase(v) || '—' },
-  { key: 'last_name', label: 'Last name', show: (v) => titleCase(v) || '—' },
-  { key: 'dob', label: 'Born', show: formatDob },
-  { key: 'address', label: 'Address', show: (v) => titleCase(v) || '—' },
-  { key: 'city_state', label: 'City', show: place },
-  { key: 'zip', label: 'ZIP', show: (v) => v ?? '—' },
-]
+type Row = {
+  label: string
+  a: string | null
+  b: string | null
+  show: (v: string | null) => string
+  verdict: Verdict | 'unknown'
+}
+
+const plain = (v: string | null) => v ?? '—'
+
+// The rows a pair is compared on: who they are, then the ids that anchor a
+// match. An id row is shown only when one side has it.
+function rowsOf(r: Review): Row[] {
+  const ev = r.evidence
+  const row = (label: string, a: string | null, b: string | null, show: Row['show'], field?: Weighed, fuzzy = true): Row =>
+    ({ label, a, b, show, verdict: compareValues(a, b, field && levelOf(ev, field), fuzzy) })
+  const ssn = compareSsn(r.a, r.b, ev)
+  const onFile = (has: boolean) => (has ? 'On file' : null)
+  const rows: Row[] = [
+    row('First name', r.a.first_name, r.b.first_name, (v) => titleCase(v) || '—', 'first name'),
+    row('Last name', r.a.last_name, r.b.last_name, (v) => titleCase(v) || '—', 'last name'),
+    row('Born', r.a.dob, r.b.dob, formatDob, 'birth date'),
+    { label: 'SSN', a: onFile(r.a.has_ssn), b: onFile(r.b.has_ssn), show: plain, verdict: ssn },
+    row('Address', r.a.address, r.b.address, (v) => titleCase(v) || '—', 'address'),
+    row('City', r.a.city_state, r.b.city_state, place, 'city'),
+    row('ZIP', r.a.zip, r.b.zip, plain, 'ZIP', false),
+  ]
+  const ids: [string, keyof Person['ids'], Weighed?][] = [
+    ['MBI', 'mbi', 'MBI'], ['HICN', 'hicn', 'HICN'], ['Carrier', 'carrier'],
+    ['Account', 'account'], ['Group', 'group'], ['Member id', 'member_id'],
+  ]
+  for (const [label, key, field] of ids) {
+    const a = r.a.ids?.[key] ?? null
+    const b = r.b.ids?.[key] ?? null
+    if (a || b) rows.push(row(label, a, b, plain, field, false))
+  }
+  return rows
+}
+
+const MARKS: Record<Verdict | 'unknown', { icon: typeof CircleCheck; word: string; tone: string; cell: string; why: string }> = {
+  same: { icon: CircleCheck, word: 'Same', tone: 'text-emerald-600', cell: '', why: 'The two are the same' },
+  close: { icon: EqualApproximately, word: 'Close', tone: 'text-amber-600', cell: 'bg-amber-50 text-amber-900',
+    why: 'Nearly the same: a letter or a digit apart, a common spelling or a slip, such as Jon and John' },
+  different: { icon: CircleX, word: 'Differs', tone: 'text-rose-600', cell: 'bg-rose-50 text-rose-800', why: 'The two differ' },
+  'one-missing': { icon: CircleMinus, word: 'One side', tone: 'text-ink-muted', cell: '',
+    why: 'Only one record has this, so it says nothing either way' },
+  none: { icon: CircleDashed, word: 'Neither', tone: 'text-ink-muted/60', cell: '', why: 'Neither record has this' },
+  unknown: { icon: CircleHelp, word: 'Both on file', tone: 'text-ink-muted', cell: '',
+    why: 'Both have one; SSNs are kept only as a fingerprint, and this pair was weighed before the comparison was kept' },
+}
+
+function Mark({ verdict }: { verdict: Verdict | 'unknown' }) {
+  const m = MARKS[verdict]
+  const Icon = m.icon
+  return (
+    <Tooltip content={m.why}>
+      <span className={cn('inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium', m.tone)}>
+        <Icon className="w-4 h-4 shrink-0" aria-hidden />
+        <span className="sr-only sm:not-sr-only">{m.word}</span>
+      </span>
+    </Tooltip>
+  )
+}
+
+// The pair at a glance: how many fields are the same, close or different.
+function TallyBar({ rows }: { rows: Row[] }) {
+  const t = tally(rows.map((r) => r.verdict))
+  const parts: [number, Verdict, string][] = [
+    [t.same, 'same', 'same'], [t.close, 'close', 'close'], [t.different, 'different', t.different === 1 ? 'differs' : 'differ'],
+    [t.missing, 'one-missing', 'on one side only'],
+  ]
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-label="How the two compare">
+      {parts.filter(([n]) => n > 0).map(([n, v, word]) => {
+        const Icon = MARKS[v].icon
+        return (
+          <span key={v} className={cn('inline-flex items-center gap-1 font-medium', MARKS[v].tone)}>
+            <Icon className="w-3.5 h-3.5" aria-hidden /> {n} {word}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
 
 function Side({ p, master }: { p: Person; master: number }) {
   return (
@@ -42,7 +119,7 @@ function EvidenceRow({ evidence }: { evidence: Evidence[] }) {
   const shown = evidence.filter((e) => Math.abs(e.weight) >= 0.5)
   if (shown.length === 0) return null
   return (
-    <div className="col-span-3 flex flex-wrap items-center gap-1.5 border-t border-border px-4 py-2 sm:px-5">
+    <div className="col-span-4 flex flex-wrap items-center gap-1.5 border-t border-border px-4 py-2 sm:px-5">
       <Tooltip content="Each field's part in the likelihood, in bits: each bit for doubles the odds the two are one person, each bit against halves them">
         <span className="mr-1 text-xs text-ink-muted">Why</span>
       </Tooltip>
@@ -64,6 +141,7 @@ function EvidenceRow({ evidence }: { evidence: Evidence[] }) {
 
 function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean; onDecide: (d: 'merge' | 'separate') => void; busy: boolean }) {
   const { mayDecide } = useSession()
+  const rows = rowsOf(r)
   return (
     <Card className={cn('overflow-hidden transition-shadow', active && 'ring-2 ring-brand-400 shadow-card-hover')}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-5">
@@ -76,36 +154,31 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
           {fullName(r.a.first_name, r.a.last_name)} · review #{r.id}
         </span>
       </div>
+      <div className="border-b border-border px-4 py-2 sm:px-5">
+        <TallyBar rows={rows} />
+      </div>
       <div className="overflow-x-auto">
-      <div className="grid min-w-[520px] grid-cols-[auto_1fr_1fr] text-sm">
-        <div className="col-span-3 grid grid-cols-subgrid border-b border-border bg-surface-subtle px-4 py-2 sm:px-5">
+      <div className="grid min-w-[440px] sm:min-w-[600px] grid-cols-[auto_auto_1fr_1fr] text-sm">
+        <div className="col-span-4 grid grid-cols-subgrid border-b border-border bg-surface-subtle px-4 py-2 sm:px-5">
+          <span />
           <span />
           <Side p={r.a} master={r.master_a} />
           <div className="pl-4"><Side p={r.b} master={r.master_b} /></div>
         </div>
-        {ROWS.map((row) => {
-          const a = r.a[row.key] as string | null
-          const b = r.b[row.key] as string | null
-          const differ = a !== b
+        {rows.map((row) => {
+          const m = MARKS[row.verdict]
+          const marked = row.verdict === 'close' || row.verdict === 'different'
           return (
-            <div key={row.key} className="col-span-3 grid grid-cols-subgrid items-baseline border-b border-border/60 px-4 py-1.5 last:border-0 sm:px-5">
-              <span className="pr-4 text-xs text-ink-muted whitespace-nowrap">{row.label}</span>
-              <span className={cn('break-words', differ && 'rounded bg-amber-50 px-1 font-medium text-amber-800')}>{row.show(a)}</span>
-              <span className={cn('break-words pl-4', differ && 'font-medium text-amber-800')}>
-                <span className={cn(differ && 'rounded bg-amber-50 px-1')}>{row.show(b)}</span>
-              </span>
+            <div key={row.label} className="col-span-4 grid grid-cols-subgrid items-center border-b border-border/60 px-4 py-1.5 last:border-0 sm:px-5">
+              <span className="pr-2 sm:pr-4 text-xs text-ink-muted whitespace-nowrap">{row.label}</span>
+              <span className="pr-2 sm:pr-4"><Mark verdict={row.verdict} /></span>
+              <span className="break-words"><span className={cn(marked && 'rounded px-1 font-medium', m.cell)}>{row.show(row.a)}</span></span>
+              <span className="break-words pl-4"><span className={cn(marked && 'rounded px-1 font-medium', m.cell)}>{row.show(row.b)}</span></span>
             </div>
           )
         })}
         <EvidenceRow evidence={r.evidence} />
-        <div className="col-span-3 flex flex-wrap items-center gap-2 border-t border-border bg-surface-subtle px-4 py-3 sm:px-5">
-          {!r.a.has_ssn || !r.b.has_ssn ? (
-            <span className="mr-auto text-xs text-ink-muted">{!r.a.has_ssn && !r.b.has_ssn ? 'Neither has' : 'One has no'} SSN on file</span>
-          ) : (
-            <span className="mr-auto text-xs text-ink-muted">
-              {r.evidence.some((e) => e.field === 'SSN' && e.level === 'same') ? 'Both have the same SSN' : 'Both have SSNs, and they differ'}
-            </span>
-          )}
+        <div className="col-span-4 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-surface-subtle px-4 py-3 sm:px-5">
           {!mayDecide ? (
             <span className="text-xs text-ink-muted">A viewer reads; a steward decides.</span>
           ) : (<>
@@ -120,6 +193,27 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
       </div>
       </div>
     </Card>
+  )
+}
+
+// What each mark means, once, above the queue.
+function Legend() {
+  const shown: Verdict[] = ['same', 'close', 'different', 'one-missing']
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
+      {shown.map((v) => {
+        const Icon = MARKS[v].icon
+        return (
+          <span key={v} className="inline-flex items-center gap-1">
+            <Icon className={cn('w-3.5 h-3.5', MARKS[v].tone)} aria-hidden />
+            <span className="font-medium">{MARKS[v].word}</span>
+            <span className="text-ink-muted">
+              {v === 'same' ? 'identical' : v === 'close' ? 'a letter or digit apart, e.g. Jon / John' : v === 'different' ? 'not alike' : 'only one record has it'}
+            </span>
+          </span>
+        )
+      })}
+    </div>
   )
 }
 
@@ -223,6 +317,7 @@ export default function Reviews() {
       ) : (
         <>
           <div className="space-y-4">
+            <Legend />
             {reviews.map((r, i) => (
               <div key={r.id} onMouseEnter={() => setActive(i)}>
                 <ReviewCard r={r} active={i === active} busy={decide.isPending} onDecide={(d) => (d === 'merge' ? ask(r) : decide.mutate(r.id))} />
