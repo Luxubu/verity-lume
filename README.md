@@ -104,8 +104,8 @@ Eight of the sixteen SOW rules are here, with their SOW numbers and codes
 
 | rule | wants | |
 |---|---|---|
-| 3 | an SSN, a birth date, and a first name the same, close, or a nickname of it | merge |
-| 4 | an MBI, a birth date, and a first name the same, close, or a nickname of it | merge |
+| 3 | an SSN, a birth date, and a first name the same, close, or a nickname of it (with one last name) | merge |
+| 4 | an MBI, a birth date, and a first name the same, close, or a nickname of it (with one last name) | merge |
 | 9 | a carrier's four ids, a birth date and a first name | merge |
 | 10 | a carrier and a member id, a birth date and both names | merge |
 | 11 | a HICN, a birth date and a first name | merge |
@@ -152,10 +152,14 @@ too.
 
 A member who is Robert to the plan may be Bob to the clinic. Rules 3 and 4,
 which rest on an SSN or an MBI, count a first name and its nickname as the
-same name (a similarity of 0.90, just under one typo): Bob and Robert with
-one SSN and birth date score 0.966 and merge, alone or in a load. No other
-rule does — an address and a nickname are too little to merge two people,
-as a father Robert and a son Bob at one address show.
+same name (a similarity of 0.90, just under one typo) when the two records
+have the same last name: Bob Hale and Robert Hale with one SSN and birth
+date score 0.966 and merge, alone or in a load. With two last names, or one
+missing, a nickname counts for nothing: a placeholder SSN shared by
+thousands, with one birth date, would otherwise join Jerry Simmons and
+Gerald Cox. No other rule uses nicknames — an address and a nickname are too
+little to merge two people, as a father Robert and a son Bob at one address
+show.
 
 The nicknames are a table, `mdm_config.name_nickname`, seeded from an open
 list (`data/nicknames/`: 2,823 pairs from Old Dominion University's

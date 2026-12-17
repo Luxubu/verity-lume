@@ -5,7 +5,8 @@
 # MBI or a HICN, or a carrier's ids, and those an address anchors, which
 # merge with no steward; and rule 15's carrier and account, which a steward
 # decides. Rules 3 and 4 count a nickname as the same first name
-# (nickname.lume): Bob and Robert with one SSN and birth date are merged. A pair is tried under the rules that merge first (`best`). As
+# (nickname.lume) when the last names are the same: Bob and Robert Hale
+# with one SSN and birth date are merged. A pair is tried under the rules that merge first (`best`). As
 # Verity does, a rule's `city` and `state` weights are one `city_state`
 # field, and an SSN is compared by its hash.
 #
@@ -183,13 +184,19 @@ def seen_of(x: Str?, y: Str?, fuzzy_field: Bool, sounds_same: Bool, n: Nicknames
 
 NOT_THERE = Seen(there: false, distance: 0, longest: 0, first_same: false, sounds_same: false, nickname: false)
 
+# A nickname counts only when the two have the same last name, both given:
+# a placeholder SSN shared by thousands, with one birth date, would
+# otherwise join Jerry Simmons and Gerald Cox.
+def same_last_name(a: Person, b: Person) -> Bool =
+  a.last_name.map { |x| x != "" and b.last_name == Some(x) }.or(false)
+
 # Compares two records, each field once, in the order of FIELDS. `sa` and
 # `sb` are how they sound (`sound`), worked out once for each record of a load;
 # `n` the nicknames, read for the load or the record.
 pub def compare_sounded(a: Person, sa: Sound, b: Person, sb: Sound, n: Nicknames) -> Comparison =
   Comparison(seen: [
     seen_of(a.ssn_hash, b.ssn_hash, false, false, None),
-    seen_of(a.first_name, b.first_name, true, sounds_alike(sa.first_name, sb.first_name), Some(n)),
+    seen_of(a.first_name, b.first_name, true, sounds_alike(sa.first_name, sb.first_name), if same_last_name(a, b): Some(n) else: None),
     seen_of(a.last_name, b.last_name, false, false, None),
     seen_of(a.dob, b.dob, false, false, None),
     seen_of(a.address, b.address, true, sounds_alike(sa.address, sb.address), None),
@@ -539,9 +546,21 @@ test "Bob and Robert, with one SSN and birth date, merge by rule 3, alone and in
   assert best_with(a, b, nicks()).map { |v| v.score.decimals(3) } == Some("0.966")
 
 test "Bill and William, with one MBI and birth date, merge by rule 4":
-  (a, b) = (mbi_named("A", "William", "Okoro"), mbi_named("B", "Bill", "Okafor"))
+  (a, b) = (mbi_named("A", "William", "Okoro"), mbi_named("B", "Bill", "Okoro"))
   for how, p in [("alone", best_with(a, b, nicks())), ("in bulk", bulk_with(a, b, nicks()))]:
     assert (how, p.map { |v| (v.rule, v.auto_merge) }) == (how, Some(("SOW_04_FUZZY_FIRST_DOB_MBI", true)))
+
+test "a nickname counts only with the same last name":
+  # Jerry Simmons and Gerald Cox with one (placeholder) SSN and birth date
+  # are not merged, alone or in bulk; nor if one has no last name
+  n = nickname.of([("gerald", "jerry")])
+  a = person.with_ssn("A", "123-45-6789", "Jerry", "Simmons", "2014-07-21", "", "", "", "")
+  for last in [Some("Cox"), None]:
+    b = person.with_ssn("B", "123-45-6789", "Gerald", last.or(""), "2014-07-21", "", "", "", "")
+    for how, p in [("alone", best_with(a, b, n)), ("in bulk", bulk_with(a, b, n))]:
+      assert (how, last, p.map { |v| v.auto_merge }.or(false)) == (how, last, false)
+  same = person.with_ssn("C", "123-45-6789", "Gerald", "Simmons", "2014-07-21", "", "", "", "")
+  assert best_with(a, same, n).map { |v| (v.rule.slice(0, 6), v.auto_merge) } == Some(("SOW_03", true))
 
 test "with no nickname listed, Bob and Robert are two people":
   (a, b) = (johnny("123-45-6789", "Robert"), johnny("123-45-6789", "Bob"))

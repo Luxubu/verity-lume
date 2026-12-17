@@ -45,7 +45,7 @@ export default function Nicknames() {
   return (
     <Page
       title="Nicknames"
-      subtitle="First names that rules 3 and 4 count as one, such as Bob and Robert: two records with one SSN (or MBI) and birth date merge though one says Bob and the other Robert. No other rule uses them."
+      subtitle="First names that rules 3 and 4 count as one, such as Bob and Robert: two records with one last name, SSN (or MBI) and birth date merge though one says Bob and the other Robert. No other rule uses them."
       actions={isAdmin ? <Button onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> Add a pair</Button> : undefined}
     >
       {data && (
