@@ -123,6 +123,7 @@ import fixes
 import choices
 import choices.Contacts
 import normalize
+import roster
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -203,6 +204,16 @@ struct UnmergeIn:
 struct UndoIn:
   reason: Str?
 
+# what the Master records page looks for, sent in a body so that a search
+# for an SSN is in no address (roster.lume)
+struct FindIn:
+  q: Str?
+  filter: Str?
+  source: Str?
+  sort: Str?
+  limit: Int?
+  offset: Int?
+
 # why a problem is no problem
 struct AcceptIn:
   reason: Str
@@ -274,6 +285,27 @@ def master_json(m: Master) -> Json:
     ("id", m.id.to_json), ("name", "#{title(r.first_name)} #{title(r.last_name)}".trim.to_json), ("dob", r.dob.to_json),
     ("address", r.address.to_json), ("city_state", r.city_state.to_json), ("zip", r.zip.to_json), ("records", m.records.to_json),
   ])
+
+# The masters a search, a filter and a source find, a page of them, sorted:
+# each with the sources its records came from; and what the search was
+# read as.
+def found(db: Db, f: FindIn) -> http.Reply:
+  l = roster.look(f.q.or(""), person.salt())
+  only = match roster.only_of(f.filter):
+    Ok(o) -> o
+    Error(e) -> return problem(400, e.message)
+  sort = match roster.sort_of(f.sort):
+    Ok(x) -> x
+    Error(e) -> return problem(400, e.message)
+  source: Str? = f.source.map { |s| s.trim.upcase }.and_then { |s| if s.empty?: None else: Some(s) }
+  limit = f.limit.or(25).clamp(1, 100)
+  offset = f.offset.or(0).clamp(0, 1000000)
+  ok_json(roster.page(db, l, only, source, sort, limit, offset).map { |ms, total| json.obj([
+    ("total", total.to_json), ("said", l.said.to_json),
+    ("masters", ms.map { |x| json.obj(master_json(x.master).pairs + [
+      ("sources", x.sources.map { |s, n| json.obj([("source", s.to_json), ("records", n.to_json)]) }.to_list.to_json),
+    ]) }.to_list.to_json),
+  ]) })
 
 def tree_json(t: store.Tree) -> Json =
   json.obj([
@@ -815,9 +847,14 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
     (_, ["uploads"] | ["batches", ..] | ["quarantine", ..]) -> ingest_routes(db, req, parts, u)
     ("GET", ["summary"]) -> ok_json(store.summary(db).map { |s| s.to_json })
     ("GET", ["masters"]) ->
-      q = http.value(req.params.or([]), "q").or("")
-      page = store.masters(db, q, number(req, "limit", 25, 100).max(1), number(req, "offset", 0, 1000000))
-      ok_json(page.map { |ms, total| json.obj([("total", total.to_json), ("masters", ms.map { |m| master_json(m) }.to_list.to_json)]) })
+      p = req.params.or([])
+      found(db, FindIn(q: http.value(p, "q"), filter: given(req, "filter"), source: given(req, "source"), sort: given(req, "sort"),
+        limit: Some(number(req, "limit", 25, 100)), offset: Some(number(req, "offset", 0, 1000000))))
+    ("POST", ["masters", "find"]) ->
+      match req.json.and_then { |d| FindIn.from_json(d) }:
+        Error(e) -> problem(400, e.message)
+        Ok(f) -> found(db, f)
+    ("GET", ["masters", "summary"]) -> ok_json(roster.tiles(db).map { |t| t.to_json })
     ("GET", ["masters", id]) ->
       match id.to_int:
         Error(_) -> problem(404, "no master #{id}")

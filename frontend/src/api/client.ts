@@ -81,6 +81,39 @@ export interface Master {
   records: number
 }
 
+// a master as the Master records list shows it: the sources its records
+// came from, each with how many, the most first
+export interface ListedMaster extends Master {
+  sources: { source: string; records: number }[]
+}
+
+export type MasterFilter = '' | 'several' | 'problems' | 'review'
+export type MasterSort = 'records' | 'newest' | 'name'
+
+export interface MasterFind {
+  q: string
+  filter: MasterFilter
+  source: string
+  sort: MasterSort
+  limit: number
+  offset: number
+}
+
+// what the search was read as: "SSN", "birth date 1971-02-14", or empty
+// for a name or an id
+export interface MastersFound {
+  total: number
+  said: string
+  masters: ListedMaster[]
+}
+
+export interface MasterTiles {
+  all: number
+  several: number
+  problems: number
+  review: number
+}
+
 export interface Count {
   name: string
   count: number
@@ -694,6 +727,9 @@ export const api = {
   latestChanges: (n: number) => call<{ events: Change[]; newest: number }>(`/events?latest=${n}`),
   masters: (q: string, limit: number, offset: number) =>
     call<{ total: number; masters: Master[] }>(`/masters?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
+  // sent in a body, so that a search for an SSN is in no address
+  findMasters: (f: MasterFind) => post<MastersFound>('/masters/find', { ...f, filter: f.filter || null, source: f.source || null }),
+  masterTiles: () => call<MasterTiles>('/masters/summary'),
   master: (id: number) => call<MasterDetail>(`/masters/${id}`),
   dqRules: () => call<RuleRow[]>('/dq-rules'),
   tryRule: (rule: DqRule, value: string) => call<Tried>('/dq-rules/try', { method: 'POST', body: JSON.stringify({ rule, value }) }),

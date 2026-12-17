@@ -23,7 +23,7 @@ pub def note(db: Db, user: Int?, name: Str, how: Str, from: Str, req: http.Incom
 # The query as it is kept: a ticket, which opens the stream of events for a
 # minute, is left out, and so are the code and the state an identity
 # provider sends back with a browser (sso.lume), which no one is to see
-# again; the rest is kept as it was sent.
+# again; nor is a search that is an SSN; the rest is kept as it was sent.
 pub def kept_query(query: Str) -> Str =
   query.split("&").map { |p| hidden(p) }.to_list.join("&")
 
@@ -31,7 +31,16 @@ LEFT_OUT = ["ticket", "code", "state"]
 
 def hidden(p: Str) -> Str:
   name = p.split("=").first.or(p)
-  if LEFT_OUT.contains?(name) and p.contains?("="): "#{name}=..." else: p
+  if LEFT_OUT.contains?(name) and p.contains?("="): return "#{name}=..."
+  if name == "q" and ssn_like?(p.slice(2, p.len - 2)): return "q=(an SSN)"
+  p
+
+# A search the Master records page may send that is an SSN: nine digits,
+# with dashes or spaces however a browser writes them. Its digits are never
+# kept (roster.lume looks for it by its hash).
+def ssn_like?(v: Str) -> Bool:
+  t = v.replace("%2D", "-").replace("%2d", "-").replace("%20", " ").replace("+", " ")
+  t.chars.all? { |c| c.digit? or c == "-" or c == " " } and t.chars.count { |c| c.digit? } == 9
 
 pub struct Row:
   id: Int
@@ -69,3 +78,14 @@ test "a sign-in's code and state are left out too":
   assert kept_query("error=access_denied&error_description=no&state=x") == "error=access_denied&error_description=no&state=..."
   # a name that only starts with one is kept
   assert kept_query("codes=1&stated=2") == "codes=1&stated=2"
+
+test "a search that is an SSN is left out of the query kept, however it is written":
+  assert kept_query("q=123-45-6789&limit=25") == "q=(an SSN)&limit=25"
+  assert kept_query("limit=25&q=123456789") == "limit=25&q=(an SSN)"
+  assert kept_query("q=123+45+6789") == "q=(an SSN)"
+  assert kept_query("q=123%2D45%2D6789") == "q=(an SSN)"
+  assert kept_query("q=123%2045%206789") == "q=(an SSN)"
+  # a name, a master's number or a birth date is kept as it was
+  assert kept_query("q=ryan") == "q=ryan"
+  assert kept_query("q=212") == "q=212"
+  assert kept_query("q=1971-02-14") == "q=1971-02-14"

@@ -312,6 +312,18 @@ def problems_line(what: Str, r: http.Response or Error) -> Str:
         out += "\n  #{text(p, "rule")} #{text(p, "field")} #{text(p, "severity")} #{text(p, "kind")}#{aside}#{status}: #{at}: #{text(p, "message").slice(0, 110)}"
       out
 
+# The Master records page's list: how many, what the search was read as,
+# and each master with the sources its records came from.
+def masters_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| if x.status == 200: x.json.ok else: None }:
+    None -> line(what, r)
+    Some(j) ->
+      var out = "#{what}\n  -> #{num(j, "total")} in all, read as \"#{text(j, "said")}\""
+      for m in j.get("masters").map { |x| x.items }.or([]):
+        srcs = m.get("sources").map { |x| x.items.map { |s| "#{text(s, "source")} #{num(s, "records")}" }.to_list.join(", ") }.or("?")
+        out += "\n  ##{num(m, "id")} #{text(m, "name")}, #{num(m, "records")} records: #{srcs}"
+      out
+
 # The latest re-check, once it is done: its state, and how many records it
 # judged and moved the ids of.
 async def rechecked(session: Str, api_: Str) -> Str:
@@ -874,6 +886,35 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   viewer_sees = session_of(http.post_json("#{api_}/login", json.obj([("username", "check-viewer".to_json), ("password", viewer_pw.to_json)])))
   seen.push(problems_line("GET /api/quality/problems?limit=1, the viewer", as_(viewer_sees, "GET", "#{api_}/quality/problems?limit=1").send))
   seen.push(quality_line("GET /api/quality/summary?source=CIL, the viewer", as_(viewer_sees, "GET", "#{api_}/quality/summary?source=CIL").send))
+  # the Master records page: its tiles; the masters each tile, a source and
+  # a sort find; a search for a name, a master's number, a record's id, a
+  # birth date either way, an MBI with or without dashes, and an SSN, found
+  # by its hash and kept out of the audit (the viewer's, below); and a filter
+  # or a sort that is none
+  seen.push(line("GET /api/masters/summary", as_(session, "GET", "#{api_}/masters/summary").send))
+  seen.push(line("GET /api/masters/summary, the viewer", as_(viewer_sees, "GET", "#{api_}/masters/summary").send))
+  seen.push(masters_line("GET /api/masters?filter=several&limit=3", as_(session, "GET", "#{api_}/masters?filter=several&limit=3").send))
+  seen.push(masters_line("GET /api/masters?filter=problems&limit=3", as_(session, "GET", "#{api_}/masters?filter=problems&limit=3").send))
+  seen.push(masters_line("GET /api/masters?filter=review&limit=3", as_(session, "GET", "#{api_}/masters?filter=review&limit=3").send))
+  seen.push(masters_line("GET /api/masters?source=HOSP&limit=3", as_(session, "GET", "#{api_}/masters?source=HOSP&limit=3").send))
+  seen.push(masters_line("GET /api/masters?source=hosp&filter=problems&sort=name&limit=3", as_(session, "GET", "#{api_}/masters?source=hosp&filter=problems&sort=name&limit=3").send))
+  seen.push(masters_line("GET /api/masters?sort=newest&limit=2", as_(session, "GET", "#{api_}/masters?sort=newest&limit=2").send))
+  seen.push(masters_line("GET /api/masters?sort=name&limit=2", as_(session, "GET", "#{api_}/masters?sort=name&limit=2").send))
+  seen.push(line("GET /api/masters?filter=bad", as_(session, "GET", "#{api_}/masters?filter=bad").send))
+  seen.push(line("GET /api/masters?sort=bad", as_(session, "GET", "#{api_}/masters?sort=bad").send))
+  seen.push(masters_line("POST /api/masters/find, a name", post_as(session, "#{api_}/masters/find", json.obj([("q", "hana lind".to_json)]))))
+  seen.push(masters_line("POST /api/masters/find, a record's id in lower case", post_as(session, "#{api_}/masters/find", json.obj([("q", "cil-dq-7".to_json)]))))
+  seen.push(masters_line("POST /api/masters/find, a birth date", post_as(session, "#{api_}/masters/find", json.obj([("q", "1939-11-12".to_json), ("limit", 3.to_json)]))))
+  seen.push(masters_line("POST /api/masters/find, the same birth date with one-digit parts", post_as(session, "#{api_}/masters/find", json.obj([("q", "11/12/1939".to_json), ("limit", 3.to_json)]))))
+  seen.push(masters_line("POST /api/masters/find, an MBI without dashes", post_as(session, "#{api_}/masters/find", json.obj([("q", "2QU9DD0UQ12".to_json)]))))
+  seen.push(masters_line("POST /api/masters/find, a filter that is none", post_as(session, "#{api_}/masters/find", json.obj([("filter", "bad".to_json)]))))
+  seen.push(line("POST /api/records, a record with an SSN to look for", post_as(session, "#{api_}/records",
+    json.obj([("source_object_id", "CIL-roster-1".to_json), ("ssn", "123-45-6788".to_json)] + record("Roz", "Tamm", "1951-05-06", "", "", "", "")))))
+  seen.push(masters_line("POST /api/masters/find, that SSN", post_as(session, "#{api_}/masters/find", json.obj([("q", "123-45-6788".to_json)]))))
+  seen.push(masters_line("POST /api/masters/find, that SSN, one digit off", post_as(session, "#{api_}/masters/find", json.obj([("q", "123-45-6787".to_json)]))))
+  by_ssn = as_(viewer_sees, "GET", "#{api_}/masters?q=123-45-6788").send
+  seen.push(masters_line("GET /api/masters?q=<that SSN>, the viewer", by_ssn))
+  seen.push("that SSN, in the viewer's search's answer: shown #{shows_ssn(by_ssn, "123-45-6788")}")
   uma = [overview, as_(session, "GET", "#{api_}/quality/problems?q=PORTAL-dq-9").send, as_(session, "GET", "#{api_}/quality/problems?field=ssn&limit=200").send,
     as_(session, "GET", "#{api_}/people/PORTAL-dq-9").send]
   seen.push("the SSN 111-11-1111, in the overview, the problems, the record: shown #{uma.any? { |r| shows_ssn(r, "111-11-1111") }}")
