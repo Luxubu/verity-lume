@@ -25,6 +25,7 @@ export const FIELD_LABELS: Record<string, string> = {
   phone: 'Phone',
   email: 'Email',
   language: 'Preferred language',
+  record: 'Whole record',
 }
 
 // the fields that are ids: one a flag finds wrong is set aside, not matched on
