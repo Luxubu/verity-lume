@@ -73,12 +73,12 @@ export const PRESETS: Preset[] = [
   {
     id: 'ssn', label: 'Is an SSN in an area the SSA issues', fields: ['ssn'], check: 'format', param: 'none',
     expr: '^(00[1-9]|0[1-9][0-9]|[1-578][0-9]{2}|6[0-57-9][0-9]|66[0-57-9])[0-9]{6}$',
-    says: () => 'be 9 digits, in an area the SSA issues (not 000, 666 or 9xx)',
+    says: () => 'be 9 digits, not starting with 000, 666 or 9',
   },
   {
     id: 'ssn_issued', label: 'Is an SSN the SSA could have issued', fields: ['ssn'], check: 'format', param: 'none',
     expr: '^(.{0,8}|.{10,}|[0-9]{3}(0[1-9]|[1-9][0-9])(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3}))$',
-    says: () => 'not have a group of 00 or a serial of 0000, which the SSA never issues',
+    says: () => 'not be a number the SSA never issues (00 in the middle, or 0000 at the end)',
   },
   {
     id: 'placeholder', label: 'Is not a placeholder', fields: ['ssn', 'mbi', 'hicn', 'carrier', 'account', 'group', 'member_id', 'name', 'first_name', 'last_name'],
@@ -89,7 +89,7 @@ export const PRESETS: Preset[] = [
   {
     id: 'mbi', label: 'Is an MBI as CMS issues them', fields: ['mbi'], check: 'format', param: 'none',
     expr: '^[1-9][AC-HJKMNP-RT-Y][AC-HJKMNP-RT-Y0-9][0-9]-?[AC-HJKMNP-RT-Y][AC-HJKMNP-RT-Y0-9][0-9]-?[AC-HJKMNP-RT-Y]{2}[0-9]{2}$',
-    says: () => 'be 11 characters as CMS issues them: a digit first, and no S, L, O, I, B or Z',
+    says: () => 'be 11 characters as CMS issues them, starting with a digit, with no S, L, O, I, B or Z',
   },
   {
     id: 'hicn', label: 'Is a HICN', fields: ['hicn'], check: 'format', param: 'none', expr: '^[0-9]{9}[A-Z][0-9A-Z]?$',
@@ -122,9 +122,12 @@ export const presetsFor = (field: string) => PRESETS.filter((p) => !p.fields || 
 
 // A rule kept before presets, or written by hand: the preset its check
 // stands for.
-export function guessPreset(r: Pick<DqRule, 'check' | 'preset'>): Preset {
+export function guessPreset(r: Pick<DqRule, 'check' | 'preset'> & { expr?: string | null }): Preset {
   const p = presetOf(r.preset)
   if (p) return p
+  // a ready-made check saved without its name: known by its pattern
+  const same = PRESETS.find((x) => x.param === 'none' && x.check === r.check && x.expr != null && x.expr === r.expr)
+  if (same) return same
   switch (r.check) {
     case 'required': return presetOf('required')!
     case 'range': return presetOf('date_range')!
@@ -143,6 +146,21 @@ export const SEVERITY_WORDS: Record<DqRule['severity'], { name: string; does: st
   },
   info: { name: 'Note', does: 'The record is kept and the problem is shown, but not counted. An id is still matched on.' },
 }
+
+// what happens to a record that breaks it, said in full
+export const outcome = (r: Pick<DqRule, 'severity' | 'field'>): string =>
+  (r.severity === 'warn' && ID_FIELDS.includes(r.field) ? SEVERITY_WORDS.warn.idDoes : undefined) ?? SEVERITY_WORDS[r.severity].does
+
+// who changed a rule, as a person reads it: the app's own changes, made as
+// it was set up or upgraded, are "automatically"
+export const changedBy = (by: string | null | undefined): string | null =>
+  !by ? null : by === 'the migration' || by === 'the load' || by === 'reference data' ? 'Updated automatically' : `Edited by ${by}`
+
+// a day, as Dec 10, 2026; the full time is for a tooltip
+export const day = (ms?: number | null) =>
+  ms ? new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : ''
+export const moment = (ms?: number | null) =>
+  ms ? new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''
 
 // what happens when a record breaks it, after the sentence
 export function consequence(r: Pick<DqRule, 'severity' | 'field'>): string {

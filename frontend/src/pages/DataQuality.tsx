@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { CheckCircle2, FlaskConical, Lock, Pencil, Plus, RefreshCw, Trash2, Wand2, XCircle } from 'lucide-react'
+import { CheckCircle2, FlaskConical, Lightbulb, Lock, Pencil, Plus, RefreshCw, Trash2, Wand2, XCircle } from 'lucide-react'
 import { api, DQ_FIELDS, DQ_SEVERITIES, type DqRule, type Recheck, type RuleRow } from '../api/client'
 import { Card, CardContent } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { Button } from '../components/ui/button'
 import { Modal } from '../components/ui/modal'
+import { Tooltip } from '../components/ui/tooltip'
 import { useToast } from '../components/ui/toast'
 import { Failed, Loading, MasterLink, Page, SourceChip } from '../components/bits'
 import { useSession } from '../auth'
 import { cn } from '../lib/utils'
 import {
-  FIELD_LABELS, ID_FIELDS, SEVERITY_WORDS, codeFor, consequence, guessPreset, presetOf, presetsFor, sentence,
+  FIELD_LABELS, ID_FIELDS, SEVERITY_WORDS, changedBy, codeFor, consequence, day, guessPreset, moment, outcome, presetOf, presetsFor, sentence,
 } from '../lib/rules'
 
 const SEVERITY_TONE: Record<string, string> = {
@@ -21,14 +22,13 @@ const SEVERITY_TONE: Record<string, string> = {
   info: 'bg-slate-50 text-slate-600 ring-slate-200',
 }
 
-function Severity({ s }: { s: DqRule['severity'] }) {
-  return <span className={cn('inline-flex rounded-md px-1.5 py-0.5 text-[11px] font-semibold ring-1 ring-inset', SEVERITY_TONE[s])}>{SEVERITY_WORDS[s].name}</span>
+function Severity({ s, says }: { s: DqRule['severity']; says?: string }) {
+  const pill = <span className={cn('inline-flex flex-shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ring-1 ring-inset', SEVERITY_TONE[s])} tabIndex={says ? 0 : undefined}>{SEVERITY_WORDS[s].name}</span>
+  return says ? <Tooltip content={says}>{pill}</Tooltip> : pill
 }
 
 const select = 'h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-brand-300'
 const label = 'mb-1 block text-xs font-medium text-ink-secondary'
-
-const when = (ms?: number | null) => (ms ? new Date(ms).toLocaleString() : '')
 
 // An on/off switch, as a button.
 function Switch({ on, disabled, onChange, name }: { on: boolean; disabled?: boolean; onChange: (on: boolean) => void; name: string }) {
@@ -50,7 +50,21 @@ function Switch({ on, disabled, onChange, name }: { on: boolean; disabled?: bool
 
 // ---- the records checked again
 
-function RecheckBar({ r, isAdmin }: { r: Recheck | null | undefined; isAdmin: boolean }) {
+// why every record was checked again, in plain words: the server says
+// "rule <code> saved", "rule <code> removed" or "asked for by <name>"
+function why(reason: string, rules: RuleRow[]): string {
+  const m = /^rule (\S+) (saved|removed)$/.exec(reason)
+  if (m) {
+    const r = rules.find((x) => x.code === m[1])
+    const named = r ? `“${sentence(r as unknown as DqRule)}”` : ''
+    return m[2] === 'removed' ? `a rule was deleted${named ? `: ${named}` : ''}`
+      : named ? `this rule was changed: ${named}` : 'a rule was changed'
+  }
+  const asked = /^asked for by (.+)$/.exec(reason)
+  return asked ? `${asked[1]} asked for it` : reason
+}
+
+function RecheckBar({ r, isAdmin, rules }: { r: Recheck | null | undefined; isAdmin: boolean; rules: RuleRow[] }) {
   const client = useQueryClient()
   const { toast } = useToast()
   const ask = useMutation({
@@ -73,20 +87,22 @@ function RecheckBar({ r, isAdmin }: { r: Recheck | null | undefined; isAdmin: bo
             <>
               <div className="font-medium text-ink">Checking every record again{r.total ? `: ${r.done.toLocaleString()} of ${r.total.toLocaleString()}` : ''}</div>
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted"><div className="h-full bg-brand-600 transition-all" style={{ width: `${share}%` }} /></div>
-              <div className="mt-1 text-xs text-ink-muted">Because {r.reason}. Nothing is merged or split.</div>
+              <div className="mt-1 text-xs text-ink-muted">Because {why(r.reason, rules)}. Nothing is merged or split.</div>
             </>
           ) : r.state === 'failed' ? (
             <span className="text-danger-700">The last check of every record failed: {r.error}</span>
           ) : (
             <span className="text-ink-secondary">
-              Every record was checked again {when(r.finished_ms)}, because {r.reason}
-              {r.changed > 0 ? `: ${r.changed.toLocaleString()} had an id set aside or given back.` : '.'}
+              <span title={moment(r.finished_ms)}>Every record was checked again on {day(r.finished_ms)}</span>, because {why(r.reason, rules)}.
+              {r.changed > 0
+                ? ` ${r.changed.toLocaleString()} ${r.changed === 1 ? 'record had an id' : 'records had ids'} start or stop being used for matching (an id a rule finds wrong is kept, but not matched on).`
+                : ' No record changed.'}
             </span>
           )}
         </div>
         {isAdmin && (
           <Button variant="outline" size="sm" disabled={!!going || ask.isPending} onClick={() => ask.mutate()}>
-            <RefreshCw className="h-3.5 w-3.5" /> Check every record again
+            <RefreshCw className={cn('h-3.5 w-3.5', (going || ask.isPending) && 'animate-spin')} /> {going || ask.isPending ? 'Checking…' : 'Check every record again'}
           </Button>
         )}
       </CardContent>
@@ -333,30 +349,48 @@ function RuleLine({ r, isAdmin, onEdit, onRemove, onTurn }: {
   onTurn: (on: boolean) => void
 }) {
   const asRule = r as unknown as DqRule
+  const by = changedBy(r.updated_by)
   return (
-    <li className={cn('flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center', !r.active && 'opacity-60')}>
+    <li className={cn('flex flex-col gap-2 px-5 py-4 sm:flex-row sm:items-start', !r.active && 'opacity-60')}>
       <div className="min-w-0 flex-1">
-        <div className="text-sm text-ink">
-          {r.built_in ? <span className="font-medium">{r.description}</span> : <><span className="font-medium">{sentence(asRule)}</span> <span className="text-ink-secondary">— {consequence(asRule)}</span></>}
-          {r.source && <span className="ml-1.5 align-middle"><SourceChip source={r.source} /></span>}
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1 text-sm font-medium text-ink">
+            {r.built_in ? r.description : sentence(asRule)}
+            {r.source && <span className="ml-1.5 align-middle"><SourceChip source={r.source} /></span>}
+          </div>
+          <Severity s={r.severity} says={outcome(asRule)} />
         </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-muted">
-          <Severity s={r.severity} />
-          <Link className="font-mono hover:text-brand-700 hover:underline" to={`/quality/problems?rule=${encodeURIComponent(r.code)}`}>{r.code}</Link>
-          {r.built_in ? <span className="flex items-center gap-1"><Lock className="h-3 w-3" /> always checked</span>
-            : r.updated_by && <span>changed by {r.updated_by}, {when(r.updated_at)}</span>}
-          {!r.active && <span className="font-medium">off</span>}
+        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-muted">
+          {r.built_in ? <span className="flex items-center gap-1"><Lock className="h-3 w-3" /> Always checked</span>
+            : by && <span title={moment(r.updated_at)}>{by} · {day(r.updated_at)}</span>}
+          {!r.active && <span>· <span className="font-medium">Off</span></span>}
+          <span aria-hidden>·</span>
+          <Tooltip content={<>Rule id: <span className="font-mono">{r.code}</span></>}>
+            <Link className="hover:text-brand-700 hover:underline" to={`/quality/problems?rule=${encodeURIComponent(r.code)}`}>What it found</Link>
+          </Tooltip>
         </div>
-        {r.advice && <p className="mt-1 text-xs text-ink-secondary"><span className="font-medium text-ink">What to do:</span> {r.advice}</p>}
+        {r.advice && (
+          <p className="mt-2 flex gap-1.5 rounded-md border-l-2 border-brand-200 bg-surface-muted/60 px-2.5 py-1.5 text-xs text-ink-secondary">
+            <Lightbulb className="mt-px h-3.5 w-3.5 flex-shrink-0 text-brand-600" aria-hidden />
+            <span><span className="font-medium text-ink">What to do:</span> {r.advice}</span>
+          </p>
+        )}
       </div>
       {!r.built_in && (
-        <div className="flex items-center gap-1">
-          <Switch on={r.active} disabled={!isAdmin} onChange={onTurn} name={r.code} />
+        <div className="flex items-center gap-2 sm:pt-0.5">
+          <Tooltip content={r.active ? 'Turn this rule off' : 'Turn this rule on'}>
+            <span className="inline-flex"><Switch on={r.active} disabled={!isAdmin} onChange={onTurn} name={sentence(asRule)} /></span>
+          </Tooltip>
           {isAdmin && (
-            <>
-              <Button variant="ghost" size="sm" onClick={onEdit} aria-label={`Change ${r.code}`}><Pencil className="h-3.5 w-3.5" /></Button>
-              <Button variant="ghost" size="sm" onClick={onRemove} aria-label={`Remove ${r.code}`}><Trash2 className="h-3.5 w-3.5" /></Button>
-            </>
+            <div className="ml-1 flex items-center gap-0.5 border-l border-border pl-2">
+              <Tooltip content="Edit rule">
+                <Button variant="ghost" size="sm" onClick={onEdit} aria-label={`Edit the rule: ${sentence(asRule)}`}><Pencil className="h-3.5 w-3.5" /></Button>
+              </Tooltip>
+              <Tooltip content="Delete rule">
+                <Button variant="ghost" size="sm" className="text-ink-muted hover:bg-danger-50 hover:text-danger-700" onClick={onRemove}
+                  aria-label={`Delete the rule: ${sentence(asRule)}`}><Trash2 className="h-3.5 w-3.5" /></Button>
+              </Tooltip>
+            </div>
           )}
         </div>
       )}
@@ -388,7 +422,7 @@ export default function DataQuality() {
   }
   const remove = useMutation({
     mutationFn: (code: string) => api.removeDqRule(code),
-    onSuccess: (_, code) => { toast({ title: `Rule ${code} removed`, description: 'Every record kept is being checked again.' }); setRemoving(null); refresh() },
+    onSuccess: () => { toast({ title: 'Rule deleted', description: 'Every record kept is being checked again.' }); setRemoving(null); refresh() },
   })
   const turn = useMutation({
     mutationFn: (r: DqRule) => api.saveDqRule(r),
@@ -411,13 +445,19 @@ export default function DataQuality() {
       subtitle="What every record is checked for as it comes in — from a file, the API or the Add a record page — and what happens when one breaks a rule."
       actions={isAdmin && <Button onClick={() => { setIsNew(true); setEditingAdvice(null); setEditing({ ...BLANK }) }}><Plus className="h-4 w-4" /> A rule</Button>}
     >
-      <RecheckBar r={summary.data?.recheck} isAdmin={isAdmin} />
+      <RecheckBar r={summary.data?.recheck} isAdmin={isAdmin} rules={data ?? []} />
       {(turn.error || remove.error) && <Failed error={turn.error ?? remove.error} />}
       {error ? <Failed error={error} /> : isLoading || !data ? <Loading /> : (
         <>
           {groups.byField.map((g) => (
             <Card key={g.field} className="overflow-hidden">
-              <div className="border-b border-border px-5 py-3 text-sm font-semibold text-ink">{FIELD_LABELS[g.field] ?? g.field}</div>
+              <div className="flex items-baseline gap-2 border-b border-border px-5 py-3">
+                <span className="text-sm font-semibold text-ink">{FIELD_LABELS[g.field] ?? g.field}</span>
+                <span className="text-xs text-ink-muted">
+                  {g.rules.length} {g.rules.length === 1 ? 'rule' : 'rules'}
+                  {g.rules.some((r) => !r.active) ? ` · ${g.rules.filter((r) => !r.active).length} off` : ''}
+                </span>
+              </div>
               <ul className="divide-y divide-border">
                 {g.rules.map((r) => (
                   <RuleLine
@@ -434,7 +474,10 @@ export default function DataQuality() {
           ))}
           <Card className="overflow-hidden">
             <div className="border-b border-border px-5 py-3">
-              <div className="text-sm font-semibold text-ink">Always checked</div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-sm font-semibold text-ink">Always checked</span>
+                <span className="text-xs text-ink-muted">{groups.builtIns.length} rules</span>
+              </div>
               <div className="text-xs text-ink-muted">What can't be read at all holds a record, whatever the rules above say. These can't be changed.</div>
             </div>
             <ul className="divide-y divide-border">
@@ -446,13 +489,13 @@ export default function DataQuality() {
       {editing && <Editor key={editing.code || 'new'} start={editing} startAdvice={editingAdvice} isNew={isNew} sources={sources} onDone={() => setEditing(null)} />}
       {removing && (
         <Modal
-          title="Remove this rule?"
-          subtitle={removing.code}
+          title="Delete this rule?"
+          subtitle={sentence(asRule(removing))}
           onClose={() => setRemoving(null)}
           footer={
             <>
               <Button variant="ghost" size="sm" onClick={() => setRemoving(null)}>Keep it</Button>
-              <Button variant="destructive" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(removing.code)}>Remove it</Button>
+              <Button variant="destructive" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(removing.code)}>Delete it</Button>
             </>
           }
         >
