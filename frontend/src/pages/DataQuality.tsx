@@ -171,10 +171,13 @@ function PreviewIt({ rule }: { rule: DqRule }) {
   )
 }
 
-function Editor({ start, isNew, sources, onDone }: { start: DqRule; isNew: boolean; sources: string[]; onDone: () => void }) {
+function Editor({ start, startAdvice, isNew, sources, onDone }: { start: DqRule; startAdvice: string | null; isNew: boolean; sources: string[]; onDone: () => void }) {
   const client = useQueryClient()
   const { toast } = useToast()
   const [r, setR] = useState<DqRule>(start)
+  // what a steward is told to do; a new rule left as it is says its check's
+  const [advice, setAdvice] = useState(startAdvice ?? '')
+  const [adviceTouched, setAdviceTouched] = useState(!isNew)
   const preset = guessPreset(r)
   const [wordsTouched, setWordsTouched] = useState(!isNew)
   const said = sentence(r)
@@ -194,7 +197,7 @@ function Editor({ start, isNew, sources, onDone }: { start: DqRule; isNew: boole
   const range = (r.expr ?? '..').split('..')
 
   const save = useMutation({
-    mutationFn: () => api.saveDqRule(rule),
+    mutationFn: () => api.saveDqRule(rule, adviceTouched ? advice : undefined),
     onSuccess: () => {
       toast({ title: `Rule saved`, description: 'Every record kept is being checked again.' })
       client.invalidateQueries({ queryKey: ['dq-rules'] })
@@ -295,6 +298,16 @@ function Editor({ start, isNew, sources, onDone }: { start: DqRule; isNew: boole
             onChange={(e) => { setWordsTouched(true); setR({ ...r, description: e.target.value }) }}
           />
         </label>
+        <label className="sm:col-span-2">
+          <span className={label}>What to do about it</span>
+          <textarea
+            className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-brand-300"
+            rows={2}
+            value={advice}
+            onChange={(e) => { setAdviceTouched(true); setAdvice(e.target.value) }}
+            placeholder={isNew ? 'Left blank, a ready-made check says what to do itself' : 'e.g. Check the value with the source'}
+          />
+        </label>
         {isNew && (
           <label className="sm:col-span-2">
             <span className={label}>Code (optional)</span>
@@ -334,6 +347,7 @@ function RuleLine({ r, isAdmin, onEdit, onRemove, onTurn }: {
             : r.updated_by && <span>changed by {r.updated_by}, {when(r.updated_at)}</span>}
           {!r.active && <span className="font-medium">off</span>}
         </div>
+        {r.advice && <p className="mt-1 text-xs text-ink-secondary"><span className="font-medium text-ink">What to do:</span> {r.advice}</p>}
       </div>
       {!r.built_in && (
         <div className="flex items-center gap-1">
@@ -355,6 +369,7 @@ export default function DataQuality() {
   const client = useQueryClient()
   const { toast } = useToast()
   const [editing, setEditing] = useState<DqRule | null>(null)
+  const [editingAdvice, setEditingAdvice] = useState<string | null>(null)
   const [isNew, setIsNew] = useState(false)
   const [removing, setRemoving] = useState<RuleRow | null>(null)
   const { data, error, isLoading } = useQuery({ queryKey: ['dq-rules'], queryFn: api.dqRules })
@@ -394,7 +409,7 @@ export default function DataQuality() {
     <Page
       title="Rules"
       subtitle="What every record is checked for as it comes in — from a file, the API or the Add a record page — and what happens when one breaks a rule."
-      actions={isAdmin && <Button onClick={() => { setIsNew(true); setEditing({ ...BLANK }) }}><Plus className="h-4 w-4" /> A rule</Button>}
+      actions={isAdmin && <Button onClick={() => { setIsNew(true); setEditingAdvice(null); setEditing({ ...BLANK }) }}><Plus className="h-4 w-4" /> A rule</Button>}
     >
       <RecheckBar r={summary.data?.recheck} isAdmin={isAdmin} />
       {(turn.error || remove.error) && <Failed error={turn.error ?? remove.error} />}
@@ -409,7 +424,7 @@ export default function DataQuality() {
                     key={r.code}
                     r={r}
                     isAdmin={isAdmin}
-                    onEdit={() => { setIsNew(false); setEditing(asRule(r)) }}
+                    onEdit={() => { setIsNew(false); setEditingAdvice(r.advice ?? null); setEditing(asRule(r)) }}
                     onRemove={() => setRemoving(r)}
                     onTurn={(on) => turn.mutate({ ...asRule(r), active: on })}
                   />
@@ -428,7 +443,7 @@ export default function DataQuality() {
           </Card>
         </>
       )}
-      {editing && <Editor key={editing.code || 'new'} start={editing} isNew={isNew} sources={sources} onDone={() => setEditing(null)} />}
+      {editing && <Editor key={editing.code || 'new'} start={editing} startAdvice={editingAdvice} isNew={isNew} sources={sources} onDone={() => setEditing(null)} />}
       {removing && (
         <Modal
           title="Remove this rule?"

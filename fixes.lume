@@ -1,0 +1,82 @@
+# fixes.lume — a problem the data-quality rules found is one a steward can
+# deal with. A steward may accept it as no problem, for the value it is
+# about: it leaves the problems still open, and an id it set aside is
+# matched on again. A value changed since opens it again. A steward may
+# withdraw an acceptance, which opens it again too. Each is kept, with who
+# and why, and none is lost: a decision withdrawn is kept, marked so.
+#
+# A record a steward's decision gives an id back may now match another
+# master's: the pair goes to a steward, marked, and is never merged by a
+# rule (store.rematch_in).
+
+import json
+import postgres
+import postgres.Db
+import dq
+import feed
+import findings
+import nickname
+import recheck
+import store
+
+# What accepting or withdrawing came to: the record, its master, the ids it
+# had set aside that it now has not, or has that it had not, and the record
+# it was put to a steward with, if any.
+pub struct Decided:
+  finding: Int
+  record: Str
+  master: Int
+  status: Str
+  given_back: [Str]
+  set_aside: [Str]
+  review_with: Str?
+
+# the fields whose ids a record has set aside, by its JSON
+def aside_fields(db: Db, id: Str) -> [Str] or Error =
+  Ok(recheck.aside_of(db.query_one("SELECT set_aside::text AS a FROM mdm.person WHERE id = $1", [id.sql])?.opt_str("a")?)?.keys.to_list.sort)
+
+# A problem accepted as none, by a steward, and why.
+pub def accept(db: Db, finding: Int, reason: Str, by: Str) -> Decided or Error:
+  return Error("say why it is no problem: a reason is kept with the decision") if reason.trim.empty?
+  db.transaction do |tx|
+    f = tx.query_opt("""
+      SELECT f.person_id, f.rule, f.field, f.kind, f.corrected_by, (#{findings.VALUE_KEY}) AS value_key, (#{findings.ACCEPTED}) AS accepted
+      FROM mdm.finding f LEFT JOIN mdm.person p ON p.id = f.person_id WHERE f.id = $1
+      """, [finding.sql])?.or_error("no problem #{finding}")?
+    id = match f.opt_str("person_id")?:
+      Some(i) -> i
+      None -> return Error("problem #{finding} holds a row in quarantine: fix the row there, or drop it")
+    return Error("problem #{finding} is a value kept fixed, not a problem") if f.str("kind")? != "problem"
+    return Error("problem #{finding} was corrected already") if f.opt_int("corrected_by")? != None
+    return Error("problem #{finding} was accepted already") if f.bool("accepted")?
+    had = aside_fields(tx, id)?
+    tx.execute("""
+      INSERT INTO mdm.finding_decision (person_id, rule, field, value_key, reason, decided_by) VALUES ($1, $2, $3, $4, $5, $6)
+      """, [id.sql, f.str("rule")?.sql, f.str("field")?.sql, f.str("value_key")?.sql, reason.trim.sql, by.sql])?
+    (was, now, master) = recheck.judge_one(tx, dq.ready(dq.rules(tx)?)?, id)?
+    review = if now.block_keys != was.block_keys: store.rematch_in(tx, now, master, "accepted", nickname.load(tx)?)? else: None
+    has = aside_fields(tx, id)?
+    back = had.reject { |x| has.contains?(x) }.to_list
+    feed.note(tx, "problem.accepted", [("finding", finding), ("record", id), ("rule", f.str("rule")?), ("given_back", back), ("by", by)])?
+    Ok(Decided(finding: finding, record: id, master: master, status: "accepted", given_back: back, set_aside: [], review_with: review))
+
+# An acceptance withdrawn: the problem open again, an id it gave back set
+# aside again, as the rule says. Nothing merged since is undone.
+pub def reopen(db: Db, finding: Int, by: Str) -> Decided or Error:
+  db.transaction do |tx|
+    f = tx.query_opt("""
+      SELECT f.person_id, f.rule, f.field, (#{findings.VALUE_KEY}) AS value_key
+      FROM mdm.finding f LEFT JOIN mdm.person p ON p.id = f.person_id WHERE f.id = $1
+      """, [finding.sql])?.or_error("no problem #{finding}")?
+    id = f.opt_str("person_id")?.or_error("problem #{finding} was not accepted")?
+    n = tx.execute("""
+      UPDATE mdm.finding_decision SET withdrawn_by = $5, withdrawn_at = now()
+      WHERE person_id = $1 AND rule = $2 AND field = $3 AND value_key = $4 AND withdrawn_at IS NULL
+      """, [id.sql, f.str("rule")?.sql, f.str("field")?.sql, f.str("value_key")?.sql, by.sql])?
+    return Error("problem #{finding} was not accepted") if n == 0
+    had = aside_fields(tx, id)?
+    (_, _, master) = recheck.judge_one(tx, dq.ready(dq.rules(tx)?)?, id)?
+    has = aside_fields(tx, id)?
+    aside = has.reject { |x| had.contains?(x) }.to_list
+    feed.note(tx, "problem.reopened", [("finding", finding), ("record", id), ("rule", f.str("rule")?), ("set_aside", aside), ("by", by)])?
+    Ok(Decided(finding: finding, record: id, master: master, status: "open", given_back: [], set_aside: aside, review_with: None))

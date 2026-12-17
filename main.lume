@@ -276,7 +276,7 @@ def quality_line(what: Str, r: http.Response or Error) -> Str:
     None -> line(what, r)
     Some(j) ->
       t = j.get("tiles").or(Json.Null)
-      var out = "#{what}\n  -> records #{num(t, "records")}, clean #{num(t, "clean")}, flagged #{num(t, "flagged")}, set aside #{num(t, "set_aside")}, fixed #{num(t, "fixed")}, held #{num(t, "held")}"
+      var out = "#{what}\n  -> records #{num(t, "records")}, clean #{num(t, "clean")}, flagged #{num(t, "flagged")}, set aside #{num(t, "set_aside")}, fixed #{num(t, "fixed")}, held #{num(t, "held")}, accepted #{num(t, "accepted")}, corrected #{num(t, "corrected")}"
       for s in j.get("sources").map { |x| x.items }.or([]):
         out += "\n  source #{text(s, "source")}: records #{num(s, "records")}, clean #{num(s, "clean")}, flagged #{num(s, "flagged")}, set aside #{num(s, "set_aside")}, fixed #{num(s, "fixed")}, held #{num(s, "held")}; most found: #{text(s, "top_rule")} (#{num(s, "top_count")})"
       for f in j.get("fields").map { |x| x.items }.or([]):
@@ -295,7 +295,8 @@ def problems_line(what: Str, r: http.Response or Error) -> Str:
       for p in j.get("problems").map { |x| x.items }.or([]):
         at = if text(p, "record") == "-": "held row, line #{num(p, "line")} of batch #{num(p, "batch")}" else: "#{text(p, "record")} in master #{num(p, "master")}"
         aside = if p.get("set_aside").and_then { |b| b.bool } == Some(true): ", set aside" else: ""
-        out += "\n  #{text(p, "rule")} #{text(p, "field")} #{text(p, "severity")} #{text(p, "kind")}#{aside}: #{at}: #{text(p, "message").slice(0, 110)}"
+        status = if text(p, "status") == "open" or text(p, "status") == "fixed": "" else: " [#{text(p, "status")} by #{text(p, "decided_by")}: #{text(p, "reason")}]"
+        out += "\n  #{text(p, "rule")} #{text(p, "field")} #{text(p, "severity")} #{text(p, "kind")}#{aside}#{status}: #{at}: #{text(p, "message").slice(0, 110)}"
       out
 
 # The latest re-check, once it is done: its state, and how many records it
@@ -856,6 +857,34 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(post_as(session, "#{api_}/quality/recheck", json.obj([])).map { |r| "POST /api/quality/recheck\n  -> #{r.status}" }.or("POST /api/quality/recheck\n  -> no answer"))
   seen.push("the records checked again\n" + await rechecked(session, api_))
   seen.push(quality_line("GET /api/quality/summary, checked again", as_(session, "GET", "#{api_}/quality/summary").send))
+  # a problem accepted as none, for its value: Hana's MBI, which has a B,
+  # matched on again; the same MBI of her other record accepted too puts the
+  # two to a steward, not merged; a re-check keeps both; one withdrawn sets
+  # its MBI aside again
+  open_mbi = as_(session, "GET", "#{api_}/quality/problems?field=mbi&status=open").send
+  seen.push(problems_line("GET /api/quality/problems?field=mbi&status=open", open_mbi))
+  seen.push("  what to do: #{open_mbi.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("problems") }.and_then { |j| j.at(0) }.map { |p| text(p, "advice") }.or("?")}")
+  hana5 = first_id(as_(session, "GET", "#{api_}/quality/problems?q=CIL-dq-5&field=mbi&status=open").send, "problems", "id")
+  hana6 = first_id(as_(session, "GET", "#{api_}/quality/problems?q=CIL-dq-6&field=mbi&status=open").send, "problems", "id")
+  because = json.obj([("reason", "the member's card says 1BG4TE5MK73".to_json)])
+  seen.push(line("POST /api/quality/problems/<Hana's MBI>/accept, the viewer", post_as(viewer_sees, "#{api_}/quality/problems/#{hana5}/accept", because)))
+  seen.push(line("POST /api/quality/problems/<Hana's MBI>/accept, no reason", post_as(session, "#{api_}/quality/problems/#{hana5}/accept", json.obj([("reason", " ".to_json)]))))
+  seen.push(line("POST /api/quality/problems/<Hana's MBI>/accept", post_as(session, "#{api_}/quality/problems/#{hana5}/accept", because)))
+  seen.push(line("POST /api/quality/problems/<Hana's MBI>/accept, again", post_as(session, "#{api_}/quality/problems/#{hana5}/accept", because)))
+  seen.push(line("POST /api/quality/problems/999999999/accept", post_as(session, "#{api_}/quality/problems/999999999/accept", because)))
+  seen.push(line("GET /api/people/CIL-dq-5, its MBI accepted", as_(session, "GET", "#{api_}/people/CIL-dq-5").send))
+  seen.push(line("POST /api/quality/problems/<her other record's MBI>/accept", post_as(session, "#{api_}/quality/problems/#{hana6}/accept", because)))
+  changed_after = as_(session, "GET", "#{api_}/reviews?limit=100").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("reviews") }.map { |rs| rs.items.filter { |x| text(x, "after_change") != "-" }
+    .map { |x| "#{text(x.get("a").or(Json.Null), "id")} and #{text(x.get("b").or(Json.Null), "id")} by #{text(x, "rule")}, after: #{text(x, "after_change")}" }.to_list }.or([])
+  seen.push("GET /api/reviews, those after a steward's change\n  -> #{changed_after.join("; ")}")
+  seen.push(problems_line("GET /api/quality/problems?field=mbi&status=accepted", as_(session, "GET", "#{api_}/quality/problems?field=mbi&status=accepted").send))
+  seen.push(post_as(session, "#{api_}/quality/recheck", json.obj([])).map { |r| "POST /api/quality/recheck\n  -> #{r.status}" }.or("POST /api/quality/recheck\n  -> no answer"))
+  seen.push("the records checked again\n" + await rechecked(session, api_))
+  seen.push(line("GET /api/people/CIL-dq-6, its MBI still accepted", as_(session, "GET", "#{api_}/people/CIL-dq-6").send))
+  seen.push(line("POST /api/quality/problems/<her other record's MBI>/reopen", post_as(session, "#{api_}/quality/problems/#{hana6}/reopen", json.obj([]))))
+  seen.push(line("POST /api/quality/problems/<her other record's MBI>/reopen, again", post_as(session, "#{api_}/quality/problems/#{hana6}/reopen", json.obj([]))))
+  seen.push(line("GET /api/people/CIL-dq-6, its MBI set aside again", as_(session, "GET", "#{api_}/people/CIL-dq-6").send))
+  seen.push(quality_line("GET /api/quality/summary?source=CIL, one accepted", as_(session, "GET", "#{api_}/quality/summary?source=CIL").send))
   # nicknames: rules 3 and 4 count one as the same first name; an admin
   # adds a pair, or switches one off, and a viewer only reads them
   seen.push(pairs_line("GET /api/nicknames?q=bob&limit=2", as_(session, "GET", "#{api_}/nicknames?q=bob&limit=2").send))

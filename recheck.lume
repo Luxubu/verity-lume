@@ -185,6 +185,28 @@ pub def placed(p: Person, aside: {Str: Str}, found: [Finding]) -> (Person, [(Str
     ))
   quality.set_aside(whole, found)
 
+# A steward's decisions that these records' problems are none (fixes.lume),
+# still standing: for each record, the rule, field and value each is about.
+pub def accepted_of(tx: Db, ids: [Str]) -> {Str: [(Str, Str, Str)]} or Error:
+  var out: {Str: [(Str, Str, Str)]} = {}
+  for r in tx.query("SELECT person_id, rule, field, value_key FROM mdm.finding_decision WHERE person_id = ANY($1) AND withdrawn_at IS NULL", [ids.sql])?:
+    id = r.str("person_id")?
+    var had = out[id].or([])
+    had.push((r.str("rule")?, r.str("field")?, r.str("value_key")?))
+    out[id] = had
+  Ok(out)
+
+# the value a finding of this record is about, as a decision keeps it: an
+# SSN's hash, else the value as it came (findings.VALUE_KEY)
+pub def value_key(f: Finding, p: Person, aside: {Str: Str}) -> Str =
+  if f.field == "ssn": either(p.ssn_hash, aside["ssn"]).or("") else: f.value.or("")
+
+# What sets a record's ids aside: what was found, but a problem a steward
+# accepted as none, for the value it is about. A finding accepted is kept,
+# and shown as accepted; its id is matched on.
+pub def unaccepted(found: [Finding], accepted: [(Str, Str, Str)], p: Person, aside: {Str: Str}) -> [Finding] =
+  found.reject { |f| accepted.any? { |a| a.0 == f.rule and a.1 == f.field and a.2 == value_key(f, p, aside) } }.to_list
+
 # whether the ids set aside are those a record has set aside already
 def same_aside(set: [(Str, Str)], aside: {Str: Str}) -> Bool =
   set.len == aside.len and set.all? { |a| aside[a.0] == Some(a.1) }
@@ -212,18 +234,24 @@ def page(db: Db, ready: ([DqRule], {Str: regex.Regex}), after: Str) -> Page or E
     for r in rows:
       ids.push(r.str("id")?)
     var before: {Str: [(Finding, Str?)]} = {}
-    for r in tx.query("SELECT person_id, rule, field, severity, kind, message, value FROM mdm.finding WHERE person_id = ANY($1) ORDER BY id", [ids.sql])?:
+    var numbered: {Str: [(Int, Finding)]} = {}
+    for r in tx.query("SELECT id, person_id, rule, field, severity, kind, message, value FROM mdm.finding WHERE person_id = ANY($1) AND corrected_by IS NULL ORDER BY id", [ids.sql])?:
       id = r.str("person_id")?
+      f = finding_of(r)?
       var had = before[id].or([])
-      had.push(finding_of(r)?)
+      had.push(f)
       before[id] = had
+      var nums = numbered[id].or([])
+      nums.push((r.int("id")?, f.0))
+      numbered[id] = nums
+    decided = accepted_of(tx, ids)?
     var moves: [(Person, Person, [(Str, Str)])] = []
     var found: [(Str, [Finding], [(Str, Str)])] = []
     for r in rows:
       p = store.from_row(r)?
       aside = aside_of(r.opt_str("aside")?)?
       now = judged(ready, p, aside, aside_of(r.opt_str("came")?)?.to_list, before[p.id].or([]))
-      (q, set) = placed(p, aside, now)
+      (q, set) = placed(p, aside, unaccepted(now, decided[p.id].or([]), p, aside))
       found.push((p.id, now, set))
       if q.block_keys != p.block_keys or not same_aside(set, aside):
         moves.push((p, q, set))
@@ -242,10 +270,42 @@ def page(db: Db, ready: ([DqRule], {Str: regex.Regex}), after: Str) -> Page or E
       if q.block_keys != was.block_keys:
         tx.execute("DELETE FROM mdm.block WHERE person_id = $1", [q.id.sql])?
         tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [q.block_keys.sql, q.id.sql])?
-    tx.execute("DELETE FROM mdm.finding WHERE person_id = ANY($1)", [ids.sql])?
     for id, now, set in found:
-      quality.keep(tx, now, Some(id), None, None, quality.source_of(id), set)?
+      quality.replace(tx, id, numbered[id].or([]), now, set)?
     Ok(Page(last: Some(ids.at(ids.len - 1)), judged: ids.len, changed: moves.len))
+
+# One record judged again, as a page of a re-check judges each, in a
+# transaction the caller keeps: after a steward accepted a problem in it as
+# none, or withdrew that. Its keys are held first, those it has and those it
+# would have with every id given back. What it was and is now, and its
+# master.
+pub def judge_one(tx: Db, ready: ([DqRule], {Str: regex.Regex}), id: Str) -> (Person, Person, Int) or Error:
+  r = tx.query_opt("SELECT #{store.COLUMNS}, p.set_aside::text AS aside, p.came::text AS came, p.master_id FROM mdm.person p WHERE p.id = $1", [id.sql])?
+    .or_error("no record `#{id}`")?
+  p = store.from_row(r)?
+  aside = aside_of(r.opt_str("aside")?)?
+  (whole, _) = placed(p, aside, [])
+  store.lock_keys(tx, p.block_keys + whole.block_keys + ["ID:#{id}"])?
+  var before: [(Finding, Str?)] = []
+  var numbered: [(Int, Finding)] = []
+  for f in tx.query("SELECT id, rule, field, severity, kind, message, value FROM mdm.finding WHERE person_id = $1 AND corrected_by IS NULL ORDER BY id", [id.sql])?:
+    got = finding_of(f)?
+    before.push(got)
+    numbered.push((f.int("id")?, got.0))
+  now = judged(ready, p, aside, aside_of(r.opt_str("came")?)?.to_list, before)
+  (q, set) = placed(p, aside, unaccepted(now, accepted_of(tx, [id])?[id].or([]), p, aside))
+  if q.block_keys != p.block_keys or not same_aside(set, aside):
+    tx.execute("""
+      UPDATE mdm.person SET ssn_hash = $2, mbi = $3, hicn = $4, carrier = $5, account = $6, group_id = $7, member_id = $8,
+        set_aside = $9::text::jsonb
+      WHERE id = $1
+      """, [q.id.sql, q.ssn_hash.sql, q.ids.mbi.sql, q.ids.hicn.sql, q.ids.carrier.sql, q.ids.account.sql, q.ids.group.sql,
+        q.ids.member_id.sql, quality.aside_json(set).sql])?
+    if q.block_keys != p.block_keys:
+      tx.execute("DELETE FROM mdm.block WHERE person_id = $1", [id.sql])?
+      tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [q.block_keys.sql, id.sql])?
+  quality.replace(tx, id, numbered, now, set)?
+  Ok((p, q, r.int("master_id")?))
 
 # A re-check read to its end, a page at a time, while it is still this
 # reader's: one taken by another, or ended by a newer one, stops.
@@ -334,6 +394,25 @@ test "an id a rule now finds wrong is set aside, and one it no longer does given
   assert set2 == [("mbi", "0BG4TE5MK73")]
   assert same_aside(set2, {"mbi": "0BG4TE5MK73"})
   assert not same_aside(set2, {})
+
+test "a problem a steward accepted sets no id aside, for the value it is about only":
+  mbi = rule("mbi", "mbi", "format", Some("^[1-9][A-Z0-9]{10}$"), "warn")
+  q = kept_person(Some("0BG4TE5MK73"), None)
+  found = judged(dq.ready([mbi])!, q, {}, [], [])
+  # accepted for this MBI: matched on, the problem still kept
+  (kept, set) = placed(q, {}, unaccepted(found, [("mbi", "mbi", "0BG4TE5MK73")], q, {}))
+  assert kept.ids.mbi == Some("0BG4TE5MK73")
+  assert set.empty?
+  assert found.len == 1
+  # accepted for another value, or by another rule: set aside, as before
+  (other, set2) = placed(q, {}, unaccepted(found, [("mbi", "mbi", "0BG4TE5MK74")], q, {}))
+  assert other.ids.mbi == None
+  assert set2 == [("mbi", "0BG4TE5MK73")]
+  assert unaccepted(found, [("mbi_two", "mbi", "0BG4TE5MK73")], q, {}).len == 1
+  # an SSN's by its hash, set aside or kept
+  fake = Finding(rule: "fake", field: "ssn", severity: "warn", kind: "problem", message: "a placeholder", value: None)
+  assert unaccepted([fake], [("fake", "ssn", "HASH")], q, {"ssn": "HASH"}).empty?
+  assert unaccepted([fake], [("fake", "ssn", "HASH")], q, {"ssn": "OTHER"}).len == 1
 
 test "an SSN's finding stays while its rule is on, and its SSN comes back when it is off":
   fake = rule("fake", "ssn", "not_one_of", Some("123456789"), "warn")

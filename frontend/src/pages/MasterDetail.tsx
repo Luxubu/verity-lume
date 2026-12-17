@@ -61,7 +61,7 @@ function IdLine({ ids, aside }: { ids: Person['ids']; aside: SetAside }) {
 // own: a problem flagged, an id set aside, a value read right as it was kept.
 function Quality({ master, records }: { master: number; records: Detail['records'] }) {
   const found = records.filter((r) => r.problems.length > 0)
-  const problems = found.reduce((n, r) => n + r.problems.filter((p) => p.kind === 'problem').length, 0)
+  const problems = found.reduce((n, r) => n + r.problems.filter((p) => p.kind === 'problem' && p.status === 'open').length, 0)
   return (
     <Card className="overflow-hidden lg:col-span-3">
       <CardHeader className="flex flex-wrap items-center justify-between gap-2">
