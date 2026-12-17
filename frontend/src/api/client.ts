@@ -88,7 +88,7 @@ export interface ListedMaster extends Master {
 }
 
 export type MasterFilter = '' | 'several' | 'problems' | 'review'
-export type MasterSort = 'records' | 'newest' | 'name'
+export type MasterSort = 'records' | 'newest' | 'name' | 'born'
 
 export interface MasterFind {
   q: string

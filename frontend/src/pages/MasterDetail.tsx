@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, GitMerge, Network, Scissors, Pencil, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
-import { api, type MasterDetail as Detail, type MergeEvent, type Person, type SetAside } from '../api/client'
+import { AlertTriangle, CalendarDays, CheckCircle2, GitMerge, Languages, Mail, MapPin, Network, Phone, Scissors, Pencil, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
+import { api, type ContactKind, type MasterDetail as Detail, type MergeEvent, type Person, type SetAside } from '../api/client'
 import { ConfirmReason } from '../components/ConfirmReason'
 import { Button } from '../components/ui/button'
 import { useToast } from '../components/ui/toast'
@@ -74,7 +74,7 @@ function Quality({ master, records, corrections }: { master: number; records: De
   const found = records.filter((r) => r.problems.length > 0)
   const problems = found.reduce((n, r) => n + r.problems.filter((p) => p.kind === 'problem' && p.status === 'open').length, 0)
   return (
-    <Card className="overflow-hidden lg:col-span-3">
+    <Card id="quality" className="scroll-mt-20 overflow-hidden lg:col-span-2">
       <CardHeader className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle className="flex items-center gap-2">
           Data quality
@@ -220,7 +220,7 @@ function History({ master }: { master: number }) {
   return (
     <Card className="overflow-hidden lg:col-span-3">
       <CardHeader className="flex flex-wrap items-center justify-between gap-2">
-        <CardTitle>History</CardTitle>
+        <CardTitle>Merge history</CardTitle>
         <span className="text-xs text-ink-muted">Each time records came together here, and each time that was undone, the latest first.</span>
       </CardHeader>
       {error ? (
@@ -256,6 +256,111 @@ function History({ master }: { master: number }) {
   )
 }
 
+// The person as they are now, at the top of their page: who they are, where
+// to reach them, and whether anything needs doing. Each value is the
+// primary one, as the Contact card below chooses it.
+function age(dob: string | null): number | null {
+  if (!dob) return null
+  const d = new Date(`${dob}T00:00:00`)
+  if (Number.isNaN(d.getTime())) return null
+  const now = new Date()
+  let y = now.getFullYear() - d.getFullYear()
+  if (now.getMonth() < d.getMonth() || (now.getMonth() === d.getMonth() && now.getDate() < d.getDate())) y--
+  return y
+}
+
+const HERO_FIELDS: { kind: ContactKind; label: string; icon: typeof MapPin }[] = [
+  { kind: 'address', label: 'Address', icon: MapPin },
+  { kind: 'phone', label: 'Phone', icon: Phone },
+  { kind: 'email', label: 'Email', icon: Mail },
+  { kind: 'language', label: 'Language', icon: Languages },
+]
+
+function Hero({ data }: { data: Detail }) {
+  const { master, records } = data
+  const contacts = useQuery({ queryKey: ['contacts', master.id], queryFn: () => api.contacts(master.id) })
+  const name = master.name || 'No name'
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?'
+  const sources = [...new Set(records.map((r) => r.record.source))].sort()
+  const problems = records.reduce((n, r) => n + r.problems.filter((p) => p.kind === 'problem' && p.status === 'open').length, 0)
+  const years = age(master.dob)
+  const primary = (k: ContactKind) => contacts.data?.items.find((i) => i.kind === k && i.primary)
+  const fallback = (k: ContactKind) =>
+    k === 'address' && master.address ? `${titleCase(master.address)}, ${place(master.city_state)} ${master.zip ?? ''}`.trim() : null
+  return (
+    <Card className="overflow-hidden lg:col-span-3">
+      <div className="h-1.5 bg-gradient-to-r from-brand-500 to-violet-500" />
+      <div className="space-y-5 px-5 py-5 sm:px-6">
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-brand-500 to-violet-600 text-xl font-semibold text-white">
+            {initials}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <h2 className="text-xl font-semibold leading-tight text-ink">{name}</h2>
+              <span className="font-mono text-xs text-ink-muted">#{master.id}</span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+              <Tooltip content={sources.join(', ')}>
+                <span className="rounded-full bg-surface-muted px-2.5 py-0.5 font-medium text-ink-secondary">
+                  {master.records} record{master.records === 1 ? '' : 's'} from {sources.length} source{sources.length === 1 ? '' : 's'}
+                </span>
+              </Tooltip>
+              {problems > 0 ? (
+                <a href="#quality" className="inline-flex items-center gap-1 rounded-full bg-warning-50 px-2.5 py-0.5 font-medium text-warning-700 hover:underline">
+                  <AlertTriangle className="h-3 w-3" /> {problems} open problem{problems === 1 ? '' : 's'}
+                </a>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-success-50 px-2.5 py-0.5 font-medium text-success-700">
+                  <CheckCircle2 className="h-3 w-3" /> No problems
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <div className="rounded-xl bg-surface-subtle px-4 py-3">
+            <dt className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+              <CalendarDays className="h-3.5 w-3.5" /> Born
+            </dt>
+            <dd className="mt-1 text-sm font-semibold text-ink">
+              {master.dob ? formatDob(master.dob) : '—'}
+              {years !== null && <span className="ml-1.5 font-normal text-ink-secondary">{years} yrs</span>}
+            </dd>
+          </div>
+          {HERO_FIELDS.map(({ kind, label, icon: Icon }) => {
+            const item = primary(kind)
+            const shown = item?.shown ?? (contacts.isLoading ? null : fallback(kind))
+            return (
+              <div key={kind} className={cn('rounded-xl bg-surface-subtle px-4 py-3', kind === 'address' && 'sm:col-span-2 xl:col-span-1')}>
+                <dt className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  <Icon className="h-3.5 w-3.5" /> {label}
+                </dt>
+                <dd className={cn('mt-1 break-words text-sm', shown ? 'font-semibold text-ink' : 'text-ink-muted')}>
+                  {contacts.isLoading ? '…' : shown ?? 'None on file'}
+                </dd>
+                {item && item.sources.length > 0 && (
+                  <p className="mt-0.5 truncate text-[11px] text-ink-muted">from {item.sources.join(', ')}</p>
+                )}
+              </div>
+            )
+          })}
+        </dl>
+      </div>
+    </Card>
+  )
+}
+
+// A heading between the person as they are and where they came from
+function Divider({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 pt-2 lg:col-span-3">
+      <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">{children}</h2>
+      <div className="h-px flex-1 bg-border" />
+    </div>
+  )
+}
+
 export default function MasterDetail() {
   const id = Number(useParams().id)
   const { data, error, isLoading } = useQuery({ queryKey: ['master', id], queryFn: () => api.master(id), enabled: Number.isFinite(id) })
@@ -282,7 +387,7 @@ export default function MasterDetail() {
   ]
 
   return (
-    <Page title={master.name || 'No name'} subtitle={`Master record #${master.id}, joined from ${master.records} record${master.records === 1 ? '' : 's'}.`}
+    <Page title="Golden record" subtitle="The person as they are now, then where it all came from."
       actions={
         <Link to={`/masters/${master.id}/tree`} className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-subtle">
           <Network className="h-4 w-4" /> Merge tree
@@ -290,8 +395,10 @@ export default function MasterDetail() {
       }
     >
       <div className="grid gap-6 lg:grid-cols-3">
+        <Hero data={data} />
+        <ContactCard master={master.id} />
         <Card className="lg:col-span-1">
-          <CardHeader><CardTitle>The master record</CardTitle></CardHeader>
+          <CardHeader><CardTitle>How the golden record was chosen</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <dl className="divide-y divide-border rounded-lg border border-border">
               {groups.map((g) => (
@@ -315,8 +422,10 @@ export default function MasterDetail() {
           </CardContent>
         </Card>
 
-        <Card className="lg:col-span-2 overflow-hidden">
-          <CardHeader><CardTitle>Its records</CardTitle></CardHeader>
+        <Quality master={master.id} records={records} corrections={data.corrections ?? []} />
+        <Divider>History</Divider>
+        <Card className="overflow-hidden lg:col-span-3">
+          <CardHeader><CardTitle>Source records ({records.length})</CardTitle></CardHeader>
           <Table>
             <TableHead>
               <TableRow>
@@ -381,8 +490,6 @@ export default function MasterDetail() {
             </TableBody>
           </Table>
         </Card>
-        <ContactCard master={master.id} />
-        <Quality master={master.id} records={records} corrections={data.corrections ?? []} />
         <History master={master.id} />
       </div>
       {undo.dialog}

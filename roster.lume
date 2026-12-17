@@ -83,19 +83,23 @@ pub enum Sort:
   MostRecords
   Newest
   Name
+  Born
 
 pub def sort_of(s: Str?) -> Sort or Error:
   match s.or(""):
     "" | "records" -> Ok(Sort.MostRecords)
     "newest" -> Ok(Sort.Newest)
     "name" -> Ok(Sort.Name)
-    other -> Error("`#{other}` is not a sort: they are records, newest and name")
+    "born" -> Ok(Sort.Born)
+    other -> Error("`#{other}` is not a sort: they are records, newest, name and born")
 
 def order_by(s: Sort) -> Str =
   match s:
     MostRecords -> "m.records DESC, m.id"
     Newest -> "m.id DESC"
     Name -> "m.last_name NULLS LAST, m.first_name NULLS LAST, m.id"
+    # the oldest first
+    Born -> "m.dob NULLS LAST, m.id"
 
 # each filter as SQL on a master `m`
 SEVERAL = "(SELECT count(DISTINCT split_part(p.id, '-', 1)) FROM mdm.person p WHERE p.master_id = m.id) >= 2"
@@ -224,4 +228,6 @@ test "a filter and a sort are read from the page's words, and a wrong one said s
   assert only_of(Some("bad")).error?
   assert sort_of(Some("newest")) == Ok(Sort.Newest)
   assert sort_of(Some("name")) == Ok(Sort.Name)
+  assert sort_of(Some("born")) == Ok(Sort.Born)
+  assert order_by(Sort.Born).starts_with?("m.dob")
   assert sort_of(Some("bad")).error?

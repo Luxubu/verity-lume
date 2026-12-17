@@ -519,10 +519,14 @@ GET /api/masters?sort=name&limit=2
   -> 846 in all, read as ""
   #350 Ayla Abernathy, 3 records: CLAIMS 1, CRM 1, EHR 1
   #511 Lorna Abernathy, 4 records: CLAIMS 1, CRM 1, EHR 1, PORTAL 1
+GET /api/masters?sort=born&limit=2
+  -> 846 in all, read as ""
+  #846 Ezra Pine, 2 records: CIL 2
+  #82 Mckenzie Price, 3 records: CLAIMS 1, CRM 1, EHR 1
 GET /api/masters?filter=bad
   -> 400 {"error":"`bad` is not a filter: they are all, several, problems and review"}
 GET /api/masters?sort=bad
-  -> 400 {"error":"`bad` is not a sort: they are records, newest and name"}
+  -> 400 {"error":"`bad` is not a sort: they are records, newest, name and born"}
 POST /api/masters/find, a name
   -> 2 in all, read as ""
   #844 Hana Lind, 1 records: CIL 1
