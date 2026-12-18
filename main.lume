@@ -91,6 +91,25 @@ def report(loaded: store.Loaded):
 # the most requests answered at once; the next waits for one of them
 MOST_AT_ONCE = 64
 
+# Addresses kept before they were kept in the USPS's standard form, put in
+# it a page at a time while the service answers; it stops with the server,
+# and goes on from the start the next time.
+async def restandardizing(db: Db, server: http.Server) -> ():
+  var after = ""
+  var total = 0
+  var more = true
+  while more and server.open?:
+    match store.restandardize_page(db, after):
+      Ok((n, Some(last))) ->
+        total += n
+        after = last
+      Ok((_, None)) -> more = false
+      Error(e) ->
+        log.error("cannot put addresses in the USPS's standard form; tried again at the next start", [("why", e.message)])
+        more = false
+    await Time.sleep(10)
+  log.info("addresses put in the USPS's standard form", [("records", total)]) if total > 0
+
 # Answers each request in a task of its own, until the server closes — when
 # the program is told to stop, say — then finishes those it is answering.
 # A request that could not be answered is logged, and the rest go on.
@@ -110,6 +129,9 @@ async def serve(server: http.Server, db: Db, url: Str, header: Str?, single: Sso
   sweeping = spawn: await feed.sweeping(db, server)
   reading_on = spawn: await ingest.reading_on(db, server)
   checking = spawn: await recheck.checking(db, server)
+  # addresses kept before they were kept in the USPS's standard form, put in
+  # it beside the requests, so a large database answers its health checks
+  restandardized = spawn: await restandardizing(db, server)
   var answering: [Task[() or Error]] = []
   for req in server.incoming:
     answering.push(spawn: api.handle(db, APP, f, header, single, req))
@@ -126,6 +148,7 @@ async def serve(server: http.Server, db: Db, url: Str, header: Str?, single: Sso
   await sweeping
   await reading_on
   await checking
+  await restandardized
   ()
 
 # --- the check's identity provider ---------------------------------------------
@@ -1410,9 +1433,6 @@ async def main -> () or Error:
       local = address.starts_with?("127.") or address.starts_with?("localhost:") or address.starts_with?("[::1]:")
       return Error("serving on #{address}, beyond this machine, wants a salt of its own for SSNs: set MDM_SSN_SALT") if not local and Env.get("MDM_SSN_SALT") == None
       log.info("a new database: its tables made, empty", []) if store.ready(db)?
-      # addresses kept before they were kept in the USPS's standard form
-      fixed_up = store.restandardize(db)?
-      log.info("addresses put in the USPS's standard form", [("records", fixed_up)]) if fixed_up > 0
       server = http.listen(address)?.whole_bodies(WHOLE).close_on_signal
       # behind a proxy, the header it says a client's address in
       header: Str? = Env.get("VERITY_CLIENT_HEADER").map { |h| h.trim }.and_then { |h| if h.empty?: None else: Some(h) }

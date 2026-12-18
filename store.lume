@@ -254,6 +254,7 @@ PERSON_KEYS = """
   ALTER TABLE mdm.person ADD PRIMARY KEY (id);
   ALTER TABLE mdm.person ADD FOREIGN KEY (master_id) REFERENCES mdm.master (id);
   CREATE INDEX person_master ON mdm.person (master_id);
+  CREATE INDEX person_addr_unconverted ON mdm.person (id) WHERE addr_status IS NULL AND address IS NOT NULL;
   ALTER TABLE mdm.review ADD FOREIGN KEY (a) REFERENCES mdm.person (id);
   ALTER TABLE mdm.review ADD FOREIGN KEY (b) REFERENCES mdm.person (id);
   ANALYZE mdm.person;
@@ -807,51 +808,81 @@ pub def find(db: Db, id: Str) -> Person? or Error:
     Some(r) -> Ok(Some(from_row(r)?))
     None -> Ok(None)
 
-# Works out a master's record again from the records it has.
 # Addresses kept before they were kept in the USPS's standard form (address
 # parts with no status): each put in it now, with its parts, its key for
 # candidates, and a steward's choice of it (contacts) moved with it; then
 # the golden records of their masters made again. A page at a time; how
-# many it put in the standard form. Run as the service starts.
+# many it put in the standard form. Run beside the service, once it
+# answers (main.lume `restandardizing`).
 pub def restandardize(db: Db) -> Int or Error:
   var total = 0
+  var after = ""
   while true:
-    rows = db.query("""
-      SELECT id, address, address_as_sent, city_state, zip, master_id FROM mdm.person
-      WHERE addr_status IS NULL AND address IS NOT NULL ORDER BY id LIMIT 500
-      """, [])?
-    return Ok(total) if rows.empty?
-    done = db.transaction do |tx|
-      var masters: [Int] = []
-      for r in rows:
-        id = r.str("id")?
-        old = r.str("address")?
-        line = postal.standard(old, "").or(old)
-        p = Person(id: id, ssn_hash: None, first_name: None, last_name: None, dob: None, address: Some(line), address_as_sent: r.opt_str("address_as_sent")?,
-          city_state: r.opt_str("city_state")?, zip: r.opt_str("zip")?, phone: None, email: None, language: None, ids: person.no_ids())
-        tx.execute("""
-          UPDATE mdm.person SET address = $2, address_as_sent = $3, addr_number = $4, addr_predir = $5, addr_street = $6, addr_suffix = $7,
-            addr_postdir = $8, addr_unit_type = $9, addr_unit = $10, addr_po_box = $11, addr_status = $12
-          WHERE id = $1
-          """, [id.sql, line.sql] + address_fields(p))?
-        if line != old:
-          zip = r.opt_str("zip")?
-          match zip:
-            Some(z) ->
-              tx.execute("DELETE FROM mdm.block WHERE person_id = $1 AND key = $2", [id.sql, "ADDR_ZIP:#{old}|#{z}".sql])?
-              tx.execute("INSERT INTO mdm.block (key, person_id) VALUES ($1, $2)", ["ADDR_ZIP:#{line}|#{z}".sql, id.sql])?
-            None -> ()
-          tail = "|#{r.opt_str("city_state")?.or("")}|#{zip.or("")}"
-          tx.execute("UPDATE mdm.contact_choice SET value_key = $2 WHERE kind = 'address' AND value_key = $1", ["#{old}#{tail}".sql, "#{line}#{tail}".sql])?
-          m = r.opt_int("master_id")?
-          masters.push(m.or(0)) if m != None and not masters.contains?(m.or(0))
-      for m in masters:
-        regild(tx, m)?
-      Ok(())
-    done?
-    total += rows.len
-  Ok(total)
+    (n, last) = restandardize_page(db, after)?
+    total += n
+    match last:
+      Some(l) -> after = l
+      None -> return Ok(total)
 
+# One page of `restandardize`: the next records after `after`, in order of
+# their ids, whose address is not in the standard form yet. Each record's
+# keys are held, and then its master, as every change to a record holds
+# them, so this runs beside loads and stewards; a record one of them
+# changed meanwhile is in the standard form already, and is left. How many
+# were put in it, and the last id looked at; `None` when none were left.
+pub def restandardize_page(db: Db, after: Str) -> (Int, Str?) or Error:
+  seen = db.query("""
+    SELECT id, address, zip FROM mdm.person
+    WHERE addr_status IS NULL AND address IS NOT NULL AND id > $1 ORDER BY id LIMIT 500
+    """, [after.sql])?
+  return Ok((0, None)) if seen.empty?
+  var ids: [Str] = []
+  var keys: [Str] = []
+  for r in seen:
+    id = r.str("id")?
+    ids.push(id)
+    keys.push("ID:#{id}")
+    match r.opt_str("zip")?:
+      Some(z) ->
+        old = r.str("address")?
+        keys.push("ADDR_ZIP:#{old}|#{z}")
+        keys.push("ADDR_ZIP:#{postal.standard(old, "").or(old)}|#{z}")
+      None -> ()
+  db.transaction do |tx|
+    lock_keys(tx, keys)?
+    _ = lock_masters(tx, ids, None)?
+    rows = tx.query("""
+      SELECT id, address, address_as_sent, city_state, zip, master_id FROM mdm.person
+      WHERE id = ANY($1) AND addr_status IS NULL AND address IS NOT NULL ORDER BY id
+      """, [ids.sql])?
+    var masters: [Int] = []
+    for r in rows:
+      id = r.str("id")?
+      old = r.str("address")?
+      line = postal.standard(old, "").or(old)
+      p = Person(id: id, ssn_hash: None, first_name: None, last_name: None, dob: None, address: Some(line), address_as_sent: r.opt_str("address_as_sent")?,
+        city_state: r.opt_str("city_state")?, zip: r.opt_str("zip")?, phone: None, email: None, language: None, ids: person.no_ids())
+      tx.execute("""
+        UPDATE mdm.person SET address = $2, address_as_sent = $3, addr_number = $4, addr_predir = $5, addr_street = $6, addr_suffix = $7,
+          addr_postdir = $8, addr_unit_type = $9, addr_unit = $10, addr_po_box = $11, addr_status = $12
+        WHERE id = $1
+        """, [id.sql, line.sql] + address_fields(p))?
+      if line != old:
+        zip = r.opt_str("zip")?
+        match zip:
+          Some(z) ->
+            tx.execute("DELETE FROM mdm.block WHERE person_id = $1 AND key = $2", [id.sql, "ADDR_ZIP:#{old}|#{z}".sql])?
+            tx.execute("INSERT INTO mdm.block (key, person_id) VALUES ($1, $2)", ["ADDR_ZIP:#{line}|#{z}".sql, id.sql])?
+          None -> ()
+        tail = "|#{r.opt_str("city_state")?.or("")}|#{zip.or("")}"
+        tx.execute("UPDATE mdm.contact_choice SET value_key = $2 WHERE kind = 'address' AND value_key = $1", ["#{old}#{tail}".sql, "#{line}#{tail}".sql])?
+        m = r.opt_int("master_id")?
+        masters.push(m.or(0)) if m != None and not masters.contains?(m.or(0))
+    for m in masters:
+      regild(tx, m)?
+    Ok((rows.len, Some(ids.at(ids.len - 1))))
+
+# Works out a master's record again from the records it has.
 pub def regild(tx: Db, master: Int) -> Int or Error:
   held = held_of(tx, master)?
   members = held.map { |h| h.record }.to_list
