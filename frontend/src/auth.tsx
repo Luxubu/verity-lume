@@ -37,6 +37,7 @@ const SSO_REFUSED: Record<string, string> = {
   elsewhere: 'The account for that email is linked to someone else at the identity provider: ask an admin.',
   password: 'The account for that email signs in with its password here: sign in with it, or ask an admin to allow single sign-on for it.',
   outside: 'That account at the identity provider is not one of the organisation\'s: sign in with your work account.',
+  deactivated: 'Your account here was deactivated: ask an admin to reactivate it.',
   failed: 'Single sign-on did not work: try again, or ask an admin to look at the service\'s log.',
 }
 

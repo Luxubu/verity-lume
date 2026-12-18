@@ -327,7 +327,7 @@ async def cases(db: Db, api: Str, password: Str) -> [Str] or Error:
   seen.push("twenty records sent as every record is checked again\n  -> kept: #{added.filter { |st| st == 201 }.len}; re-check #{done.state}; bad MBIs kept to match on: #{bad_kept}; set aside: #{aside}; their MBI keys: #{keyed}; findings kept twice: #{twice}")
 
   wrong = count(db, "SELECT count(*)::int AS n FROM mdm.master m WHERE records <> (SELECT count(*) FROM mdm.person p WHERE p.master_id = m.id)", [])?
-  empty = count(db, "SELECT count(*)::int AS n FROM mdm.master m WHERE NOT EXISTS (SELECT 1 FROM mdm.person p WHERE p.master_id = m.id)", [])?
+  empty = count(db, "SELECT count(*)::int AS n FROM mdm.master m WHERE m.state = 'active' AND NOT EXISTS (SELECT 1 FROM mdm.person p WHERE p.master_id = m.id)", [])?
   seen.push("after it all: masters whose count of records is wrong: #{wrong}; masters with none: #{empty}")
   Ok(seen)
 

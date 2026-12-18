@@ -249,6 +249,8 @@ export interface ProblemSearch {
 
 export interface MasterDetail {
   master: Master
+  // set when the master asked for was merged away: this is the one it went into
+  merged_from?: { id: number; into: number }
   // received_ms: when the record first arrived; updated_ms: when a source or a
   // steward last changed it, if later
   records: { record: Person; joined_by: string | null; join_event: number | null; set_aside: SetAside; problems: Problem[]; received_ms: number | null; updated_ms: number | null }[]
@@ -413,6 +415,7 @@ export interface MergeSearch {
 // through, the one into its own first master first, and a rule's join.
 export interface MergeTree {
   master: Master
+  merged_from?: { id: number; into: number }
   records: { record: Person; path: number[]; join: number | null; received_ms: number | null; updated_ms: number | null }[]
   // the events the paths and joins name
   events: MergeEvent[]
@@ -548,6 +551,8 @@ export interface Member extends User {
   password: boolean
   for_sso: boolean
   sso: boolean
+  // false once an admin deactivated them: no sign-in, no keys, until reactivated
+  active: boolean
 }
 
 // Whether single sign-on is set up, and the words for its button.
@@ -808,7 +813,8 @@ export const api = {
   sso: () => call<SsoSetup>('/sso'),
   setRole: (id: number, role: string) => put<User>(`/users/${id}`, { role }),
   resetPassword: (id: number, password: string) => post<null>(`/users/${id}/password`, { password }),
-  removeUser: (id: number) => del(`/users/${id}`),
+  deactivateUser: (id: number) => del(`/users/${id}`),
+  reactivateUser: (id: number) => post<null>(`/users/${id}/reactivate`, {}),
   changePassword: (current_password: string, new_password: string) => post<null>('/me/password', { current_password, new_password }),
   keys: () => call<ApiKey[]>('/keys'),
   addKey: (name: string) => post<{ id: number; key: string }>('/keys', { name }),

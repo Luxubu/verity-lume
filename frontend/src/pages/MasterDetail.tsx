@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CalendarDays, CheckCircle2, GitMerge, Languages, Mail, MapPin, Network, Phone, Scissors, Pencil, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
+import { MergedNote, useFollowMerged } from '@/components/MergedNote'
 import { api, type ContactKind, type Master, type MasterDetail as Detail, type MergeEvent, type Person, type SetAside } from '../api/client'
 import { ConfirmReason } from '../components/ConfirmReason'
 import { Button } from '../components/ui/button'
@@ -364,12 +365,15 @@ function Divider({ children }: { children: React.ReactNode }) {
   )
 }
 
+const masterPath = (n: number) => `/masters/${n}`
+
 export default function MasterDetail() {
   const id = Number(useParams().id)
   const { data, error, isLoading } = useQuery({ queryKey: ['master', id], queryFn: () => api.master(id), enabled: Number.isFinite(id) })
   const { mayDecide } = useSession()
   const undo = useUndo(id)
-  if (isLoading) return <Loading />
+  useFollowMerged(data?.merged_from, masterPath)
+  if (isLoading || data?.merged_from) return <Loading />
   if (error || !data) return <Page title={`Master #${id}`}><Failed error={error ?? 'No such master'} /></Page>
 
   const { master, records, chosen } = data
@@ -397,6 +401,7 @@ export default function MasterDetail() {
         </Link>
       }
     >
+      <MergedNote />
       <div className="grid gap-6 lg:grid-cols-3">
         <Hero data={data} />
         <ContactCard master={master.id} />

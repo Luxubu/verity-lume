@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Anchor, ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Crown, GitMerge, Scissors, Undo2, X, Zap } from 'lucide-react'
+import { MergedNote, useFollowMerged } from '@/components/MergedNote'
 import { api, type Master, type MergeTree as Tree, type Person } from '../api/client'
 import { ConfirmReason, type Side } from '../components/ConfirmReason'
 import { Button } from '../components/ui/button'
@@ -490,11 +491,14 @@ function TreeView({ tree }: { tree: Tree }) {
   )
 }
 
+const treePath = (n: number) => `/masters/${n}/tree`
+
 export default function MergeTree() {
   const id = Number(useParams().id)
   const { mayDecide } = useSession()
   const { data, error, isLoading } = useQuery({ queryKey: ['master-tree', id], queryFn: () => api.masterTree(id), enabled: Number.isFinite(id) })
-  if (isLoading) return <Loading />
+  useFollowMerged(data?.merged_from, treePath)
+  if (isLoading || data?.merged_from) return <Loading />
   if (error || !data) return <Page title={`Master #${id}`}><Failed error={error ?? 'No such master'} /></Page>
   return (
     <Page
@@ -502,6 +506,7 @@ export default function MergeTree() {
       subtitle={`What merged into master #${data.master.id}.${mayDecide ? ' Unmerge any record or group; what is taken out can be merged back.' : ''}`}
       actions={<span className="inline-flex items-center gap-1 text-sm"><ArrowLeft className="h-3.5 w-3.5 text-brand-600" /><MasterLink id={data.master.id}>Master #{data.master.id}</MasterLink></span>}
     >
+      <MergedNote />
       <TreeView key={data.master.id} tree={data} />
     </Page>
   )

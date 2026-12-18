@@ -223,7 +223,7 @@ def sso_answer(r: http.Response or Error) -> Str:
 # the provider.
 def member_line(r: http.Response or Error, name: Str) -> Str =
   r.ok.and_then { |x| x.json.ok }.and_then { |j| j.items.find { |m| m.get("username").and_then { |v| v.str } == Some(name) } }
-    .map { |m| "#{name}: a password #{shown_part(m, "password")}, for single sign-on #{shown_part(m, "for_sso")}, linked #{shown_part(m, "sso")}" }.or("#{name}: not listed")
+    .map { |m| "#{name}: a password #{shown_part(m, "password")}, for single sign-on #{shown_part(m, "for_sso")}, linked #{shown_part(m, "sso")}, active #{shown_part(m, "active")}" }.or("#{name}: not listed")
 
 # A user's id in an admin's list, by name: 0 if they are not in it.
 def member_id(r: http.Response or Error, name: Str) -> Int =
@@ -286,6 +286,25 @@ def pairs_line(what: Str, r: http.Response or Error) -> Str:
       "#{what}\n  -> #{num(j, "total")} in all: #{pairs}"
     None -> line(what, r)
 def text(j: Json, key: Str) -> Str = j.get(key).and_then { |v| v.str }.or("-")
+
+# The check's or the race's own users, out of the way: deactivated and
+# renamed, never deleted, as the audit keeps who asked.
+def retire_test_users(db: Db, prefix: Str) -> () or Error:
+  _ = db.execute("""
+    UPDATE mdm_auth.app_user SET active = false, username = username || '~' || id, sso_issuer = NULL, sso_subject = NULL
+    WHERE username LIKE $1 || '%' AND username NOT LIKE '%~%'
+    """, [prefix.sql])?
+  ()
+
+# An answer for a master that was merged into another: whether it is the
+# other's, and what it says of the one asked for.
+def redirect_line(what: Str, r: http.Response or Error, keep: Int, gone: Int) -> Str:
+  match r.ok.and_then { |x| if x.status == 200: x.json.ok else: None }:
+    Some(j) ->
+      id = j.get("master").and_then { |m| m.get("id") }.and_then { |v| v.int }.or(-1)
+      from = j.get("merged_from").map { |f| "merged_from #{if f.get("id").and_then { |v| v.int } == Some(gone): "<it>" else: "?"} into #{if f.get("into").and_then { |v| v.int } == Some(keep): "<the kept>" else: "?"}" }.or("no merged_from")
+      "#{what}\n  -> 200, the kept master's: #{id == keep}, #{from}"
+    None -> line(what, r)
 
 # The schema's answer, shortly: its areas, how many tables, and its links,
 # the database's own and the code's.
@@ -656,6 +675,22 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(me_line("GET /api/me, by the key", http.request("GET", "#{api_}/me").header("X-API-Key", key).send))
   seen.push(me_line("GET /api/me, by a key no one made", http.request("GET", "#{api_}/me").header("X-API-Key", "vl_nothing").send))
   seen.push(me_line("GET /api/me, by Bearer", http.request("GET", "#{api_}/me").header("Authorization", "Bearer #{session}").send))
+  # a user who leaves is deactivated, not deleted: their sessions end, their
+  # keys stop working, they cannot sign in, and they can be reactivated
+  leaver_pw = "a leaver's own password"
+  _ = post_as(session, "#{api_}/users", json.obj([("username", "check-leaver".to_json), ("password", leaver_pw.to_json), ("role", "admin".to_json)]))
+  leaver = session_of(http.post_json("#{api_}/login", json.obj([("username", "check-leaver".to_json), ("password", leaver_pw.to_json)])))
+  leaver_key = post_as(leaver, "#{api_}/keys", json.obj([("name", "leaver's".to_json)])).ok.and_then { |r| r.json.ok }.and_then { |j| j.get("key") }.and_then { |k| k.str }.or("")
+  leaver_id = member_id(as_(session, "GET", "#{api_}/users").send, "check-leaver")
+  seen.push(line("DELETE /api/users/<check-leaver>", as_(session, "DELETE", "#{api_}/users/#{leaver_id}").send))
+  seen.push(me_line("GET /api/me, check-leaver's session, after", as_(leaver, "GET", "#{api_}/me").send))
+  seen.push(me_line("GET /api/me, check-leaver's key, after", http.request("GET", "#{api_}/me").header("X-API-Key", leaver_key).send))
+  seen.push("POST /api/login, check-leaver, after\n  -> #{tried(login, "check-leaver", leaver_pw)}")
+  seen.push("GET /api/users, check-leaver\n  -> #{member_line(as_(session, "GET", "#{api_}/users").send, "check-leaver")}")
+  seen.push(line("DELETE /api/users/<check-leaver>, again", as_(session, "DELETE", "#{api_}/users/#{leaver_id}").send))
+  seen.push(line("POST /api/users/<check-leaver>/reactivate", as_(session, "POST", "#{api_}/users/#{leaver_id}/reactivate").send))
+  seen.push("POST /api/login, check-leaver, reactivated\n  -> #{tried(login, "check-leaver", leaver_pw)}")
+  seen.push(me_line("GET /api/me, check-leaver's key, reactivated", http.request("GET", "#{api_}/me").header("X-API-Key", leaver_key).send))
   seen.push(line("GET /api/summary", as_(session, "GET", "#{api_}/summary").send))
   ryans = as_(session, "GET", "#{api_}/masters?q=ryan&limit=3").send
   seen.push(line("GET /api/masters?q=ryan&limit=3", ryans))
@@ -685,6 +720,10 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   merge = json.obj([("decision", "merge".to_json), ("reason", " the same person ".to_json)])
   seen.push(line("POST /api/reviews/<first> merge", post_as(session, "#{api_}/reviews/#{first}", merge)))
   seen.push(line("POST /api/reviews/<first> again", post_as(session, "#{api_}/reviews/#{first}", merge)))
+  # the master it took in is kept, merged into the one that kept its number:
+  # its page and its tree answer with the one it went into
+  seen.push(redirect_line("GET /api/masters/<the one it took in>", as_(session, "GET", "#{api_}/masters/#{gone}").send, keep, gone))
+  seen.push(redirect_line("GET /api/masters/<the one it took in>/tree", as_(session, "GET", "#{api_}/masters/#{gone}/tree").send, keep, gone))
   # the history without its times, which differ each run
   decided = as_(session, "GET", "#{api_}/history").send.ok.and_then { |r| r.json.ok }.map { |j| j.items }.or([])
   seen.push("GET /api/history\n  -> #{decided.map { |d| "#{d.get("state").and_then { |s| s.str }.or("?")} #{d.get("a").and_then { |s| s.str }.or("?")} + #{d.get("b").and_then { |s| s.str }.or("?")}, at a time: #{d.get("at_ms").and_then { |t| t.int }.map { |t| t > 0 }.or(false)}" }.to_list}")
@@ -789,6 +828,16 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(line("PUT /api/dq-rules/check_member_format", as_(session, "PUT", "#{api_}/dq-rules/check_member_format").with_body(member, "application/json").send))
   seen.push(line("DELETE /api/dq-rules/check_member_format", as_(session, "DELETE", "#{api_}/dq-rules/check_member_format").send))
   seen.push(line("DELETE /api/dq-rules/check_member_format, again", as_(session, "DELETE", "#{api_}/dq-rules/check_member_format").send))
+  # the built-in checks are rules too, kept as they are; and a rule that has
+  # found problems is switched off, not deleted, so they keep their rule
+  kept_rules = as_(session, "GET", "#{api_}/dq-rules").send.ok.and_then { |r| r.json.ok }.map { |j| j.items.to_list }.or([])
+  built = kept_rules.filter { |r| r.get("built_in").and_then { |b| b.bool }.or(false) }.map { |r| text(r, "code") }.to_list
+  seen.push("GET /api/dq-rules, the built-in ones\n  -> #{built.join(", ")}")
+  seen.push(line("PUT /api/dq-rules/builtin_unreadable_dob", as_(session, "PUT", "#{api_}/dq-rules/builtin_unreadable_dob").with_body(member.replace("check_member_format", "builtin_unreadable_dob"), "application/json").send))
+  seen.push(line("DELETE /api/dq-rules/builtin_unreadable_dob", as_(session, "DELETE", "#{api_}/dq-rules/builtin_unreadable_dob").send))
+  found_by = as_(session, "GET", "#{api_}/quality/problems?limit=100").send.ok.and_then { |r| r.json.ok }.and_then { |j| j.get("problems") }
+    .map { |ps| ps.items.map { |p| text(p, "rule") }.filter { |c| c != "-" and not c.starts_with?("builtin_") }.to_list }.or([]).first.or("none")
+  seen.push(line("DELETE /api/dq-rules/<#{found_by}>, a rule that has found problems", as_(session, "DELETE", "#{api_}/dq-rules/#{found_by}").send))
   seen.push("the records checked again\n" + await rechecked(session, api_))
   seen.push(line("PUT /api/survivorship, the plain one again", as_(session, "PUT", "#{api_}/survivorship").with_body("""{"ranks": {}, "name": "most_common", "dob": "most_common", "address": "most_common", "overrides": []}""", "application/json").send))
   seen.push(line("GET /api/nothing", as_(session, "GET", "#{api_}/nothing").send))
@@ -1379,9 +1428,10 @@ async def main -> () or Error:
       may_load(db, url, "check", false)?
       (await load(db, "data/people.csv"))?
       store.mark_for_tests(db)?
-      # users of its own, for this check alone, removed after
-      for u in auth.users(db)?:
-        _ = auth.remove_user(db, u.id) if u.username.starts_with?("check-")
+      # users of its own, for this check alone: a check before's are
+      # deactivated and renamed out of the way, never deleted, as the audit
+      # keeps who asked
+      retire_test_users(db, "check-")?
       _ = db.execute("DELETE FROM mdm_auth.login_failure WHERE username LIKE 'check-%'", [])?
       # the audit, put back if a check before stopped with it moved; and
       # where it stands, for this check's rows alone
@@ -1405,8 +1455,7 @@ async def main -> () or Error:
       asking = spawn: await client("http://#{server.address}", server, db, admin_pw, viewer_pw, guessed_pw, since, idp, single)
       await serve(server, db, url, Some(CHECK_HEADER), Some(single))?
       (await providing)?
-      for u in auth.users(db)?:
-        _ = auth.remove_user(db, u.id) if u.username.starts_with?("check-")
+      retire_test_users(db, "check-")?
       _ = db.execute("DELETE FROM mdm_auth.login_failure WHERE username LIKE 'check-%'", [])?
       for l in (await asking)?:
         puts l
@@ -1418,16 +1467,14 @@ async def main -> () or Error:
       may_load(db, url, "race", false)?
       _ = (await store.load(db, (await store.read_csv("data/people.csv", dq.ready(dq.rules(db)?)?))?, "data/people.csv"))?
       store.mark_for_tests(db)?
-      for u in auth.users(db)?:
-        _ = auth.remove_user(db, u.id) if u.username.starts_with?("race-")
+      retire_test_users(db, "race-")?
       password = crypto.token(16)
       # an admin, who sets the survivorship policy too
       auth.add_user(db, "race-steward", password, "admin")?
       server = http.listen("127.0.0.1:0")?.whole_bodies(WHOLE)
       asking = spawn: await race.run(db, "http://#{server.address}", server, password)
       await serve(server, db, url, None, None)?
-      for u in auth.users(db)?:
-        _ = auth.remove_user(db, u.id) if u.username.starts_with?("race-")
+      retire_test_users(db, "race-")?
       for l in (await asking)?:
         puts l
       ()

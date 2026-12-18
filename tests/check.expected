@@ -64,6 +64,24 @@ GET /api/me, by a key no one made
   -> 401 {"error":"sign in first"}
 GET /api/me, by Bearer
   -> 200 check-admin, admin
+DELETE /api/users/<check-leaver>
+  -> 204 
+GET /api/me, check-leaver's session, after
+  -> 401 {"error":"sign in first"}
+GET /api/me, check-leaver's key, after
+  -> 401 {"error":"sign in first"}
+POST /api/login, check-leaver, after
+  -> 401
+GET /api/users, check-leaver
+  -> check-leaver: a password true, for single sign-on false, linked false, active false
+DELETE /api/users/<check-leaver>, again
+  -> 204 
+POST /api/users/<check-leaver>/reactivate
+  -> 204 
+POST /api/login, check-leaver, reactivated
+  -> 200
+GET /api/me, check-leaver's key, reactivated
+  -> 200 check-leaver, admin
 GET /api/summary
   -> 200 {"records":2000,"masters":836,"open_reviews":21,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_03_FUZZY_FIRST_DOB_SSN","count":1073},{"name":"first of its master","count":836},{"name"
 GET /api/masters?q=ryan&limit=3
@@ -88,6 +106,10 @@ POST /api/reviews/<first> merge
   -> 200 {"result":"merged master 615 into 189"}
 POST /api/reviews/<first> again
   -> 409 {"error":"review 11 was decided already: merged"}
+GET /api/masters/<the one it took in>
+  -> 200, the kept master's: true, merged_from <it> into <the kept>
+GET /api/masters/<the one it took in>/tree
+  -> 200, the kept master's: true, merged_from <it> into <the kept>
 GET /api/history
   -> ["merged CLAIMS-4d4fbaae9adb1230 + CRM-79b23a4ea664fffc, at a time: true"]
 POST /api/uploads, the viewer
@@ -204,6 +226,14 @@ DELETE /api/dq-rules/check_member_format
   -> 204 
 DELETE /api/dq-rules/check_member_format, again
   -> 404 {"error":"no rule `check_member_format`"}
+GET /api/dq-rules, the built-in ones
+  -> builtin_no_id, builtin_unreadable_dob, builtin_unknown_state, builtin_field_count, builtin_duplicate_id
+PUT /api/dq-rules/builtin_unreadable_dob
+  -> 409 {"error":"`builtin_unreadable_dob` is built in, and cannot be changed"}
+DELETE /api/dq-rules/builtin_unreadable_dob
+  -> 409 {"error":"`builtin_unreadable_dob` is built in, and cannot be deleted"}
+DELETE /api/dq-rules/<person_zip_format>, a rule that has found problems
+  -> 409 {"error":"rule `person_zip_format` has found problems, which keep its code: switch it off instead"}
 the records checked again
   -> done, 2007 of 2007 records judged, 0 with ids set aside or given back
 PUT /api/survivorship, the plain one again
@@ -280,13 +310,13 @@ GET /api/merges?limit=3
   id 1175, kind "unmerge", kept 372, gone 841, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 1173, reversed_by null, reason null
     names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1174, kind "steward", kept 372, gone 840, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
-    names ["conor ryan"], kept "conor ryan", gone null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1173, kind "steward", kept 372, gone 841, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1175, reason null
     names ["conor ryan"], kept "conor ryan", gone "conor ryan"
 GET /api/merges?limit=2&offset=1
   -> 1175 in all
   id 1174, kind "steward", kept 372, gone 840, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
-    names ["conor ryan"], kept "conor ryan", gone null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1173, kind "steward", kept 372, gone 841, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1175, reason null
     names ["conor ryan"], kept "conor ryan", gone "conor ryan"
 GET /api/merges?q=conor ryan&limit=4
@@ -294,7 +324,7 @@ GET /api/merges?q=conor ryan&limit=4
   id 1175, kind "unmerge", kept 372, gone 841, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 1173, reversed_by null, reason null
     names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1174, kind "steward", kept 372, gone 840, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
-    names ["conor ryan"], kept "conor ryan", gone null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1173, kind "steward", kept 372, gone 841, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1175, reason null
     names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1172, kind "unmerge", kept 372, gone 841, records ["CLAIMS-937c7ae3edac1311"], rule null, by "check-admin", reverses null, reversed_by null, reason "his father"
@@ -324,11 +354,11 @@ GET /api/merges?q=#<Conor>&kind=unmerge
   id 1172, kind "unmerge", kept 372, gone 841, records ["CLAIMS-937c7ae3edac1311"], rule null, by "check-admin", reverses null, reversed_by null, reason "his father"
     names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1171, kind "unmerge", kept 372, gone 840, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 30, reversed_by null, reason "another person"
-    names ["conor ryan"], kept "conor ryan", gone null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
 GET /api/merges?q=<Conor>&kind=steward
   -> 2 in all
   id 1174, kind "steward", kept 372, gone 840, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
-    names ["conor ryan"], kept "conor ryan", gone null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1173, kind "steward", kept 372, gone 841, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1175, reason null
     names ["conor ryan"], kept "conor ryan", gone "conor ryan"
 GET /api/merges?q=HIS FATHER
@@ -338,7 +368,7 @@ GET /api/merges?q=HIS FATHER
 GET /api/merges?q=check-admin&kind=steward
   -> 3 in all
   id 1174, kind "steward", kept 372, gone 840, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by null, reason null
-    names ["conor ryan"], kept "conor ryan", gone null
+    names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1173, kind "steward", kept 372, gone 841, records ["CLAIMS-937c7ae3edac1311"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1175, reason null
     names ["conor ryan"], kept "conor ryan", gone "conor ryan"
   id 1167, kind "steward", kept 189, gone 615, records ["CRM-79b23a4ea664fffc"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses null, reversed_by 1170, reason "the same person"
@@ -883,7 +913,7 @@ GET /api/masters/<Iris>/contacts, her web record corrected
      language: klingon, from WEB, 1 record(s)
      choices: outdated phone (206) 555-0142 by check-admin, taken back; primary address 9 Oak Road, Salem, MA 01970 by check-admin
 GET /api/schema
-  -> areas Loading, Records & matching, Golden record, Quality, Sign-in & audit, System, Other; 24 tables, 1 under Other; 22 links, 7 the database's own
+  -> areas Loading, Records & matching, Golden record, Quality, Sign-in & audit, System, Other; 24 tables, 1 under Other; 23 links, 21 the database's own
 GET /api/schema, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only an admin sees how the database is laid out"}
 GET /api/nicknames?q=bob&limit=2
@@ -1064,8 +1094,8 @@ GET /api/sso/callback, as a browser comes back, refused
 POST /api/login, check-sso@example.com, who has no password, with one
   -> 401
 GET /api/users
-  -> check-sso@example.com: a password false, for single sign-on true, linked true
-  -> check-pw@example.com: a password true, for single sign-on false, linked false
+  -> check-sso@example.com: a password false, for single sign-on true, linked true, active true
+  -> check-pw@example.com: a password true, for single sign-on false, linked false, active true
 DELETE /api/users/<check-sso@example.com>/sso
   -> 204 
 GET /api/me, in the session single sign-on began, after
@@ -1081,7 +1111,7 @@ PUT /api/users/<no one>/sso
 GET /api/sso/callback, check-pw@example.com, single sign-on allowed now
   -> 200 check-pw@example.com, steward, a session
 GET /api/users, after
-  -> check-pw@example.com: a password true, for single sign-on true, linked true
+  -> check-pw@example.com: a password true, for single sign-on true, linked true, active true
 POST /api/users, a user with no password
   -> 201 check-new@example.com, viewer
 GET /api/audit, single sign-on's rows

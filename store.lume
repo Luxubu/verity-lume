@@ -39,7 +39,12 @@ SCHEMA = """
     address    text,
     city_state text,
     zip        text,
-    records    int NOT NULL
+    records    int NOT NULL,
+    -- merged: a steward merged it into `merged_into`, which its number
+    -- leads to now; emptied: an unmerge took all its records out. Neither
+    -- is deleted, so the merge history's numbers always lead somewhere.
+    state      text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'merged', 'emptied')),
+    merged_into int REFERENCES mdm.master (id)
   );
   CREATE TABLE mdm.person (
     id         text NOT NULL,
@@ -262,8 +267,48 @@ BLOCK_KEY = """
   ANALYZE mdm.block;
   """
 
+# The trigger on a list of records, made by a load and by migrations/023.
+RECORDS_CHECKED = """
+  CREATE OR REPLACE FUNCTION mdm.records_exist() RETURNS trigger LANGUAGE plpgsql AS $f$
+  DECLARE missing text;
+  BEGIN
+    SELECT r INTO missing FROM unnest(NEW.records) AS r WHERE NOT EXISTS (SELECT 1 FROM mdm.person p WHERE p.id = r) LIMIT 1;
+    IF missing IS NOT NULL THEN
+      RAISE EXCEPTION 'no record %, which a row of % names', missing, TG_TABLE_NAME USING ERRCODE = 'foreign_key_violation';
+    END IF;
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS merge_event_records ON mdm.merge_event;
+  CREATE CONSTRAINT TRIGGER merge_event_records AFTER INSERT OR UPDATE OF records ON mdm.merge_event
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mdm.records_exist();
+  DROP TRIGGER IF EXISTS contact_choice_records ON mdm.contact_choice;
+  CREATE CONSTRAINT TRIGGER contact_choice_records AFTER INSERT OR UPDATE OF records ON mdm.contact_choice
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mdm.records_exist();
+  """
+
+# The links between tables the database itself keeps (migrations/023 adds
+# them to a database made before): last, once every table they join has its
+# key. Each is checked when its transaction commits, so a batch may write a
+# problem before the record it is about. A merge's records, and a steward's
+# contact choice's, are a list, which a foreign key cannot check: a trigger
+# refuses one that names a record that is not there.
+LINK_KEYS = """
+  ALTER TABLE mdm.finding ADD CONSTRAINT finding_person_id_fkey FOREIGN KEY (person_id) REFERENCES mdm.person (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.finding ADD CONSTRAINT finding_quarantine_id_fkey FOREIGN KEY (quarantine_id) REFERENCES mdm.quarantine (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.finding ADD CONSTRAINT finding_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES mdm.batch (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.finding ADD CONSTRAINT finding_rule_fkey FOREIGN KEY (rule) REFERENCES mdm_config.dq_rule (code) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.finding ADD CONSTRAINT finding_corrected_by_fkey FOREIGN KEY (corrected_by) REFERENCES mdm.correction (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.finding_decision ADD CONSTRAINT finding_decision_person_id_fkey FOREIGN KEY (person_id) REFERENCES mdm.person (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.finding_decision ADD CONSTRAINT finding_decision_rule_fkey FOREIGN KEY (rule) REFERENCES mdm_config.dq_rule (code) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.correction ADD CONSTRAINT correction_person_id_fkey FOREIGN KEY (person_id) REFERENCES mdm.person (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.correction ADD CONSTRAINT correction_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES mdm.batch (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.merge_event ADD CONSTRAINT merge_event_review_id_fkey FOREIGN KEY (review_id) REFERENCES mdm.review (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.merge_event ADD CONSTRAINT merge_event_kept_fkey FOREIGN KEY (kept) REFERENCES mdm.master (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.merge_event ADD CONSTRAINT merge_event_gone_fkey FOREIGN KEY (gone) REFERENCES mdm.master (id) DEFERRABLE INITIALLY DEFERRED;
+  """ + RECORDS_CHECKED
+
 # all of them, one after another, for tables made empty
-KEYS = PERSON_KEYS + BLOCK_INDEX + EVENT_KEYS + BLOCK_KEY
+KEYS = PERSON_KEYS + BLOCK_INDEX + EVENT_KEYS + BLOCK_KEY + LINK_KEYS
 
 # Makes the keys and indexes of tables just loaded but the block table's,
 # the lanes at once. Its index is begun as soon as it is whole, and its key
@@ -546,6 +591,7 @@ pub async def load(db: Db, c: Checked, file: Str) -> Loaded or Error:
   (await keep_keys(db))?
   (await block_index)?
   db.batch(BLOCK_KEY)?
+  db.batch(LINK_KEYS)?
   took("indexes and keys made", t, [])
   Ok(Loaded(records: c.people.len, keys: keys, pairs: judged.pairs, masters: plan.masters.len, reviews: plan.reviews.len, verdicts: judged.verdicts,
     held: c.held.len, flagged: flagged(c), fixed: c.found.count { |x| x.1.kind == "fixed" }))
@@ -868,7 +914,7 @@ pub def decide(db: Db, review: Int, merge: Bool, by: Str, reason: Str?) -> Str o
     (keep, gone) = (ma.min(mb), ma.max(mb))
     moving = tx.query("SELECT id FROM mdm.person WHERE master_id = $1 ORDER BY id", [gone.sql])?.try_map { |x| x.str("id") }?
     tx.execute("UPDATE mdm.person SET master_id = $1, joined_by = coalesce(joined_by, $3) WHERE master_id = $2", [keep.sql, gone.sql, steward_join(r.str("rule")?).sql])?
-    tx.execute("DELETE FROM mdm.master WHERE id = $1", [gone.sql])?
+    retire(tx, gone, Some(keep))?
     regild(tx, keep)?
     n = event(tx, "steward", keep, Some(gone), moving, Some(r.str("rule")?), Some(r.float("score")?), Some(review), by, None, reason)?
     feed.note(tx, "masters.merged", [("kept", keep), ("gone", gone), ("records", moving), ("review", review), ("event", n), ("by", by)])?
@@ -1014,7 +1060,7 @@ pub def looked_for(q: Str) -> (Int?, Str?):
 NAMED = """
   WITH named AS MATERIALIZED (
     SELECT id FROM mdm.master
-    WHERE $2::text IS NOT NULL AND coalesce(first_name, '') || ' ' || coalesce(last_name, '') LIKE $2
+    WHERE state = 'active' AND $2::text IS NOT NULL AND coalesce(first_name, '') || ' ' || coalesce(last_name, '') LIKE $2
   ), people AS MATERIALIZED (
     SELECT id FROM mdm.person
     WHERE $2::text IS NOT NULL AND coalesce(first_name, '') || ' ' || coalesce(last_name, '') LIKE $2
@@ -1123,9 +1169,7 @@ pub def undo(db: Db, id: Int, by: Str, reason: Str?) -> Undone or Error:
     if still.len != e.records.len:
       return Error("merge event #{id} cannot be undone: its records have moved since, to other masters")
     target = match e.gone:
-      Some(g) if e.kind == "steward" ->
-        tx.execute("INSERT INTO mdm.master (id, records) VALUES ($1, 0)", [g.sql])?
-        g
+      Some(g) if e.kind == "steward" -> revive(tx, g)?
       _ -> tx.query_one("INSERT INTO mdm.master (records) VALUES (0) RETURNING id", [])?.int("id")?
     # a record a steward's merge marked goes back unmarked; one a rule joined
     # is the first of its own master now
@@ -1136,7 +1180,7 @@ pub def undo(db: Db, id: Int, by: Str, reason: Str?) -> Undone or Error:
       """, [target.sql, e.records.sql, e.kept.sql, clear.sql])?
     left = tx.query_one("SELECT count(*)::int AS n FROM mdm.person WHERE master_id = $1", [e.kept.sql])?.int("n")?
     if left == 0:
-      tx.execute("DELETE FROM mdm.master WHERE id = $1", [e.kept.sql])?
+      retire(tx, e.kept, None)?
     else:
       regild(tx, e.kept)?
     regild(tx, target)?
@@ -1224,6 +1268,56 @@ pub def times_of(db: Db, ids: [Str]) -> {Str: (Int, Int?)} or Error:
 pub def updated_after(received_ms: Int, seen_ms: Int) -> Int? =
   if seen_ms >= received_ms + 1000: Some(seen_ms) else: None
 
+# Where a master's number leads: to the master itself; to the one a steward
+# merged it into; or to none, when an unmerge emptied it or there never was
+# one.
+pub enum Where:
+  Here
+  MergedInto(into: Int)
+  Emptied
+  Nowhere
+
+# A merged master's number leads along each merge to the master that has
+# its records now, or to one an unmerge emptied since.
+pub def where_is(db: Db, id: Int) -> Where or Error:
+  r = db.query_opt("""
+    WITH RECURSIVE chain(id, state, merged_into, depth) AS (
+      SELECT id, state, merged_into, 0 FROM mdm.master WHERE id = $1
+      UNION ALL
+      SELECT m.id, m.state, m.merged_into, c.depth + 1 FROM chain c JOIN mdm.master m ON m.id = c.merged_into
+      WHERE c.state = 'merged' AND c.depth < 100
+    )
+    SELECT (SELECT state FROM chain WHERE depth = 0) AS asked, id, state FROM chain ORDER BY depth DESC LIMIT 1
+    """, [id.sql])?
+  match r:
+    None -> Ok(Where.Nowhere)
+    Some(row) ->
+      match (row.str("asked")?, row.str("state")?):
+        ("active", _) -> Ok(Where.Here)
+        ("emptied", _) -> Ok(Where.Emptied)
+        (_, "active") -> Ok(Where.MergedInto(into: row.int("id")?))
+        _ -> Ok(Where.Emptied)
+
+# A master no longer anyone's: merged into `into`, which its number leads
+# to now (and on, if `into` is merged later: an undo of that merge brings
+# the chain back as it was); or, with none, emptied. It is kept, never deleted, so the history's numbers lead
+# somewhere.
+def retire(tx: Db, id: Int, into: Int?) -> () or Error:
+  match into:
+    Some(k) ->
+      tx.execute("UPDATE mdm.master SET state = 'merged', merged_into = $2, records = 0 WHERE id = $1", [id.sql, k.sql])?
+    None ->
+      tx.execute("UPDATE mdm.master SET state = 'emptied', merged_into = NULL, records = 0 WHERE id = $1", [id.sql])?
+  Ok(())
+
+# A master's number in use again, for records an undo or an unmerge gives
+# back: the master kept when it was merged or emptied, or made anew under
+# that number if it was deleted before masters were kept.
+def revive(tx: Db, id: Int) -> Int or Error:
+  back = tx.execute("UPDATE mdm.master SET state = 'active', merged_into = NULL, records = 0 WHERE id = $1", [id.sql])?
+  tx.execute("INSERT INTO mdm.master (id, records) VALUES ($1, 0)", [id.sql])? if back == 0
+  Ok(id)
+
 pub def tree(db: Db, id: Int) -> Tree? or Error:
   row = db.query_opt("SELECT * FROM mdm.master WHERE id = $1", [id.sql])?
   match row:
@@ -1273,7 +1367,7 @@ pub enum Part:
 pub def unmerge(db: Db, master: Int, part: Part, by: Str, reason: Str?) -> Undone or Error:
   db.transaction do |tx|
     # one at a time: a second click finds the record gone
-    tx.query_opt("SELECT id FROM mdm.master WHERE id = $1 FOR UPDATE", [master.sql])?.or_error("no master #{master}")?
+    tx.query_opt("SELECT id FROM mdm.master WHERE id = $1 AND state = 'active' FOR UPDATE", [master.sql])?.or_error("no master #{master}")?
     events = events_under(tx, master)?
     here = tx.query("SELECT id FROM mdm.person WHERE master_id = $1 ORDER BY id", [master.sql])?.try_map { |r| r.str("id") }?
     (moving, undoes) = match part:
@@ -1292,12 +1386,10 @@ pub def unmerge(db: Db, master: Int, part: Part, by: Str, reason: Str?) -> Undon
       Group(_) -> undoes.and_then { |e| e.gone }
       One(_) -> None
     free = match was:
-      Some(g) -> tx.query_opt("SELECT 1 FROM mdm.master WHERE id = $1", [g.sql])? == None
+      Some(g) -> tx.query_opt("SELECT 1 FROM mdm.master WHERE id = $1 AND state = 'active'", [g.sql])? == None
       None -> false
     target = match was:
-      Some(g) if free ->
-        tx.execute("INSERT INTO mdm.master (id, records) VALUES ($1, 0)", [g.sql])?
-        g
+      Some(g) if free -> revive(tx, g)?
       _ -> tx.query_one("INSERT INTO mdm.master (records) VALUES (0) RETURNING id", [])?.int("id")?
     # a record alone is the first of its master; in a group, only those the
     # steward's merge marked go back unmarked
@@ -1310,7 +1402,7 @@ pub def unmerge(db: Db, master: Int, part: Part, by: Str, reason: Str?) -> Undon
       """, [target.sql, moving.sql, master.sql, clear.sql])?
     left = here.filter { |r| not moving.contains?(r) }.to_list
     if left.empty?:
-      tx.execute("DELETE FROM mdm.master WHERE id = $1", [master.sql])?
+      retire(tx, master, None)?
     else:
       regild(tx, master)?
     regild(tx, target)?
@@ -1464,7 +1556,7 @@ pub struct Master:
 # Every master, the largest first, read as the rows arrive: for an export of
 # any size.
 pub def every_master(db: Db) -> Iterator[Master or Error]:
-  for got in db.each("SELECT * FROM mdm.master ORDER BY records DESC, id", []):
+  for got in db.each("SELECT * FROM mdm.master WHERE state = 'active' ORDER BY records DESC, id", []):
     yield got.and_then { |r| master_of(r) }
 
 pub def master_of(r: Row) -> Master or Error =
@@ -1481,7 +1573,7 @@ pub def master_of(r: Row) -> Master or Error =
 pub def masters(db: Db, q: Str, limit: Int, offset: Int) -> ([Master], Int) or Error:
   rows = db.query("""
     SELECT *, count(*) OVER ()::int AS total FROM mdm.master
-    WHERE $1 = '' OR coalesce(first_name, '') || ' ' || coalesce(last_name, '') LIKE '%' || $1 || '%'
+    WHERE state = 'active' AND ($1 = '' OR coalesce(first_name, '') || ' ' || coalesce(last_name, '') LIKE '%' || $1 || '%')
     ORDER BY records DESC, id LIMIT $2 OFFSET $3
     """, [q.trim.downcase.sql, limit.sql, offset.sql])?
   total = rows.first.map { |r| r.int("total").or(0) }.or(0)
@@ -1592,7 +1684,7 @@ pub def summary(db: Db) -> Summary or Error:
   decided = db.query_one("SELECT count(*)::int AS n FROM mdm.review WHERE state <> 'open'", [])?.int("n")?
   sources = db.query("SELECT split_part(id, '-', 1) AS source, count(*)::int AS n FROM mdm.person GROUP BY 1 ORDER BY 2 DESC, 1", [])?
   rules = db.query("SELECT coalesce(joined_by, 'first of its master') AS rule, count(*)::int AS n FROM mdm.person GROUP BY 1 ORDER BY 2 DESC, 1", [])?
-  sizes = db.query("SELECT records AS size, count(*)::int AS n FROM mdm.master GROUP BY 1 ORDER BY 1", [])?
+  sizes = db.query("SELECT records AS size, count(*)::int AS n FROM mdm.master WHERE state = 'active' GROUP BY 1 ORDER BY 1", [])?
   Ok(Summary(
     records: records, masters: masters, open_reviews: open, decided: decided,
     by_source: sources.try_map { |r| Ok(Count(name: r.str("source")?, count: r.int("n")?)) }?,
@@ -1602,7 +1694,7 @@ pub def summary(db: Db) -> Summary or Error:
 
 pub def stats(db: Db) -> (Int, Int, Int) or Error:
   r = db.query_one("""
-    SELECT (SELECT count(*)::int FROM mdm.person) AS records, (SELECT count(*)::int FROM mdm.master) AS masters,
+    SELECT (SELECT count(*)::int FROM mdm.person) AS records, (SELECT count(*)::int FROM mdm.master WHERE state = 'active') AS masters,
            (SELECT count(*)::int FROM mdm.review r JOIN mdm.person pa ON pa.id = r.a JOIN mdm.person pb ON pb.id = r.b
              WHERE r.state = 'open' AND pa.master_id <> pb.master_id) AS reviews
     """, [])?

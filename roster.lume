@@ -139,7 +139,7 @@ pub struct Listed:
 pub def page(db: Db, l: Look, only: Only, source: Str?, sort: Sort, limit: Int, offset: Int) -> ([Listed], Int) or Error:
   rows = db.query("""
     SELECT m.*, count(*) OVER ()::int AS total FROM mdm.master m
-    WHERE #{FOUND} AND #{only_sql(only)}
+    WHERE m.state = 'active' AND #{FOUND} AND #{only_sql(only)}
     ORDER BY #{order_by(sort)} LIMIT $9 OFFSET $10
     """, asked(l, source) + [limit.sql, offset.sql])?
   total = rows.first.map { |r| r.int("total").or(0) }.or(0)
@@ -168,7 +168,7 @@ pub def tiles(db: Db) -> Tiles or Error:
   r = db.query_one("""
     SELECT count(*)::int AS all_, count(*) FILTER (WHERE #{SEVERAL})::int AS several,
       count(*) FILTER (WHERE #{PROBLEMS})::int AS problems, count(*) FILTER (WHERE #{WAITING})::int AS waiting
-    FROM mdm.master m
+    FROM mdm.master m WHERE m.state = 'active'
     """, [])?
   Ok(Tiles(all: r.int("all_")?, several: r.int("several")?, problems: r.int("problems")?, waiting: r.int("waiting")?))
 
