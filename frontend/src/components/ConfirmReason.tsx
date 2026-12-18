@@ -3,6 +3,8 @@ import { AlertTriangle, ArrowRight, Loader2 } from 'lucide-react'
 import { Button } from './ui/button'
 import { Modal } from './ui/modal'
 import { cn } from '../lib/utils'
+import type { Master, Person } from '../api/client'
+import { UnmergePreview } from './UnmergePreview'
 
 // One of the two sides of a merge: a master, and lines about it.
 export interface Side {
@@ -29,12 +31,14 @@ function SideCard({ side, stays }: { side: Side; stays: boolean }) {
 // Asks before a merge or an unmerge, as Verity does: what it will do, why (a
 // reason is wanted, and kept in the master's history), and a button to
 // confirm it. It stays open if the service refuses, and says why.
-export function ConfirmReason({ title, subtitle, what, sides, example, confirm, merge, pending, error, onConfirm, onClose }: {
+export function ConfirmReason({ title, subtitle, what, sides, leaving, example, confirm, merge, pending, error, onConfirm, onClose }: {
   title: string
   subtitle?: string
   what: React.ReactNode
   // a merge's two masters: the one that goes, and the one that stays
   sides?: { goes: Side; stays: Side }
+  // an unmerge's: the records that leave, the master they leave, and how many it has now
+  leaving?: { people: Person[]; from: Master; records: number }
   example: string
   confirm: string
   merge: boolean
@@ -70,6 +74,7 @@ export function ConfirmReason({ title, subtitle, what, sides, example, confirm, 
         <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
         <p className="min-w-0 break-words">{what}</p>
       </div>
+      {leaving && leaving.people.length > 0 && <UnmergePreview people={leaving.people} from={leaving.from} records={leaving.records} />}
       {sides && (
         <div className="flex flex-col items-stretch gap-2 sm:flex-row">
           <SideCard side={sides.goes} stays={false} />

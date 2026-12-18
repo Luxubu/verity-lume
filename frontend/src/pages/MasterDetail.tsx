@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CalendarDays, CheckCircle2, GitMerge, Languages, Mail, MapPin, Network, Phone, Scissors, Pencil, ShieldCheck, ShieldOff, Undo2, UserPlus } from 'lucide-react'
-import { api, type ContactKind, type MasterDetail as Detail, type MergeEvent, type Person, type SetAside } from '../api/client'
+import { api, type ContactKind, type Master, type MasterDetail as Detail, type MergeEvent, type Person, type SetAside } from '../api/client'
 import { ConfirmReason } from '../components/ConfirmReason'
 import { Button } from '../components/ui/button'
 import { useToast } from '../components/ui/toast'
@@ -132,8 +132,10 @@ function Quality({ master, records, corrections }: { master: number; records: De
 
 // Asks, then undoes a joining, and says what became of it: `ask` opens the
 // confirmation, which `dialog` is.
+type Leaving = { people: Person[]; from: Master; records: number }
+
 function useUndo(master: number) {
-  const [asking, setAsking] = useState<{ event: number; what: string } | null>(null)
+  const [asking, setAsking] = useState<{ event: number; what: string; leaving?: Leaving } | null>(null)
   const client = useQueryClient()
   const { toast } = useToast()
   const undo = useMutation({
@@ -148,15 +150,16 @@ function useUndo(master: number) {
     },
   })
   return {
-    ask: (event: number, what: string) => {
+    ask: (event: number, what: string, leaving?: Leaving) => {
       undo.reset()
-      setAsking({ event, what })
+      setAsking({ event, what, leaving })
     },
     dialog: asking && (
       <ConfirmReason
         title="Undo merge"
         subtitle={`Merge #${asking.event}`}
         what={asking.what}
+        leaving={asking.leaving}
         example="e.g. The records belong to different people."
         confirm="Confirm undo"
         merge={false}
@@ -213,7 +216,7 @@ const KIND_TONE = {
   unmerge: 'bg-amber-50 text-amber-700',
 }
 
-function History({ master }: { master: number }) {
+function History({ master, detail }: { master: number; detail: Detail }) {
   const { mayDecide } = useSession()
   const undo = useUndo(master)
   const { data, error, isLoading } = useQuery({ queryKey: ['master-history', master], queryFn: () => api.masterHistory(master) })
@@ -243,7 +246,7 @@ function History({ master }: { master: number }) {
                 </span>
               </span>
               {mayDecide && e.kind === 'steward' && e.kept === master && e.reversed_by === null && (
-                <Button variant="outline" size="sm" onClick={() => undo.ask(e.id, `This takes ${e.records.length} record${e.records.length === 1 ? '' : 's'} out of master #${master}, back to master #${e.gone}, and opens its review again.`)}>
+                <Button variant="outline" size="sm" onClick={() => undo.ask(e.id, `This takes ${e.records.length} record${e.records.length === 1 ? '' : 's'} out of master #${master}, back to master #${e.gone}, and opens its review again.`, { people: detail.records.filter((r) => e.records.includes(r.record.id)).map((r) => r.record), from: detail.master, records: detail.records.length })}>
                   <Undo2 className="h-3.5 w-3.5" /> Undo the merge
                 </Button>
               )}
@@ -484,7 +487,7 @@ export default function MasterDetail() {
                         variant="ghost"
                         size="sm"
                         className="ml-1"
-                        onClick={() => undo.ask(join_event, `This takes ${r.id} out of master #${master.id}, into a master of its own, with a review for a steward.`)}
+                        onClick={() => undo.ask(join_event, `This takes ${r.id} out of master #${master.id}, into a master of its own, with a review for a steward.`, { people: [r], from: master, records: records.length })}
                         aria-label={`Split ${r.id} out`}
                         title="Split it out: a master of its own, for a steward to review"
                       >
@@ -497,7 +500,7 @@ export default function MasterDetail() {
             </TableBody>
           </Table>
         </Card>
-        <History master={master.id} />
+        <History master={master.id} detail={data} />
       </div>
       {undo.dialog}
     </Page>
