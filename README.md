@@ -222,8 +222,12 @@ Rules 6 and 7 compare two addresses by their parts, not as one line:
   have one; one left out is fine, so "123 Main St Apt 4" and "123 Main St"
   are one address, and "Apt 4" and "Apt 6" are two;
 - the street's name may be a slip apart: one letter in a name of four
-  letters or fewer, two in a longer one;
-- an unreadable address is compared whole, as before.
+  letters or fewer, two in a longer one; a word of it that is a suffix's or
+  a direction's counts the same long or short, so "St Paul" and "Street
+  Paul", or "Mt Vernon" and "Mount Vernon", are one name;
+- two unreadable addresses are compared whole, as before; one unreadable
+  and one read into parts are two addresses (a load never puts them side
+  by side, so a record sent alone does not join them either).
 
 So neighbours (123 and 124 Main St, or two flats in one building) are no
 longer one address, and "123 Main Street" and "123 MAIN ST." always are. A
@@ -233,8 +237,11 @@ addresses compare in words: "The same building, a different unit: APT 4
 and APT 6".
 
 Migration 024 adds the columns. The first start after it puts every stored
-address in the standard form, a page at a time, and rebuilds the masters
-whose address line changed; a steward's choice of an address follows it.
+address in the standard form, a page at a time, beside the requests the
+service answers, so a large database is up at once; each page holds its
+records' keys and masters as a load does. It rebuilds the masters whose
+address line changed, and a steward's choice of an address follows it. An
+index (migration 025) finds the addresses left at once, at every start.
 Merges made before stand; a pair the new comparison would not have joined
 stays merged, for a steward to undo if it is wrong. Comparing by parts is
 the one place matching reads an address (`postal.compare`), so checking

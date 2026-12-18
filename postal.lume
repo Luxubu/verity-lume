@@ -185,7 +185,9 @@ pub def explain(a: Str, b: Str) -> (Str, Str):
   return ("same", "The same address") if a == b
   pa = parse(a, "")
   pb = parse(b, "")
-  if pa.status == Status.Unreadable or pb.status == Status.Unreadable:
+  if (pa.status == Status.Unreadable) != (pb.status == Status.Unreadable):
+    return ("different", "Not the same address: one of them could not be read into its parts")
+  if pa.status == Status.Unreadable:
     d = compare(a, b).0
     return if d <= 2: ("close", "Nearly the same, compared whole: one of them could not be read into its parts") else: ("different", "Not the same address")
   if pa.po_box != None or pb.po_box != None:
@@ -208,28 +210,41 @@ pub def sound(line: Str) -> Str?:
   p = parse(line, "")
   return Some("BOX|#{p.po_box.or("")}") if p.po_box != None
   if p.status == Status.Parsed:
-    Some("#{p.number.or("")}|#{fuzzy.phonetic(p.street.or("")).or(p.street.or(""))}")
+    street = street_key(p.street.or(""))
+    Some("#{p.number.or("")}|#{fuzzy.phonetic(street).or(street)}")
   else:
     fuzzy.phonetic(line)
 
 # Two standard lines compared, as rules 6 and 7 compare addresses: the
 # edit distance, the longer line's length and whether they begin alike, as
 # a field's comparison keeps them (rules.Seen).
+# A street's name as it is compared and sounded: each word that is a
+# suffix's or a direction's, written long or short, in its USPS form. So
+# "ST PAUL" and "STREET PAUL" are one name, as are "MT VERNON" and "MOUNT
+# VERNON": records kept before addresses were standardized had every "St"
+# spelt "street", Saint's too. The standard line itself keeps the name as
+# it was written.
+pub def street_key(street: Str) -> Str =
+  street.split(" ").filter { |w| not w.empty? }.map { |w| usps.SUFFIX[w].or(usps.DIRECTION[w].or(w)) }.join(" ")
+
 pub def compare(a: Str, b: Str) -> (Int, Int, Bool):
   longest = a.len.max(b.len)
   return (0, longest, true) if a == b
   pa = parse(a, "")
   pb = parse(b, "")
-  if pa.status == Status.Unreadable or pb.status == Status.Unreadable:
-    return (fuzzy.levenshtein_within(a, b, fuzzy.FAR), longest, fuzzy.first_lower(a) == fuzzy.first_lower(b))
   apart = (fuzzy.FAR, longest, false)
+  # one read into parts and one not are two addresses: in bulk they share
+  # no bucket (`sound`), so alone they match no more than in bulk
+  return apart if (pa.status == Status.Unreadable) != (pb.status == Status.Unreadable)
+  if pa.status == Status.Unreadable:
+    return (fuzzy.levenshtein_within(a, b, fuzzy.FAR), longest, fuzzy.first_lower(a) == fuzzy.first_lower(b))
   # a PO box is its number, and never a street
   return apart if pa.po_box != pb.po_box
   return (0, longest, true) if pa.po_box != None
   return apart if pa.number != pb.number
   return apart if differ(pa.direction, pb.direction) or differ(pa.suffix, pb.suffix) or differ(pa.unit, pb.unit)
-  sa = pa.street.or("")
-  sb = pb.street.or("")
+  sa = street_key(pa.street.or(""))
+  sb = street_key(pb.street.or(""))
   d = fuzzy.levenshtein_within(sa, sb, fuzzy.FAR)
   # a short name — Oak, Elm — misspelt by two letters is another street
   return apart if d >= 2 and sa.len.max(sb.len) <= SHORT_STREET
@@ -334,6 +349,22 @@ test "the distance is told against the whole line's length":
   d = compare("123 MAPLE ST", "123 MPALE ST")
   assert d.0 == 2
   assert d.1 == 12
+
+test "a word of a street's name written long or short is one word: St Paul and Street Paul":
+  # records kept before addresses were standardized had every "St" spelt
+  # "street", Saint's too, and "N" spelt "north"
+  assert compare("12 STREET PAUL AVE", "12 ST PAUL AVE").0 == 0
+  assert compare("12 E STREET", "12 E ST").0 == 0
+  assert sound("12 STREET PAUL AVE") == sound("12 ST PAUL AVE")
+  assert compare(standard("12 street paul avenue", "").or(""), standard("12 St Paul Ave", "").or("")).0 == 0
+  assert compare(standard("40 mount vernon drive", "").or(""), standard("40 Mt Vernon Dr", "").or("")).0 == 0
+  assert compare("12 ST PAUL AVE", "12 ST PETER AVE").0 > 2
+
+test "an address it can read and one it cannot are two addresses, alone as in bulk":
+  # in bulk the two never share a bucket (sound), so alone they never match
+  assert compare("1 ELM ST", "ELM ST").0 == fuzzy.FAR
+  assert not same("1 Elm St", "Elm St")
+  assert told("1 Elm St", "Elm St").0 == "different"
 
 def told(x: Str, y: Str) -> (Str, Str) = explain(standard(x, "").or(""), standard(y, "").or(""))
 
