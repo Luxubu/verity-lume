@@ -224,11 +224,13 @@ pub def correct_in(tx: Db, id: Str, r: quality.Record, ssn: Ssn, via: Str, by: S
   tx.execute("""
     UPDATE mdm.person SET ssn_hash = $2, first_name = $3, last_name = $4, dob = $5, address = $6, city_state = $7, zip = $8,
       mbi = $9, hicn = $10, carrier = $11, account = $12, group_id = $13, member_id = $14, set_aside = $15::text::jsonb, came = NULL,
-      phone = $16, email = $17, language = $18, seen_at = now()
+      phone = $16, email = $17, language = $18, seen_at = now(),
+      address_as_sent = $19, addr_number = $20, addr_predir = $21, addr_street = $22, addr_suffix = $23, addr_postdir = $24,
+      addr_unit_type = $25, addr_unit = $26, addr_po_box = $27, addr_status = $28
     WHERE id = $1
     """, [id.sql, now.ssn_hash.sql, now.first_name.sql, now.last_name.sql, now.dob.sql, now.address.sql, now.city_state.sql, now.zip.sql,
       now.ids.mbi.sql, now.ids.hicn.sql, now.ids.carrier.sql, now.ids.account.sql, now.ids.group.sql, now.ids.member_id.sql,
-      quality.aside_json(set).sql, now.phone.sql, now.email.sql, now.language.sql])?
+      quality.aside_json(set).sql, now.phone.sql, now.email.sql, now.language.sql] + store.address_fields(now))?
   if now.block_keys != old.block_keys:
     tx.execute("DELETE FROM mdm.block WHERE person_id = $1", [id.sql])?
     tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [now.block_keys.sql, id.sql])?

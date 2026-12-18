@@ -86,6 +86,9 @@ pub def zip(s: Str) -> Str?:
 # cleaned.
 pub def address(line1: Str, line2: Str) -> Str? = postal.standard(line1, line2)
 
+# An address line as it came, but for the space around it.
+pub def as_sent(line: Str) -> Str? = if line.trim.empty?: None else: Some(line.trim)
+
 STATES = {
   "ALABAMA": "AL", "ALASKA": "AK", "ARIZONA": "AZ", "ARKANSAS": "AR",
   "CALIFORNIA": "CA", "COLORADO": "CO", "CONNECTICUT": "CT", "DELAWARE": "DE",

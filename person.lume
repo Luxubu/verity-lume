@@ -61,7 +61,10 @@ pub struct Person:
   first_name: Str?
   last_name: Str?
   dob: Str?
+  # the USPS's standard form (postal.lume); and the line as the source sent
+  # it, kept to show and to read again (`None` for a record kept before)
   address: Str?
+  address_as_sent: Str?
   city_state: Str?
   zip: Str?
   # how to reach the member: kept and shown, never matched on (contacts.lume)
@@ -141,6 +144,7 @@ pub def with_ssn(id: Str, ssn: Str, first: Str, last: Str, dob: Str, addr_line1:
     last_name: normalize.last_name(last),
     dob: normalize.dob(dob),
     address: normalize.address(addr_line1, ""),
+    address_as_sent: normalize.as_sent(addr_line1),
     city_state: normalize.city_state(city, state),
     zip: normalize.zip(zip),
     phone: None,
@@ -152,12 +156,12 @@ pub def with_ssn(id: Str, ssn: Str, first: Str, last: Str, dob: Str, addr_line1:
 # The same record, with these ids.
 pub def with_ids(p: Person, ids: Ids) -> Person =
   Person(id: p.id, ssn_hash: p.ssn_hash, first_name: p.first_name, last_name: p.last_name, dob: p.dob,
-    address: p.address, city_state: p.city_state, zip: p.zip, phone: p.phone, email: p.email, language: p.language, ids: ids)
+    address: p.address, address_as_sent: p.address_as_sent, city_state: p.city_state, zip: p.zip, phone: p.phone, email: p.email, language: p.language, ids: ids)
 
 # The same record, with these ways to reach the member, as they came.
 pub def with_contact(p: Person, phone: Str, email: Str, language: Str) -> Person =
   Person(id: p.id, ssn_hash: p.ssn_hash, first_name: p.first_name, last_name: p.last_name, dob: p.dob,
-    address: p.address, city_state: p.city_state, zip: p.zip, phone: normalize.phone(phone), email: normalize.email(email),
+    address: p.address, address_as_sent: p.address_as_sent, city_state: p.city_state, zip: p.zip, phone: normalize.phone(phone), email: normalize.email(email),
     language: normalize.language(language), ids: p.ids)
 
 test "block keys":

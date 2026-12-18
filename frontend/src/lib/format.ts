@@ -5,6 +5,21 @@ export function titleCase(s: string | null | undefined): string {
   return (s ?? '').split(' ').filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ')
 }
 
+// A standard address line as people read it, as the service's postal.shown
+// does: "123 NW MAIN ST APT 4B" as "123 NW Main St Apt 4B". Directions and
+// PO stay in capitals; a word with a digit keeps its capitals but for an
+// ordinal's ending ("1st"); the rest are capitalised.
+const KEPT = new Set(['N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW', 'PO'])
+export function formatAddress(s: string | null | undefined): string {
+  return (s ?? '').split(' ').filter(Boolean).map((w) => {
+    const up = w.toUpperCase()
+    if (KEPT.has(up)) return up
+    if (!/\d/.test(up)) return up[0] + up.slice(1).toLowerCase()
+    const m = /^(.*\d)(ST|ND|RD|TH)$/.exec(up)
+    return m ? m[1] + m[2].toLowerCase() : up
+  }).join(' ')
+}
+
 export function fullName(first: string | null, last: string | null): string {
   return [titleCase(first), titleCase(last)].filter(Boolean).join(' ') || 'No name'
 }

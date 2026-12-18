@@ -1,7 +1,7 @@
 import { ArrowRight, Check } from 'lucide-react'
 import type { Master, Person } from '../api/client'
 import { SourceChip } from './bits'
-import { formatDob, fullName, place, titleCase } from '../lib/format'
+import { formatAddress, formatDob, fullName, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 
 // What an unmerge takes out, beside the master it leaves: for one record,
@@ -14,7 +14,7 @@ function rows(p: Person, m: Master): { label: string; mine: string; theirs: stri
   const fields: [string, string, string, string, string][] = [
     ['Name', fullName(p.first_name, p.last_name), m.name || '—', `${p.first_name ?? ''} ${p.last_name ?? ''}`, m.name],
     ['Born', p.dob ? formatDob(p.dob) : '—', m.dob ? formatDob(m.dob) : '—', p.dob ?? '', m.dob ?? ''],
-    ['Address', titleCase(p.address) || '—', titleCase(m.address) || '—', p.address ?? '', m.address ?? ''],
+    ['Address', formatAddress(p.address) || '—', formatAddress(m.address) || '—', p.address ?? '', m.address ?? ''],
     ['City', p.city_state ? place(p.city_state) : '—', m.city_state ? place(m.city_state) : '—', p.city_state ?? '', m.city_state ?? ''],
     ['ZIP', p.zip ?? '—', m.zip ?? '—', p.zip ?? '', m.zip ?? ''],
   ]
@@ -94,7 +94,7 @@ export function UnmergePreview({ people, from, records }: { people: Person[]; fr
               <SourceChip source={p.source} />
               <span className="font-medium text-ink">{fullName(p.first_name, p.last_name)}</span>
               <span className="text-xs text-ink-secondary">
-                {[p.dob ? formatDob(p.dob) : null, titleCase(p.address) || null, p.city_state ? place(p.city_state) : null].filter(Boolean).join(' · ')}
+                {[p.dob ? formatDob(p.dob) : null, formatAddress(p.address) || null, p.city_state ? place(p.city_state) : null].filter(Boolean).join(' · ')}
               </span>
             </li>
           ))}
@@ -106,7 +106,7 @@ export function UnmergePreview({ people, from, records }: { people: Person[]; fr
           <Heading tone="stays">Stays · master #{from.id}</Heading>
           <p className="mt-0.5 break-words text-ink">
             <span className="font-medium">{from.name || 'No name'}</span>
-            <span className="text-ink-secondary"> · {[from.dob ? formatDob(from.dob) : null, titleCase(from.address) || null, from.city_state ? place(from.city_state) : null, stays].filter(Boolean).join(' · ')}</span>
+            <span className="text-ink-secondary"> · {[from.dob ? formatDob(from.dob) : null, formatAddress(from.address) || null, from.city_state ? place(from.city_state) : null, stays].filter(Boolean).join(' · ')}</span>
           </p>
         </div>
       </div>

@@ -43,6 +43,12 @@ pub struct Parts:
   # "Main St NW" are one.
   def direction -> Str? = if predir != None: predir else: postdir
 
+# How a status is kept: mdm.person.addr_status.
+pub def status_name(s: Status) -> Str =
+  match s:
+    Parsed -> "parsed"
+    Unreadable -> "unreadable"
+
 def unreadable -> Parts =
   Parts(number: None, predir: None, street: None, suffix: None, postdir: None, unit_type: None, unit: None, secondary: None, po_box: None, status: Status.Unreadable)
 
@@ -168,6 +174,33 @@ pub def standard(line1: Str, line2: Str) -> Str?:
     None ->
       ws = words("#{line1} #{line2}")
       if ws.empty?: None else: Some(ws.join(" "))
+
+# How two standard lines compare, for a steward: `same`, `close` or
+# `different`, as the Review queue marks a field, and why, in words.
+# "APT 4", or "4" where the record gives no kind of unit
+def unit_words(p: Parts) -> Str =
+  [p.unit_type.or(""), p.unit.or("")].filter { |x| not x.empty? and x != "#" }.join(" ")
+
+pub def explain(a: Str, b: Str) -> (Str, Str):
+  return ("same", "The same address") if a == b
+  pa = parse(a, "")
+  pb = parse(b, "")
+  if pa.status == Status.Unreadable or pb.status == Status.Unreadable:
+    d = compare(a, b).0
+    return if d <= 2: ("close", "Nearly the same, compared whole: one of them could not be read into its parts") else: ("different", "Not the same address")
+  if pa.po_box != None or pb.po_box != None:
+    return ("different", "A PO box and a street address") if pa.po_box == None or pb.po_box == None
+    return ("different", "A different PO box: #{pa.po_box.or("")} and #{pb.po_box.or("")}")
+  return ("different", "A different house number: #{pa.number.or("")} and #{pb.number.or("")}") if pa.number != pb.number
+  return ("different", "A different direction: #{pa.direction.or("")} and #{pb.direction.or("")}") if differ(pa.direction, pb.direction)
+  return ("different", "A different street type: #{pa.suffix.or("")} and #{pb.suffix.or("")}") if differ(pa.suffix, pb.suffix)
+  return ("different", "The same building, a different unit: #{unit_words(pa)} and #{unit_words(pb)}") if differ(pa.unit, pb.unit)
+  (d, _, _) = compare(a, b)
+  return ("different", "A different street: #{pa.street.or("")} and #{pb.street.or("")}") if d > 2
+  return ("close", "The same address, the street's name spelt a little differently") if d > 0
+  unit = if pa.unit != None: unit_words(pa) else: unit_words(pb)
+  return ("same", "The same address; one leaves out the unit (#{unit})") if pa.unit != pb.unit
+  ("same", "The same address, written differently")
 
 # What a bulk merge buckets an address by (rules.sound): its house number
 # and how its street sounds, or its PO box; one it cannot read, as a name.
@@ -301,3 +334,51 @@ test "the distance is told against the whole line's length":
   d = compare("123 MAPLE ST", "123 MPALE ST")
   assert d.0 == 2
   assert d.1 == 12
+
+def told(x: Str, y: Str) -> (Str, Str) = explain(standard(x, "").or(""), standard(y, "").or(""))
+
+test "how two addresses compare, in words":
+  assert told("12 Elm St", "12 Elm St") == ("same", "The same address")
+  assert told("12 Elm Street", "12 ELM ST.") == ("same", "The same address")
+  assert told("12 Elm St #4", "12 Elm St Apt 4") == ("same", "The same address, written differently")
+  assert told("12 Elm St Apt 4", "12 Elm St") == ("same", "The same address; one leaves out the unit (APT 4)")
+  assert told("12 Elm St", "14 Elm St") == ("different", "A different house number: 12 and 14")
+  assert told("12 Elm St Apt 4", "12 Elm St Apt 6") == ("different", "The same building, a different unit: APT 4 and APT 6")
+  assert told("12 Elm St", "12 Elm Ave") == ("different", "A different street type: ST and AVE")
+  assert told("12 NW Elm St", "12 NE Elm St") == ("different", "A different direction: NW and NE")
+  assert told("12 Washington St", "12 Washingtin St") == ("close", "The same address, the street's name spelt a little differently")
+  assert told("12 Oak St", "12 Elk St") == ("different", "A different street: OAK and ELK")
+  assert told("PO Box 12", "PO Box 13") == ("different", "A different PO box: 12 and 13")
+
+# A standard line as people read it: "123 NW MAIN ST APT 4B" as
+# "123 NW Main St Apt 4B". Directions and PO stay in capitals, a word with
+# a digit keeps its capitals but for an ordinal's ending ("1st"), and the
+# rest are capitalised.
+pub def shown(line: Str) -> Str =
+  line.split(" ").filter { |w| not w.empty? }.map { |w| shown_word(w) }.join(" ")
+
+SHORT_DIRECTIONS = ["N", "S", "E", "W", "NE", "NW", "SE", "SW", "PO"]
+ENDINGS = ["ST", "ND", "RD", "TH"]
+
+def shown_word(w: Str) -> Str:
+  up = w.upcase
+  return up if SHORT_DIRECTIONS.contains?(up)
+  ts = up.chars.map { |c| c.to_s }.to_list
+  return w.downcase.capitalize if not ts.any? { |t| t.digit? }
+  n = ts.len
+  if n >= 3 and digit_at(ts, n - 3) and ENDINGS.contains?(up.slice(n - 2, n)):
+    return "#{up.slice(0, n - 2)}#{up.slice(n - 2, n).downcase}"
+  up
+
+test "a standard line as people read it":
+  assert shown("123 NW MAIN ST APT 4B") == "123 NW Main St Apt 4B"
+  assert shown("PO BOX 12") == "PO Box 12"
+  assert shown("1 1ST AVE # 3") == "1 1st Ave # 3"
+  assert shown("22ND ST SE") == "22nd St SE"
+  assert shown("N123W456 STATE RTE 9") == "N123W456 State Rte 9"
+  assert shown("12 rue saint honoré") == "12 Rue Saint Honoré"
+
+test "the README's example":
+  assert standard("123 northwest First Avenue, apartment 4b", "") == Some("123 NW 1ST AVE APT 4B")
+  assert shown("123 NW 1ST AVE APT 4B") == "123 NW 1st Ave Apt 4B"
+  assert explain("123 MAIN ST APT 4", "123 MAIN ST APT 6").1 == "The same building, a different unit: APT 4 and APT 6"

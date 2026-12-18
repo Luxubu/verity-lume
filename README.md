@@ -179,6 +179,62 @@ nothing already merged is matched again. In the review queue, a pair whose
 first names the table links shows **Nickname** — "Bob is short for
 Robert" — in place of a red *Differs*.
 
+## Addresses in the USPS's standard form
+
+Every street address is put in the Postal Service's standard form when it
+comes in (`postal.lume`), by the rules of USPS Publication 28: "123
+northwest First Avenue, apartment 4b" is kept as `123 NW 1ST AVE APT 4B` and
+shown as "123 NW 1st Ave Apt 4B". Suffixes, units and directions come from
+the publication's own lists (`usps.lume`: 561 spellings of 199 suffixes,
+the secondary unit designators, the eight directions), which the
+publication, public domain, has changed little in decades. They are taken
+from the tables of usaddress-scourgify 0.7.1 (MIT), with two of its
+spellings put back as the publication has them; `scripts/usps_tables.py`
+regenerates the file. Checking once a year for a new edition of
+Publication 28 is enough. Nothing is sent anywhere: no address is checked
+against an outside service, so no ZIP+4 and no "does it exist".
+
+Each record keeps three things about its address:
+
+- `address_as_sent`: the line as the source sent it, for an audit and to
+  standardise again if the tables change. Records kept before this have
+  none; the line before them was already tidied.
+- `address`: the standard line, which the golden record, the contacts and
+  the block keys use.
+- its parts, each a column: `addr_number`, `addr_predir`, `addr_street`,
+  `addr_suffix`, `addr_postdir`, `addr_unit_type`, `addr_unit`, `addr_po_box`,
+  and `addr_status`, `parsed` or `unreadable`.
+
+An address with no house number, or none of a street, is `unreadable` and
+kept as tidied words; a built-in Note, "An address should read as a house
+number and a street, or a PO box", lists it on the Problems page. It holds
+nothing back and sets nothing aside.
+
+Rules 6 and 7 compare two addresses by their parts, not as one line:
+
+- the house number, and a PO box, must be the same;
+- a direction (NW), a suffix (Ave) and a unit (Apt 4) must agree where both
+  have one; one left out is fine, so "123 Main St Apt 4" and "123 Main St"
+  are one address, and "Apt 4" and "Apt 6" are two;
+- the street's name may be a slip apart: one letter in a name of four
+  letters or fewer, two in a longer one;
+- an unreadable address is compared whole, as before.
+
+So neighbours (123 and 124 Main St, or two flats in one building) are no
+longer one address, and "123 Main Street" and "123 MAIN ST." always are. A
+load groups addresses by house number and how the street sounds, so it
+finds the pairs a record sent alone would. The Review queue says how two
+addresses compare in words: "The same building, a different unit: APT 4
+and APT 6".
+
+Migration 024 adds the columns. The first start after it puts every stored
+address in the standard form, a page at a time, and rebuilds the masters
+whose address line changed; a steward's choice of an address follows it.
+Merges made before stand; a pair the new comparison would not have joined
+stays merged, for a steward to undo if it is wrong. Comparing by parts is
+the one place matching reads an address (`postal.compare`), so checking
+addresses against a validation service later would plug in there.
+
 ## Which review first
 
 The review queue puts first the pairs likeliest to be one person, or, at a
@@ -857,4 +913,6 @@ Lume's `examples/mdm/`; `docs/FINDINGS-lume.md` is what porting it taught
 Lume, and what it found in Verity.
 
 Verity is under the MIT licence, © 2024 Master Data Management Project, and
-so is this.
+so is this. The USPS tables in `usps.lume` are Publication 28's, which is
+public domain, as copied by usaddress-scourgify (MIT, © 2018 Green Building
+Registry).

@@ -1410,6 +1410,9 @@ async def main -> () or Error:
       local = address.starts_with?("127.") or address.starts_with?("localhost:") or address.starts_with?("[::1]:")
       return Error("serving on #{address}, beyond this machine, wants a salt of its own for SSNs: set MDM_SSN_SALT") if not local and Env.get("MDM_SSN_SALT") == None
       log.info("a new database: its tables made, empty", []) if store.ready(db)?
+      # addresses kept before they were kept in the USPS's standard form
+      fixed_up = store.restandardize(db)?
+      log.info("addresses put in the USPS's standard form", [("records", fixed_up)]) if fixed_up > 0
       server = http.listen(address)?.whole_bodies(WHOLE).close_on_signal
       # behind a proxy, the header it says a client's address in
       header: Str? = Env.get("VERITY_CLIENT_HEADER").map { |h| h.trim }.and_then { |h| if h.empty?: None else: Some(h) }

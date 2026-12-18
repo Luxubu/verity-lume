@@ -12,6 +12,7 @@ import json.Json
 import postgres
 import postgres.Db
 import normalize
+import postal
 import person
 import person.Person
 import dq
@@ -59,6 +60,11 @@ pub def unreadable(r: Record) -> [Finding]:
   st = r.state.trim
   if not st.empty? and normalize.state(st) == None:
     out.push(built_in("builtin_unknown_state", "state", "the state `#{st}` is not one of the United States'", Some(st)))
+  # noted, not held: the address is kept, and compared whole
+  a = r.addr_line1.trim
+  if not a.empty? and postal.parse(a, "").status == postal.Status.Unreadable:
+    out.push(Finding(rule: "builtin_address_unread", field: "addr_line1", severity: "info", kind: "problem",
+      message: "the address `#{a}` could not be read as a house number and a street", value: Some(a)))
   out
 
 # A row of a file with more or fewer fields than its header.
@@ -141,6 +147,7 @@ pub def person_of(r: Record, ssn_hash: Str?) -> Person =
     last_name: normalize.last_name(r.last_name),
     dob: normalize.dob(r.dob),
     address: normalize.address(r.addr_line1, ""),
+    address_as_sent: normalize.as_sent(r.addr_line1),
     city_state: normalize.city_state(r.city, r.state),
     zip: normalize.zip(r.zip),
     phone: normalize.phone(r.phone.or("")),
@@ -168,7 +175,7 @@ pub def set_aside(p: Person, found: [Finding]) -> (Person, [(Str, Str)]):
     member_id: kept_or_aside(wrong, "member_id", p.ids.member_id, aside),
   )
   kept = Person(id: p.id, ssn_hash: ssn, first_name: p.first_name, last_name: p.last_name, dob: p.dob,
-    address: p.address, city_state: p.city_state, zip: p.zip, phone: p.phone, email: p.email, language: p.language, ids: ids)
+    address: p.address, address_as_sent: p.address_as_sent, city_state: p.city_state, zip: p.zip, phone: p.phone, email: p.email, language: p.language, ids: ids)
   (kept, aside)
 
 def kept_or_aside(wrong: [Str], field: Str, v: Str?, var aside: [(Str, Str)]) -> Str?:
@@ -384,3 +391,9 @@ test "a value tried against a rule":
   assert tried(born, "02/30/1971")!.held != None
   assert tried(born, "04/17/2031")!.passes == false
   assert tried(born, "1980-01-15")!.passes
+
+test "an address that cannot be read is noted, and the record kept":
+  odd = unreadable(with_field("addr_line1", "Rue Saint-Honoré"))
+  assert odd.map { |f| (f.rule, f.severity, f.holds?) }.to_list == [("builtin_address_unread", "info", false)]
+  assert unreadable(with_field("addr_line1", "123 Main St")).empty?
+  assert unreadable(with_field("addr_line1", "PO Box 12")).empty?

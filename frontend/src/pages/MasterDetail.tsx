@@ -11,7 +11,7 @@ import { useSession } from '../auth'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import { Failed, Loading, Page, RuleChip, SourceChip, When } from '../components/bits'
-import { formatDob, fullName, percent, place, titleCase } from '../lib/format'
+import { formatAddress, formatDob, fullName, percent, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 import { Findings } from '../components/quality'
 import { CorrectRecord, Corrections } from '../components/CorrectRecord'
@@ -290,7 +290,7 @@ function Hero({ data }: { data: Detail }) {
   const years = age(master.dob)
   const primary = (k: ContactKind) => contacts.data?.items.find((i) => i.kind === k && i.primary)
   const fallback = (k: ContactKind) =>
-    k === 'address' && master.address ? `${titleCase(master.address)}, ${place(master.city_state)} ${master.zip ?? ''}`.trim() : null
+    k === 'address' && master.address ? `${formatAddress(master.address)}, ${place(master.city_state)} ${master.zip ?? ''}`.trim() : null
   return (
     <Card className="overflow-hidden lg:col-span-3">
       <div className="h-1.5 bg-gradient-to-r from-brand-500 to-violet-500" />
@@ -388,7 +388,7 @@ export default function MasterDetail() {
     {
       key: 'address' as const,
       label: 'Address',
-      value: master.address ? `${titleCase(master.address)}, ${place(master.city_state)} ${master.zip ?? ''}` : '—',
+      value: master.address ? `${formatAddress(master.address)}, ${place(master.city_state)} ${master.zip ?? ''}` : '—',
       agree: people.filter((p) => p.address !== null && addressOf(p.address, p.city_state, p.zip) === addressOf(master.address, master.city_state, master.zip)).length,
     },
   ]
@@ -467,7 +467,7 @@ export default function MasterDetail() {
                       <div className="mt-0.5 text-xs text-ink-muted">Updated <When ms={updated_ms} /></div>
                     )}
                   </TableCell>
-                  <TableCell className="hidden md:table-cell text-ink-secondary">{titleCase(r.address) || '—'}</TableCell>
+                  <TableCell className="hidden md:table-cell text-ink-secondary">{r.address ? <span title={r.address_as_sent ? `As sent: ${r.address_as_sent}` : undefined}>{formatAddress(r.address)}</span> : '—'}</TableCell>
                   <TableCell>
                     {'ssn' in set_aside ? (
                       <Tooltip content="Set aside: a data-quality rule found the SSN wrong, so no rule matches on it">

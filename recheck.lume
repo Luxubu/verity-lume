@@ -177,7 +177,7 @@ pub def judged(ready: ([DqRule], {Str: regex.Regex}), p: Person, aside: {Str: St
 # set aside, as mdm.person.set_aside keeps them.
 pub def placed(p: Person, aside: {Str: Str}, found: [Finding]) -> (Person, [(Str, Str)]):
   whole = Person(id: p.id, ssn_hash: either(p.ssn_hash, aside["ssn"]), first_name: p.first_name, last_name: p.last_name, dob: p.dob,
-    address: p.address, city_state: p.city_state, zip: p.zip, phone: p.phone, email: p.email, language: p.language,
+    address: p.address, address_as_sent: p.address_as_sent, city_state: p.city_state, zip: p.zip, phone: p.phone, email: p.email, language: p.language,
     ids: person.Ids(
       mbi: either(p.ids.mbi, aside["mbi"]), hicn: either(p.ids.hicn, aside["hicn"]), carrier: either(p.ids.carrier, aside["carrier"]),
       account: either(p.ids.account, aside["account"]), group: either(p.ids.group, aside["group"]),
@@ -362,6 +362,7 @@ def rule(code: Str, field: Str, check: Str, expr: Str?, severity: Str) -> DqRule
 
 def kept_person(mbi: Str?, ssn_hash: Str?) -> Person =
   Person(id: "CIL-1", ssn_hash: ssn_hash, first_name: Some("hana"), last_name: Some("ito"), dob: Some("1948-09-10"), address: None,
+    address_as_sent: None,
     city_state: Some("BOSTON|MA"), zip: Some("02134"), phone: None, email: None, language: None,
     ids: person.Ids(mbi: mbi, hicn: None, carrier: None, account: None, group: None, member_id: None))
 
