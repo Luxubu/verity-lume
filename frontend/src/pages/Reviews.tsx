@@ -8,7 +8,7 @@ import { Button } from '../components/ui/button'
 import { useToast } from '../components/ui/toast'
 import { Failed, Likelihood, Loading, MasterLink, Page, RuleChip, ScoreBar, SourceChip } from '../components/bits'
 import { Tooltip } from '../components/ui/tooltip'
-import { formatDob, fullName, place, titleCase } from '../lib/format'
+import { formatAddress, formatDob, fullName, place, titleCase } from '../lib/format'
 import { cn } from '../lib/utils'
 import { compareSsn, compareValues, levelOf, tally, withNickname, type Verdict, type Weighed } from '../lib/compare'
 import { useSession } from '../auth'
@@ -23,6 +23,8 @@ type Row = {
   verdict: Verdict | 'unknown'
   // what the mark's tooltip says, where it says more than the verdict's
   why?: string
+  // a line under the two values, where how they compare needs saying
+  note?: string
 }
 
 const plain = (v: string | null) => v ?? '—'
@@ -39,12 +41,19 @@ function rowsOf(r: Review): Row[] {
   first.verdict = withNickname(first.verdict as Verdict, r.nickname)
   if (first.verdict === 'nickname' && r.nickname)
     first.why = `${titleCase(r.nickname.nick)} is short for ${titleCase(r.nickname.full)}, by the nickname table`
+  // the service compares two addresses by their USPS parts, and says how
+  const address = row('Address', r.a.address, r.b.address, (v) => formatAddress(v) || '—', 'address')
+  if (r.address_check) {
+    address.verdict = r.address_check.verdict
+    address.why = r.address_check.why
+    if (r.address_check.why !== 'The same address') address.note = r.address_check.why
+  }
   const rows: Row[] = [
     first,
     row('Last name', r.a.last_name, r.b.last_name, (v) => titleCase(v) || '—', 'last name'),
     row('Born', r.a.dob, r.b.dob, formatDob, 'birth date'),
     { label: 'SSN', a: onFile(r.a.has_ssn), b: onFile(r.b.has_ssn), show: plain, verdict: ssn },
-    row('Address', r.a.address, r.b.address, (v) => titleCase(v) || '—', 'address'),
+    address,
     row('City', r.a.city_state, r.b.city_state, place, 'city'),
     row('ZIP', r.a.zip, r.b.zip, plain, 'ZIP', false),
   ]
@@ -202,6 +211,7 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
               <span className="pr-2 sm:pr-4"><Mark verdict={row.verdict} why={row.why} /></span>
               <span className="break-words"><span className={cn(marked && 'rounded px-1 font-medium', m.cell)}>{row.show(row.a)}</span></span>
               <span className="break-words pl-4"><span className={cn(marked && 'rounded px-1 font-medium', m.cell)}>{row.show(row.b)}</span></span>
+              {row.note && <span className="col-start-3 col-span-2 pt-0.5 text-xs text-ink-muted">{row.note}</span>}
             </div>
           )
         })}
@@ -249,7 +259,7 @@ function Legend() {
 const sideOf = (p: Person, master: number): MergeSide => ({
   master,
   name: fullName(p.first_name, p.last_name),
-  lines: [`Born ${formatDob(p.dob)}`, [titleCase(p.address), place(p.city_state)].filter((v) => v && v !== '—').join(', ') || 'No address', p.id],
+  lines: [`Born ${formatDob(p.dob)}`, [formatAddress(p.address), place(p.city_state)].filter((v) => v && v !== '—').join(', ') || 'No address', p.id],
 })
 
 export default function Reviews() {

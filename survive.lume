@@ -115,6 +115,7 @@ def chosen_from(id: Str, ms: [Person], p: Policy) -> Person:
     last_name: field_of(name, ms, "last_name"),
     dob: field_of(dob, ms, "dob"),
     address: field_of(address, ms, "address"),
+    address_as_sent: None,
     city_state: field_of(address, ms, "city_state"),
     zip: field_of(address, ms, "zip"),
     phone: None,
@@ -130,6 +131,7 @@ def own(id: Str, m: Person) -> Person = Person(
   last_name: m.last_name,
   dob: m.dob,
   address: m.address,
+  address_as_sent: m.address_as_sent,
   city_state: m.city_state,
   zip: m.zip,
   phone: None,
@@ -242,7 +244,7 @@ test "with no policy, what most records say":
   # each field on its own: a street from one record and a city from others,
   # which is what taking an address whole, from one record, keeps from
   # happening
-  assert g.address == Some("9 oak avenue")
+  assert g.address == Some("9 OAK AVE")
   assert g.city_state == Some("BOSTON|MA")
 
 test "the most trusted source, an address taken whole":
@@ -254,7 +256,7 @@ test "the most trusted source, an address taken whole":
   g = golden("M", [c, b, a], p)
   assert g.first_name == Some("jon")
   assert g.dob == Some("1980-01-15")
-  assert g.address == Some("9 oak avenue")
+  assert g.address == Some("9 OAK AVE")
   assert g.city_state == Some("ALBANY|NY")
   assert g.zip == Some("12207")
   why = chosen([c, b, a], p)
@@ -285,7 +287,7 @@ test "a tie goes to the first record by id, and a missing value is no vote":
     assert g.first_name == Some("ann")
     assert g.last_name == Some("lee")
     assert g.dob == Some("1990-02-03")
-    assert g.address == Some("1 oak road")
+    assert g.address == Some("1 OAK RD")
     assert g.city_state == Some("SALEM|MA")
     assert g.zip == Some("01970")
   assert most_of([a, b, c], "dob") == most([a.dob, b.dob, c.dob])

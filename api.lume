@@ -122,6 +122,7 @@ import sso.Sso
 import findings
 import nickname
 import fixes
+import postal
 import schema
 import choices
 import choices.Contacts
@@ -276,7 +277,7 @@ def person_fields(p: Person) -> [(Str, Json)] =
   [
     ("id", p.id.to_json), ("source", source_of(p.id).to_json), ("has_ssn", (p.ssn_hash != None).to_json),
     ("first_name", p.first_name.to_json), ("last_name", p.last_name.to_json), ("dob", p.dob.to_json),
-    ("address", p.address.to_json), ("city_state", p.city_state.to_json), ("zip", p.zip.to_json),
+    ("address", p.address.to_json), ("address_as_sent", p.address_as_sent.to_json), ("city_state", p.city_state.to_json), ("zip", p.zip.to_json),
     ("ids", p.ids.to_json),
     ("phone", p.phone.to_json), ("phone_shown", p.phone.map { |x| normalize.phone_shown(x) }.to_json), ("email", p.email.to_json),
     ("language", p.language.to_json), ("language_name", p.language.map { |x| normalize.language_name(x) }.to_json),
@@ -347,6 +348,8 @@ def review_json(r: store.Review, nicks: nickname.Nicknames) -> Json =
   json.obj([
     ("nickname", r.a.first_name.and_then { |x| r.b.first_name.and_then { |y| nicks.which(x, y) } }
       .map { |f, n| json.obj([("full", f.to_json), ("nick", n.to_json)]) }.to_json),
+    ("address_check", r.a.address.and_then { |x| r.b.address.map { |y| postal.explain(x, y) } }
+      .map { |v, why| json.obj([("verdict", v.to_json), ("why", why.to_json)]) }.to_json),
     ("id", r.id.to_json), ("rule", r.rule.to_json), ("score", round3(r.score).to_json), ("after_change", r.after_change.to_json),
     ("a", person_json(r.a)), ("b", person_json(r.b)), ("master_a", r.ma.to_json), ("master_b", r.mb.to_json),
     ("likelihood", r.weighed.map { |w| round3(w.likelihood) }.to_json),
@@ -465,7 +468,7 @@ def rules_json(kept: [(DqRule, Str, Int, Str?)]) -> Json:
   ours = kept.map { |k| json.obj(k.0.to_json.pairs + [("updated_by", k.1.to_json), ("updated_at", k.2.to_json), ("built_in", false.to_json),
     ("advice", k.3.to_json)]) }.to_list
   theirs = findings.BUILT_INS.map { |b| json.obj([
-    ("code", b.0.to_json), ("field", b.1.to_json), ("check", "built_in".to_json), ("expr", Json.Null), ("severity", "fatal".to_json),
+    ("code", b.0.to_json), ("field", b.1.to_json), ("check", "built_in".to_json), ("expr", Json.Null), ("severity", findings.built_in_severity(b.0).to_json),
     ("source", Json.Null), ("active", true.to_json), ("description", b.2.to_json), ("preset", Json.Null), ("built_in", true.to_json),
     ("advice", findings.advice_of(b.0, None).to_json),
   ]) }.to_list

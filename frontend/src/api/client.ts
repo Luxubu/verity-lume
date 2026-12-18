@@ -8,6 +8,9 @@ export interface Person {
   last_name: string | null
   dob: string | null
   address: string | null
+  // the address as the source sent it, before the USPS standard form; null
+  // for a record kept before it was
+  address_as_sent?: string | null
   city_state: string | null
   zip: string | null
   ids: Ids
@@ -445,6 +448,8 @@ export interface Review {
   evidence: Evidence[]
   // the two first names, folded, when the nickname table links them
   nickname: { full: string; nick: string } | null
+  // how the two addresses compare by their USPS parts, in words
+  address_check: { verdict: 'same' | 'close' | 'different'; why: string } | null
   // a pair found after a steward corrected a record, or accepted a problem
   // and gave an id back: never merged by a rule
   after_change: 'correction' | 'accepted' | null

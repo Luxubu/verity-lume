@@ -86,6 +86,7 @@ pub BUILT_IN_ADVICE = [
   ("builtin_unreadable_dob", "Correct the birth date to a real day, as 1980-01-15, checking it with the source."),
   ("builtin_unknown_state", "Use the state's two-letter code, as MA, checking it against the city and ZIP code."),
   ("builtin_field_count", "The row has too many or too few fields, often a comma inside a value. Fix the row, or the file and load it again."),
+  ("builtin_address_unread", "Check the address with the source: it should begin with the house number, then the street, as 123 Main St Apt 4, or be a PO Box. Rules 6 and 7 compare it whole until then."),
   ("builtin_duplicate_id", "The id is another record's. If this row corrects that record, load the file with \"Update records already loaded\"; if not, ask the source for its own id."),
   # a row held before data quality was kept, for a reason no check gives now (migrations/021)
   ("builtin_held", "Read why the row was held, then fix it or drop it."),
@@ -95,7 +96,9 @@ pub BUILT_IN_ADVICE = [
 pub def advice_of(rule: Str, kept: Str?) -> Str? =
   if kept != None: kept else: BUILT_IN_ADVICE.find { |c, _| c == rule }.map { |_, a| a }
 
-# The built-in holds, which no one writes: what each says.
+# The built-in checks, which no one writes: what each says. All hold a
+# record but one, a note: an address that cannot be read into its parts
+# (BUILT_IN_NOTES).
 # Each is a row of mdm_config.dq_rule too (migrations/023), so the problems
 # it finds name a rule that is there: a new one needs a migration adding it.
 pub BUILT_INS = [
@@ -104,7 +107,14 @@ pub BUILT_INS = [
   ("builtin_unknown_state", "state", "A state must be one of the United States'"),
   ("builtin_field_count", "source_object_id", "A row of a file must have as many fields as its header"),
   ("builtin_duplicate_id", "source_object_id", "A record's id must not be another record's"),
+  ("builtin_address_unread", "addr_line1", "An address should read as a house number and a street, or a PO box"),
 ]
+
+# The built-ins that only note what they find: the record is kept, and
+# matched on as it is.
+pub BUILT_IN_NOTES = ["builtin_address_unread"]
+
+pub def built_in_severity(code: Str) -> Str = if BUILT_IN_NOTES.contains?(code): "info" else: "fatal"
 
 # the fields, in the order a page shows them, and whether a record has a
 # value in each: one kept, or an id set aside

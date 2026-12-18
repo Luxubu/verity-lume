@@ -6,6 +6,7 @@ import json
 import postgres
 import postgres.Db
 import postgres.Row
+import postal
 import person
 import person.Person
 import rules
@@ -56,6 +57,18 @@ SCHEMA = """
     city_state text,
     zip        text,
     master_id  int,
+    -- the address as the source sent it, and the parts of its standard form
+    -- (postal.lume); `addr_status` none for one kept before these were
+    address_as_sent text,
+    addr_number     text,
+    addr_predir     text,
+    addr_street     text,
+    addr_suffix     text,
+    addr_postdir    text,
+    addr_unit_type  text,
+    addr_unit       text,
+    addr_po_box     text,
+    addr_status     text CHECK (addr_status IN ('parsed', 'unreadable')),
     joined_by  text,
     mbi        text,
     hicn       text,
@@ -489,6 +502,22 @@ def id_fields(p: Person) -> [postgres.Value] =
 
 IDS = "mbi, hicn, carrier, account, group_id, member_id, phone, email, language"
 
+# A record's address as it came, and the parts of its standard form
+# (postal.lume), each a column, as the database keeps them.
+pub ADDRESS_COLUMNS = "address_as_sent, addr_number, addr_predir, addr_street, addr_suffix, addr_postdir, addr_unit_type, addr_unit, addr_po_box, addr_status"
+
+pub def address_fields(p: Person) -> [postgres.Value]:
+  match p.address:
+    None -> [p.address_as_sent.sql] + (1..9).map { |_| none_text() }.to_list
+    Some(line) ->
+      a = postal.parse(line, "")
+      [p.address_as_sent.sql, a.number.sql, a.predir.sql, a.street.sql, a.suffix.sql, a.postdir.sql, a.unit_type.sql, a.unit.sql,
+        a.po_box.sql, postal.status_name(a.status).sql]
+
+def none_text -> postgres.Value:
+  x: Str? = None
+  x.sql
+
 pub def from_row(r: Row) -> Person or Error =
   Ok(Person(
     id: r.str("id")?,
@@ -497,6 +526,8 @@ pub def from_row(r: Row) -> Person or Error =
     last_name: r.opt_str("last_name")?,
     dob: r.opt_str("dob")?,
     address: r.opt_str("address")?,
+    # read where a query asks for it (COLUMNS): one that does not has none
+    address_as_sent: r.opt_str("address_as_sent").or(None),
     city_state: r.opt_str("city_state")?,
     zip: r.opt_str("zip")?,
     phone: r.opt_str("phone")?,
@@ -506,7 +537,7 @@ pub def from_row(r: Row) -> Person or Error =
       group: r.opt_str("group_id")?, member_id: r.opt_str("member_id")?),
   ))
 
-pub COLUMNS = "p.id, p.ssn_hash, p.first_name, p.last_name, p.dob, p.address, p.city_state, p.zip, p.mbi, p.hicn, p.carrier, p.account, p.group_id, p.member_id, p.phone, p.email, p.language"
+pub COLUMNS = "p.id, p.ssn_hash, p.first_name, p.last_name, p.dob, p.address, p.address_as_sent, p.city_state, p.zip, p.mbi, p.hicn, p.carrier, p.account, p.group_id, p.member_id, p.phone, p.email, p.language"
 
 # What a load made.
 pub struct Loaded:
@@ -569,9 +600,9 @@ pub async def load(db: Db, c: Checked, file: Str) -> Loaded or Error:
       plan.masters.enumerate.map { |k, m| [(k + 1).sql] + fields(survive.golden("", m.map { |i| c.people.at(i) }.to_list, policy)) + [m.len.sql] })?
     tx.execute("SELECT setval('mdm.master_id_seq', $1)", [plan.masters.len.max(1).sql])?
     # each record with its master already: no row is written twice
-    tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}, set_aside, came)",
+    tx.copy("mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}, set_aside, came, #{ADDRESS_COLUMNS})",
       c.people.enumerate.map { |i, p| [p.id.sql, p.ssn_hash.sql] + fields(p) + [master_of_record.at(i).sql, plan.joined_by.at(i).sql] + id_fields(p) +
-        [asides[p.id].sql, values[p.id].and_then { |fs| quality.came_json(quality.came_of(fs)) }.sql] })?
+        [asides[p.id].sql, values[p.id].and_then { |fs| quality.came_json(quality.came_of(fs)) }.sql] + address_fields(p) })?
     tx.copy("mdm.review (a, b, rule, score, likelihood)", plan.reviews.map { |s|
       [c.people.at(s.a).id.sql, c.people.at(s.b).id.sql, s.pass.rule.sql, s.pass.score.sql, triage.weigh(model, c.people.at(s.a), c.people.at(s.b)).likelihood.sql] })?
     tx.copy("mdm.triage_model (field, level, m, u)", model_rows(model))?
@@ -777,6 +808,50 @@ pub def find(db: Db, id: Str) -> Person? or Error:
     None -> Ok(None)
 
 # Works out a master's record again from the records it has.
+# Addresses kept before they were kept in the USPS's standard form (address
+# parts with no status): each put in it now, with its parts, its key for
+# candidates, and a steward's choice of it (contacts) moved with it; then
+# the golden records of their masters made again. A page at a time; how
+# many it put in the standard form. Run as the service starts.
+pub def restandardize(db: Db) -> Int or Error:
+  var total = 0
+  while true:
+    rows = db.query("""
+      SELECT id, address, address_as_sent, city_state, zip, master_id FROM mdm.person
+      WHERE addr_status IS NULL AND address IS NOT NULL ORDER BY id LIMIT 500
+      """, [])?
+    return Ok(total) if rows.empty?
+    done = db.transaction do |tx|
+      var masters: [Int] = []
+      for r in rows:
+        id = r.str("id")?
+        old = r.str("address")?
+        line = postal.standard(old, "").or(old)
+        p = Person(id: id, ssn_hash: None, first_name: None, last_name: None, dob: None, address: Some(line), address_as_sent: r.opt_str("address_as_sent")?,
+          city_state: r.opt_str("city_state")?, zip: r.opt_str("zip")?, phone: None, email: None, language: None, ids: person.no_ids())
+        tx.execute("""
+          UPDATE mdm.person SET address = $2, address_as_sent = $3, addr_number = $4, addr_predir = $5, addr_street = $6, addr_suffix = $7,
+            addr_postdir = $8, addr_unit_type = $9, addr_unit = $10, addr_po_box = $11, addr_status = $12
+          WHERE id = $1
+          """, [id.sql, line.sql] + address_fields(p))?
+        if line != old:
+          zip = r.opt_str("zip")?
+          match zip:
+            Some(z) ->
+              tx.execute("DELETE FROM mdm.block WHERE person_id = $1 AND key = $2", [id.sql, "ADDR_ZIP:#{old}|#{z}".sql])?
+              tx.execute("INSERT INTO mdm.block (key, person_id) VALUES ($1, $2)", ["ADDR_ZIP:#{line}|#{z}".sql, id.sql])?
+            None -> ()
+          tail = "|#{r.opt_str("city_state")?.or("")}|#{zip.or("")}"
+          tx.execute("UPDATE mdm.contact_choice SET value_key = $2 WHERE kind = 'address' AND value_key = $1", ["#{old}#{tail}".sql, "#{line}#{tail}".sql])?
+          m = r.opt_int("master_id")?
+          masters.push(m.or(0)) if m != None and not masters.contains?(m.or(0))
+      for m in masters:
+        regild(tx, m)?
+      Ok(())
+    done?
+    total += rows.len
+  Ok(total)
+
 pub def regild(tx: Db, master: Int) -> Int or Error:
   held = held_of(tx, master)?
   members = held.map { |h| h.record }.to_list
@@ -807,6 +882,7 @@ def addressed(tx: Db, g: Person, held: [contacts.Held], policy: Policy) -> Perso
     Some(i) -> (Some(i.value), i.city_state, i.zip)
     None -> (None, None, None)
   Ok(Person(id: g.id, ssn_hash: g.ssn_hash, first_name: g.first_name, last_name: g.last_name, dob: g.dob, address: a,
+    address_as_sent: None,
     city_state: cs, zip: z, phone: g.phone, email: g.email, language: g.language, ids: g.ids))
 
 # What became of a record that came in: `kind` is `merged`, `review` (a
@@ -846,8 +922,8 @@ pub def add_in(tx: Db, p: Person, by: Str, in_batch: Bool, nicks: Nicknames) -> 
     # the master it joins, held until this is kept: where its record is now
     Some(s) -> lock_masters(tx, [s.0.id], Some([s.1]))?.at(0)
     None -> tx.query_one("INSERT INTO mdm.master (records) VALUES (0) RETURNING id", [])?.int("id")?
-  tx.execute("INSERT INTO mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
-    [p.id.sql, p.ssn_hash.sql] + fields(p) + [master.sql, merge.map { |s| s.2.rule }.sql] + id_fields(p))?
+  tx.execute("INSERT INTO mdm.person (id, ssn_hash, first_name, last_name, dob, address, city_state, zip, master_id, joined_by, #{IDS}, #{ADDRESS_COLUMNS}) VALUES (#{(1..29).map { |i| "$#{i}" }.to_list.join(", ")})",
+    [p.id.sql, p.ssn_hash.sql] + fields(p) + [master.sql, merge.map { |s| s.2.rule }.sql] + id_fields(p) + address_fields(p))?
   # its few keys in one statement: a `copy` is for many rows
   tx.execute("INSERT INTO mdm.block (key, person_id) SELECT k, $2 FROM unnest($1::text[]) AS k", [p.block_keys.sql, p.id.sql])?
   regild(tx, master)?
@@ -1563,7 +1639,7 @@ pub def master_of(r: Row) -> Master or Error =
   Ok(Master(
     id: r.int("id")?,
     record: Person(id: "", ssn_hash: None, first_name: r.opt_str("first_name")?, last_name: r.opt_str("last_name")?, dob: r.opt_str("dob")?,
-      address: r.opt_str("address")?, city_state: r.opt_str("city_state")?, zip: r.opt_str("zip")?,
+      address: r.opt_str("address")?, address_as_sent: None, city_state: r.opt_str("city_state")?, zip: r.opt_str("zip")?,
       phone: None, email: None, language: None, ids: person.no_ids()),
     records: r.int("records")?,
   ))

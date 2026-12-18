@@ -21,6 +21,7 @@ import person
 import person.Person
 import survive
 import survive.Policy
+import postal
 
 pub KINDS = ["address", "phone", "email", "language"]
 
@@ -242,7 +243,7 @@ test "a value as people read it":
 
 # "1 elm street", "BOSTON|MA", "02134" as "1 Elm Street, Boston, MA 02134"
 pub def address_shown(street: Str, city_state: Str?, zip: Str?) -> Str:
-  words = street.split(" ").map { |w| w.capitalize }.join(" ")
+  words = postal.shown(street)
   place = match city_state:
     Some(cs) ->
       bits = cs.split("|").to_list
@@ -330,12 +331,14 @@ test "kinds a person has none of are not there; each kind in its order":
 
 def held(id: Str, phone: Str, seen: Int) -> Held =
   Held(record: Person(id: id, ssn_hash: None, first_name: Some("ann"), last_name: Some("lee"), dob: Some("1950-01-02"), address: None,
+    address_as_sent: None,
     city_state: None, zip: None, phone: if phone.empty?: None else: Some(phone), email: None, language: None, ids: person.no_ids()),
     seen_ms: seen)
 
 def with_address(h: Held, a: Str, cs: Str, z: Str) -> Held:
   p = h.record
   Held(record: Person(id: p.id, ssn_hash: None, first_name: p.first_name, last_name: p.last_name, dob: p.dob, address: Some(a),
+    address_as_sent: None,
     city_state: Some(cs), zip: Some(z), phone: p.phone, email: None, language: None, ids: person.no_ids()), seen_ms: h.seen_ms)
 
 def choice(id: Int, kind: Str, key: Str, what: Str, records: [Str], at: Int) -> Choice =
@@ -352,3 +355,6 @@ test "the app picks a value that passes its checks before one that does not":
   assert usable?("language", "es")
   assert not usable?("language", "klingon")
   assert not usable?("phone", "5550142")
+
+test "a standard address keeps its directions and units in capitals":
+  assert address_shown("123 NW MAIN ST APT 4B", Some("BOSTON|MA"), Some("02134")) == "123 NW Main St Apt 4B, Boston, MA 02134"

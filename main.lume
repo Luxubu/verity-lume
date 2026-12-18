@@ -1155,7 +1155,7 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   iris = first_id(as_(session, "GET", "#{api_}/masters?q=iris%20vale").send, "masters", "id")
   seen.push(contacts_line("GET /api/masters/<Iris>/contacts", as_(session, "GET", "#{api_}/masters/#{iris}/contacts").send))
   seen.push(problems_line("GET /api/quality/problems?q=WEB-iris-3", as_(session, "GET", "#{api_}/quality/problems?q=WEB-iris-3").send))
-  oak = "9 oak road|SALEM|MA|01970"
+  oak = "9 OAK RD|SALEM|MA|01970"
   pick_oak = json.obj([("kind", "address".to_json), ("key", oak.to_json), ("choice", "primary".to_json), ("reason", "she moved, the pharmacy says".to_json)])
   seen.push(line("POST /api/masters/<Iris>/contacts, the viewer", post_as(viewer_sees, "#{api_}/masters/#{iris}/contacts", pick_oak)))
   seen.push(line("POST /api/masters/<Iris>/contacts, no reason", post_as(session, "#{api_}/masters/#{iris}/contacts",
@@ -1410,6 +1410,9 @@ async def main -> () or Error:
       local = address.starts_with?("127.") or address.starts_with?("localhost:") or address.starts_with?("[::1]:")
       return Error("serving on #{address}, beyond this machine, wants a salt of its own for SSNs: set MDM_SSN_SALT") if not local and Env.get("MDM_SSN_SALT") == None
       log.info("a new database: its tables made, empty", []) if store.ready(db)?
+      # addresses kept before they were kept in the USPS's standard form
+      fixed_up = store.restandardize(db)?
+      log.info("addresses put in the USPS's standard form", [("records", fixed_up)]) if fixed_up > 0
       server = http.listen(address)?.whole_bodies(WHOLE).close_on_signal
       # behind a proxy, the header it says a client's address in
       header: Str? = Env.get("VERITY_CLIENT_HEADER").map { |h| h.trim }.and_then { |h| if h.empty?: None else: Some(h) }
