@@ -39,7 +39,7 @@ pub struct Schema:
 # made a golden record, checked; then who signed in, and the app's own.
 pub AREAS: [(Str, [Str])] = [
   ("Loading", ["mdm.batch", "mdm.quarantine"]),
-  ("Records & matching", ["mdm.person", "mdm.block", "mdm.master", "mdm.review", "mdm.merge_event", "mdm.triage_model", "mdm_config.name_nickname"]),
+  ("Records & matching", ["mdm.person", "mdm.block", "mdm.master", "mdm.review", "mdm.merge_event", "mdm.triage_model", "mdm_config.name_nickname", "mdm.twin_check"]),
   ("Golden record", ["mdm_config.survivorship", "mdm.contact_choice"]),
   ("Quality", ["mdm_config.dq_rule", "mdm.finding", "mdm.finding_decision", "mdm.correction", "mdm_config.recheck"]),
   ("Sign-in & audit", ["mdm_auth.app_user", "mdm_auth.session", "mdm_auth.api_key", "mdm_auth.login_failure", "mdm_auth.signing_key", "mdm_auth.audit"]),
@@ -56,6 +56,7 @@ ABOUT: [(Str, Str)] = [
   ("mdm.merge_event", "Every merge and unmerge: the masters, the records, the rule."),
   ("mdm.triage_model", "The weights that order the Review queue by likelihood."),
   ("mdm_config.name_nickname", "First names and the nicknames rules 3 and 4 accept."),
+  ("mdm.twin_check", "A steward's word on two records that look like twins."),
   ("mdm_config.survivorship", "Which source wins each field of a golden record."),
   ("mdm.contact_choice", "A steward's primary or outdated address, phone or email."),
   ("mdm_config.dq_rule", "The data-quality rules: what they check, and Hold, Flag or Note."),

@@ -1,7 +1,8 @@
 # nickname.lume — the names a first name goes by: Robert and Bob, William
 # and Bill. Rules 3 and 4 count a nickname as the same first name (a part
 # with `nicknames`, rules.lume), so Bob and Robert with one SSN, or one MBI,
-# and one birth date are merged; no other rule does.
+# and one birth date match: a steward decides them, as rules 3 and 4 merge
+# alone only on the same first name. No other rule uses nicknames.
 #
 # The pairs are kept in mdm_config.name_nickname (migrations/018), seeded
 # from an open list (data/nicknames) and changed by admins: a pair added, or

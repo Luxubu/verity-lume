@@ -128,6 +128,8 @@ import choices
 import choices.Contacts
 import normalize
 import roster
+import twins
+import twin_checks
 
 # What a client sends. Each is read with the `from_json` its fields give it,
 # and each type the API answers with is written with the `to_json` they give:
@@ -199,6 +201,11 @@ struct ContactIn:
   key: Str
   choice: Str
   reason: Str?
+
+# a steward's word on two masters that look like twins (twin_checks.lume)
+struct TwinIn:
+  verdict: Str
+  note: Str?
 
 struct UnmergeIn:
   record: Str?
@@ -353,6 +360,8 @@ def review_json(r: store.Review, nicks: nickname.Nicknames) -> Json =
     ("address_check", r.a.address.and_then { |x| r.b.address.map { |y| postal.explain(x, y) } }
       .map { |v, why| json.obj([("verdict", v.to_json), ("why", why.to_json)]) }.to_json),
     ("id", r.id.to_json), ("rule", r.rule.to_json), ("score", round3(r.score).to_json), ("after_change", r.after_change.to_json),
+    # whether the two look like twins, and why; and a steward's word on it
+    ("twins", twins.why(r.a, r.b).to_json), ("twin_verdict", r.twin_verdict.to_json),
     ("a", person_json(r.a)), ("b", person_json(r.b)), ("master_a", r.ma.to_json), ("master_b", r.mb.to_json),
     ("likelihood", r.weighed.map { |w| round3(w.likelihood) }.to_json),
     # each field's part in it, in bits: above nought for one person, below for two
@@ -555,6 +564,12 @@ def unmerge(db: Db, id: Str, req: http.Incoming, u: User) -> http.Reply:
         Error(e) -> problem(500, e.message)
 
 # A person's contacts, or what kept them from being read or chosen.
+def twin_json(t: twin_checks.Twin) -> Json =
+  json.obj([
+    ("master", t.master.to_json), ("first_name", t.first_name.to_json), ("last_name", t.last_name.to_json), ("dob", t.dob.to_json),
+    ("why", t.why.to_json), ("verdict", t.verdict.to_json), ("by", t.by.to_json), ("note", t.note.to_json), ("at", t.at_ms.to_json),
+  ])
+
 def contacts_reply(got: Contacts or Error, status: Int) -> http.Reply =
   match got:
     Ok(c) -> http.reply_json(status, c.to_json)
@@ -862,6 +877,20 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
             Ok(None) -> problem(404, "no master #{id}")
             Error(e) -> problem(500, e.message)
     ("POST", ["masters", id, "unmerge"]) -> unmerge(db, id, req, u)
+    ("POST", ["masters", _, "twins", _]) if not u.role.may_decide? -> denied(u, "only a steward or an admin says whether two people are twins")
+    ("GET", ["masters", id, "twins"]) ->
+      match id.to_int:
+        Ok(n) -> ok_json(twin_checks.of_master(db, n).map { |ts| json.obj([("twins", ts.map { |t| twin_json(t) }.to_list.to_json)]) })
+        Error(_) -> problem(404, "no master #{id}")
+    ("POST", ["masters", id, "twins", other]) ->
+      match (id.to_int, other.to_int, req.json.and_then { |d| TwinIn.from_json(d) }):
+        (Error(_), _, _) | (_, Error(_), _) -> problem(404, "no master #{id} or #{other}")
+        (_, _, Error(e)) -> problem(400, e.message)
+        (Ok(a), Ok(b), Ok(t)) ->
+          match twin_checks.decide(db, a, b, t.verdict, t.note, u.username):
+            Ok(_) -> ok_json(twin_checks.of_master(db, a).map { |ts| json.obj([("twins", ts.map { |x| twin_json(x) }.to_list.to_json)]) })
+            Error(e) if e.message.starts_with?("no master") -> problem(404, e.message)
+            Error(e) -> problem(400, e.message)
     ("POST", ["masters", _, "contacts", ..]) if not u.role.may_decide? -> denied(u, "only a steward or an admin chooses among a person's contacts")
     ("GET", ["masters", id, "contacts"]) ->
       match id.to_int:
@@ -973,7 +1002,8 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         (Ok(n), Ok(b)) -> corrected_reply(fixes.put_back(db, n, u.username, b.reason))
     ("GET", ["reviews"]) ->
       order = if http.value(req.params.or([]), "order") == Some("unlikeliest"): store.Order.Unlikeliest else: store.Order.Likeliest
-      page = store.reviews(db, number(req, "limit", 20, 100).max(1), number(req, "offset", 0, 1000000), order)
+      twins_only = http.value(req.params.or([]), "twins") == Some("true")
+      page = store.reviews(db, number(req, "limit", 20, 100).max(1), number(req, "offset", 0, 1000000), order, twins_only)
       nicks = match nickname.load(db):
         Ok(n) -> n
         Error(e) -> return problem(500, e.message)

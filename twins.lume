@@ -1,0 +1,72 @@
+# twins.lume — records that may be twins: one birth date and last name,
+# another first name, and a sign of one household — the same address, phone
+# or email, or the same carrier and account (a family's coverage). Shown to
+# a steward, in the Review queue, on a person's page and as a filter of the
+# masters; it never merges anything, nor keeps anything apart.
+#
+# A steward who has looked says so: `twins`, or `not twins` (two people, but
+# not twins, say; or the sign was wrong). A decision is kept between two
+# records, and holds between the masters they are in, wherever they go.
+
+import person
+import person.Person
+
+# Why two records may be twins, in words; `None` when they do not look it.
+pub def why(a: Person, b: Person) -> Str?:
+  return None if a.dob == None or a.dob != b.dob
+  return None if a.last_name == None or a.last_name != b.last_name
+  return None if a.first_name == None or b.first_name == None or a.first_name == b.first_name
+  both = signs(a, b)
+  return None if both.empty?
+  Some("Same birth date and last name; same #{listed(both)}; first names #{named(a.first_name)} and #{named(b.first_name)}")
+
+# The household signs two records share, in the order they are told.
+pub def signs(a: Person, b: Person) -> [Str]:
+  var out: [Str] = []
+  out.push("address") if a.address != None and a.address == b.address and a.zip != None and a.zip == b.zip
+  out.push("phone") if a.phone != None and a.phone == b.phone
+  out.push("email") if a.email != None and a.email == b.email
+  out.push("carrier and account") if a.ids.carrier != None and a.ids.carrier == b.ids.carrier and a.ids.account != None and a.ids.account == b.ids.account
+  out
+
+def listed(ws: [Str]) -> Str =
+  if ws.len <= 1: ws.join("") else: "#{ws.take(ws.len - 1).to_list.join(", ")} and #{ws.last.or("")}"
+
+def named(n: Str?) -> Str =
+  n.or("").split(" ").filter { |w| not w.empty? }.map { |w| w.capitalize }.join(" ")
+
+# The same, as SQL on two records `x` and `y` of the person table, in other
+# masters: what `why` asks, for the queries that find the pairs.
+pub def pair_sql(x: Str, y: Str) -> Str = """
+  #{y}.master_id <> #{x}.master_id AND #{y}.dob = #{x}.dob AND #{y}.last_name = #{x}.last_name AND #{y}.first_name <> #{x}.first_name
+  AND ((#{x}.address = #{y}.address AND #{x}.zip = #{y}.zip) OR #{x}.phone = #{y}.phone OR #{x}.email = #{y}.email
+    OR (#{x}.carrier = #{y}.carrier AND #{x}.account = #{y}.account))
+  """
+
+# Whether a steward has decided about the masters records `x` and `y` are in.
+pub def decided_sql(x: Str, y: Str) -> Str = """
+  EXISTS (SELECT 1 FROM mdm.twin_check t JOIN mdm.person ta ON ta.id = t.a JOIN mdm.person tb ON tb.id = t.b
+    WHERE (ta.master_id = #{x}.master_id AND tb.master_id = #{y}.master_id) OR (ta.master_id = #{y}.master_id AND tb.master_id = #{x}.master_id))
+  """
+
+# ---- tests
+
+def ann(id: Str, first: Str) -> Person = person.from_source(id, first, "Hale", "2010-06-01", "12 Elm St", "Boston", "MA", "02134")
+
+test "twins: one birth date, last name and address, another first name":
+  assert why(ann("A", "Ann"), ann("B", "Anna")) == Some("Same birth date and last name; same address; first names Ann and Anna")
+  assert why(ann("A", "Ann"), ann("B", "Ann")) == None
+
+test "no household sign, another birth date or last name: not twins":
+  far = person.from_source("B", "Anna", "Hale", "2010-06-01", "9 Oak Rd", "Salem", "MA", "01970")
+  assert why(ann("A", "Ann"), far) == None
+  assert why(ann("A", "Ann"), person.from_source("B", "Anna", "Hale", "2010-06-02", "12 Elm St", "Boston", "MA", "02134")) == None
+  assert why(ann("A", "Ann"), person.from_source("B", "Anna", "Cole", "2010-06-01", "12 Elm St", "Boston", "MA", "02134")) == None
+
+test "a phone, an email, or a carrier and account, are household signs too":
+  far = person.from_source("B", "Anna", "Hale", "2010-06-01", "9 Oak Rd", "Salem", "MA", "01970")
+  a = person.with_contact(ann("A", "Ann"), "(206) 555-0142", "hale.family@example.com", "")
+  b = person.with_contact(far, "206-555-0142", "hale.family@example.com", "")
+  assert why(a, b) == Some("Same birth date and last name; same phone and email; first names Ann and Anna")
+  ids = person.ids_of("", "", "AETNA", "ACC1", "", "")
+  assert why(person.with_ids(ann("A", "Ann"), ids), person.with_ids(far, ids)) == Some("Same birth date and last name; same carrier and account; first names Ann and Anna")

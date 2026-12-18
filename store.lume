@@ -10,6 +10,7 @@ import postal
 import person
 import person.Person
 import rules
+import twins
 import nickname
 import nickname.Nicknames
 import cluster
@@ -240,6 +241,19 @@ SCHEMA = """
     withdrawn_at timestamptz
   );
   CREATE INDEX contact_choice_records ON mdm.contact_choice USING gin (records);
+  -- a steward's word on two records that look like twins (twins.lume):
+  -- `twins`, or `not twins`; it holds between the masters they are in
+  CREATE TABLE mdm.twin_check (
+    id       serial PRIMARY KEY,
+    a        text NOT NULL,
+    b        text NOT NULL,
+    verdict  text NOT NULL CHECK (verdict IN ('twins', 'not twins')),
+    note     text,
+    made_by  text NOT NULL,
+    made_at  timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX twin_check_a ON mdm.twin_check (a);
+  CREATE INDEX twin_check_b ON mdm.twin_check (b);
   """
 
 # What the records' tables are kept by, made once they are loaded: an index
@@ -254,6 +268,7 @@ PERSON_KEYS = """
   ALTER TABLE mdm.person ADD PRIMARY KEY (id);
   ALTER TABLE mdm.person ADD FOREIGN KEY (master_id) REFERENCES mdm.master (id);
   CREATE INDEX person_master ON mdm.person (master_id);
+  CREATE INDEX person_last_dob ON mdm.person (last_name, dob);
   CREATE INDEX person_addr_unconverted ON mdm.person (id) WHERE addr_status IS NULL AND address IS NOT NULL;
   ALTER TABLE mdm.review ADD FOREIGN KEY (a) REFERENCES mdm.person (id);
   ALTER TABLE mdm.review ADD FOREIGN KEY (b) REFERENCES mdm.person (id);
@@ -319,6 +334,8 @@ LINK_KEYS = """
   ALTER TABLE mdm.merge_event ADD CONSTRAINT merge_event_review_id_fkey FOREIGN KEY (review_id) REFERENCES mdm.review (id) DEFERRABLE INITIALLY DEFERRED;
   ALTER TABLE mdm.merge_event ADD CONSTRAINT merge_event_kept_fkey FOREIGN KEY (kept) REFERENCES mdm.master (id) DEFERRABLE INITIALLY DEFERRED;
   ALTER TABLE mdm.merge_event ADD CONSTRAINT merge_event_gone_fkey FOREIGN KEY (gone) REFERENCES mdm.master (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.twin_check ADD CONSTRAINT twin_check_a_fkey FOREIGN KEY (a) REFERENCES mdm.person (id) DEFERRABLE INITIALLY DEFERRED;
+  ALTER TABLE mdm.twin_check ADD CONSTRAINT twin_check_b_fkey FOREIGN KEY (b) REFERENCES mdm.person (id) DEFERRABLE INITIALLY DEFERRED;
   """ + RECORDS_CHECKED
 
 # all of them, one after another, for tables made empty
@@ -1015,6 +1032,15 @@ pub def decide(db: Db, review: Int, merge: Bool, by: Str, reason: Str?) -> Str o
     if r.str("state")? != "open":
       return Error("review #{review} was decided already: #{r.str("state")?}")
     tx.execute("UPDATE mdm.review SET state = $2, decided_at = now() WHERE id = $1", [review.sql, (if merge: "merged" else: "kept apart").sql])?
+    if not merge:
+      # two people who look like twins, kept apart: so the steward said
+      ra = find(tx, pair.str("a")?)?
+      rb = find(tx, pair.str("b")?)?
+      match (ra, rb):
+        (Some(x), Some(y)) if twins.why(x, y) != None ->
+          tx.execute("INSERT INTO mdm.twin_check (a, b, verdict, note, made_by) VALUES ($1, $2, 'twins', $3, $4)",
+            [x.id.sql, y.id.sql, "Kept apart in the Review queue".sql, by.sql])?
+        _ -> ()
     if not merge or ma == mb:
       feed.note(tx, "review.kept_apart", [("review", review), ("by", by)])? if not merge
       return Ok(if merge: "already one master" else: "kept apart")
@@ -1717,6 +1743,8 @@ pub struct Review:
   weighed: triage.Weighed?
   # a pair found after a steward's change: `correction` or `accepted`
   after_change: Str?
+  # a steward's word on its masters as twins (twins.lume): `twins`, `not twins`
+  twin_verdict: Str?
 
 # The order the queue is read in: the likeliest to be one person first, or
 # the least likely, for a steward clearing those that are two.
@@ -1726,18 +1754,22 @@ pub enum Order:
 
 # The open reviews, between records that are still two masters apart, a
 # page of them, the likeliest first; and how many there are in all.
-pub def reviews(db: Db, limit: Int, offset: Int, order: Order) -> ([Review], Int) or Error:
+pub def reviews(db: Db, limit: Int, offset: Int, order: Order, twins_only: Bool) -> ([Review], Int) or Error:
   # by likelihood; a review with none, by its rule's score, after
   by = match order:
     Likeliest -> "r.likelihood DESC NULLS LAST, r.score DESC, r.id"
     Unlikeliest -> "r.likelihood ASC NULLS LAST, r.score ASC, r.id"
+  pair = twins.pair_sql("pa", "pb")
   rows = db.query("""
-    SELECT r.id, r.rule, r.score, r.a, r.b, r.after_change, pa.master_id AS ma, pb.master_id AS mb, count(*) OVER ()::int AS total
+    SELECT r.id, r.rule, r.score, r.a, r.b, r.after_change, pa.master_id AS ma, pb.master_id AS mb, count(*) OVER ()::int AS total,
+      (SELECT t.verdict FROM mdm.twin_check t JOIN mdm.person ta ON ta.id = t.a JOIN mdm.person tb ON tb.id = t.b
+       WHERE (ta.master_id = pa.master_id AND tb.master_id = pb.master_id) OR (ta.master_id = pb.master_id AND tb.master_id = pa.master_id)
+       ORDER BY t.made_at DESC, t.id DESC LIMIT 1) AS twin_verdict
     FROM mdm.review r
     JOIN mdm.person pa ON pa.id = r.a JOIN mdm.person pb ON pb.id = r.b
-    WHERE r.state = 'open' AND pa.master_id <> pb.master_id
+    WHERE r.state = 'open' AND pa.master_id <> pb.master_id AND (NOT $3 OR (#{pair}))
     ORDER BY #{by} LIMIT $1 OFFSET $2
-    """, [limit.sql, offset.sql])?
+    """, [limit.sql, offset.sql, twins_only.sql])?
   total = rows.first.map { |r| r.int("total").or(0) }.or(0)
   learned = model(db)?
   found = rows.try_map do |r|
@@ -1745,7 +1777,7 @@ pub def reviews(db: Db, limit: Int, offset: Int, order: Order) -> ([Review], Int
     b = find(db, r.str("b")?)?.or_error("no record #{r.str("b")?}")?
     weighed = learned.map { |m| triage.weigh(m, a, b) }
     Review(id: r.int("id")?, rule: r.str("rule")?, score: r.float("score")?, a: a, b: b, ma: r.int("ma")?, mb: r.int("mb")?, weighed: weighed,
-      after_change: r.opt_str("after_change")?)
+      after_change: r.opt_str("after_change")?, twin_verdict: r.opt_str("twin_verdict")?)
   Ok((found?, total))
 
 # A steward's decisions, the latest first.

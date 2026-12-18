@@ -18,6 +18,7 @@ import { CorrectRecord, Corrections } from '../components/CorrectRecord'
 import { Tooltip } from '../components/ui/tooltip'
 import { ContactCard } from '../components/Contacts'
 import { AddressButton, AddressPanel } from '../components/AddressPanel'
+import { TwinsNote } from '../components/Twins'
 
 // A record's health-plan ids, where it has any, on one small line; an id a
 // rule found wrong is set aside, shown struck through: matched on by no rule.
@@ -405,6 +406,7 @@ export default function MasterDetail() {
       }
     >
       <MergedNote />
+      <TwinsNote master={master.id} />
       <div className="grid gap-6 lg:grid-cols-3">
         <Hero data={data} />
         <ContactCard master={master.id} />

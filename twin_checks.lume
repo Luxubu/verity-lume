@@ -1,0 +1,83 @@
+# twin_checks.lume — the masters that may be another's twin (twins.lume),
+# and a steward's word on them, kept in mdm.twin_check.
+
+import postgres
+import postgres.Db
+import postgres.Row
+import store
+import twins
+
+# Another master whose records look like twins of one master's, or that a
+# steward said is its twin: who, why, and what a steward said, if anything.
+pub struct Twin:
+  master: Int
+  first_name: Str?
+  last_name: Str?
+  dob: Str?
+  why: Str
+  verdict: Str?
+  by: Str?
+  note: Str?
+  at_ms: Int?
+
+# A steward's latest word on two masters, by any two of their records.
+pub struct Word:
+  verdict: Str
+  by: Str
+  note: Str?
+  at_ms: Int
+
+pub def word(db: Db, a: Int, b: Int) -> Word? or Error:
+  row = db.query_opt("""
+    SELECT t.verdict, t.made_by, t.note, (extract(epoch FROM t.made_at) * 1000)::bigint AS at_ms
+    FROM mdm.twin_check t JOIN mdm.person ta ON ta.id = t.a JOIN mdm.person tb ON tb.id = t.b
+    WHERE (ta.master_id = $1 AND tb.master_id = $2) OR (ta.master_id = $2 AND tb.master_id = $1)
+    ORDER BY t.made_at DESC, t.id DESC LIMIT 1
+    """, [a.sql, b.sql])?
+  match row:
+    None -> Ok(None)
+    Some(r) -> Ok(Some(Word(verdict: r.str("verdict")?, by: r.str("made_by")?, note: r.opt_str("note")?, at_ms: r.int("at_ms")?)))
+
+# The masters that may be master `id`'s twin, or that a steward said is:
+# each once, by the first pair of records that shows it.
+pub def of_master(db: Db, id: Int) -> [Twin] or Error:
+  pair = twins.pair_sql("x", "y")
+  pairs = db.query("""
+    SELECT x.id AS xid, y.id AS yid, y.master_id AS other FROM mdm.person x
+    JOIN mdm.person y ON #{pair}
+    JOIN mdm.master o ON o.id = y.master_id AND o.state = 'active'
+    WHERE x.master_id = $1
+    UNION ALL
+    SELECT x.id, y.id, y.master_id FROM mdm.twin_check t
+    JOIN mdm.person x ON x.id IN (t.a, t.b) JOIN mdm.person y ON y.id IN (t.a, t.b) AND y.id <> x.id
+    JOIN mdm.master o ON o.id = y.master_id AND o.state = 'active'
+    WHERE x.master_id = $1 AND y.master_id <> $1 AND t.verdict = 'twins'
+    ORDER BY 3, 1, 2
+    """, [id.sql])?
+  var out: [Twin] = []
+  var seen: [Int] = []
+  for r in pairs:
+    other = r.int("other")?
+    next if seen.contains?(other)
+    seen.push(other)
+    x = store.find(db, r.str("xid")?)?.or_error("no record #{r.str("xid")?}")?
+    y = store.find(db, r.str("yid")?)?.or_error("no record #{r.str("yid")?}")?
+    m = db.query_one("SELECT first_name, last_name, dob FROM mdm.master WHERE id = $1", [other.sql])?
+    w = word(db, id, other)?
+    why = twins.why(x, y).or("A steward said they are twins")
+    out.push(Twin(master: other, first_name: m.opt_str("first_name")?, last_name: m.opt_str("last_name")?, dob: m.opt_str("dob")?, why: why,
+      verdict: w.map { |v| v.verdict }, by: w.map { |v| v.by }, note: w.and_then { |v| v.note }, at_ms: w.map { |v| v.at_ms }))
+  Ok(out)
+
+# A steward's word that masters `a` and `b` are twins, or are not: kept
+# between a record of each, so it follows them wherever they are merged.
+pub def decide(db: Db, a: Int, b: Int, verdict: Str, note: Str?, by: Str) -> () or Error:
+  return Error("`#{verdict}` is not a word on twins: it is `twins` or `not twins`") if not ["twins", "not twins"].contains?(verdict)
+  return Error("a master is not its own twin") if a == b
+  ra = db.query_opt("SELECT min(p.id) AS id FROM mdm.person p JOIN mdm.master m ON m.id = p.master_id AND m.state = 'active' WHERE p.master_id = $1", [a.sql])?
+    .and_then { |r| r.opt_str("id").ok.and_then { |v| v } }.or_error("no master #{a}")?
+  rb = db.query_opt("SELECT min(p.id) AS id FROM mdm.person p JOIN mdm.master m ON m.id = p.master_id AND m.state = 'active' WHERE p.master_id = $1", [b.sql])?
+    .and_then { |r| r.opt_str("id").ok.and_then { |v| v } }.or_error("no master #{b}")?
+  db.execute("INSERT INTO mdm.twin_check (a, b, verdict, note, made_by) VALUES ($1, $2, $3, $4, $5)",
+    [ra.sql, rb.sql, verdict.sql, note.and_then { |n| if n.trim.empty?: None else: Some(n.trim) }.sql, by.sql])?
+  Ok(())
