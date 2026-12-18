@@ -17,6 +17,7 @@ import { Findings } from '../components/quality'
 import { CorrectRecord, Corrections } from '../components/CorrectRecord'
 import { Tooltip } from '../components/ui/tooltip'
 import { ContactCard } from '../components/Contacts'
+import { AddressButton, AddressPanel } from '../components/AddressPanel'
 
 // A record's health-plan ids, where it has any, on one small line; an id a
 // rule found wrong is set aside, shown struck through: matched on by no rule.
@@ -372,6 +373,8 @@ export default function MasterDetail() {
   const { data, error, isLoading } = useQuery({ queryKey: ['master', id], queryFn: () => api.master(id), enabled: Number.isFinite(id) })
   const { mayDecide } = useSession()
   const undo = useUndo(id)
+  // the record whose address's cleansing is open
+  const [addressPanel, setAddressOf] = useState<Person | null>(null)
   useFollowMerged(data?.merged_from, masterPath)
   if (isLoading || data?.merged_from) return <Loading />
   if (error || !data) return <Page title={`Master #${id}`}><Failed error={error ?? 'No such master'} /></Page>
@@ -459,6 +462,7 @@ export default function MasterDetail() {
                     {fullName(r.first_name, r.last_name)}
                     <IdLine ids={r.ids} aside={set_aside} />
                     <ContactLine p={r} />
+                    {r.address && <AddressButton p={r} onOpen={() => setAddressOf(r)} className="mt-1 text-xs font-normal text-ink-secondary md:hidden" />}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">{formatDob(r.dob)}</TableCell>
                   <TableCell className="whitespace-nowrap text-sm">
@@ -467,7 +471,7 @@ export default function MasterDetail() {
                       <div className="mt-0.5 text-xs text-ink-muted">Updated <When ms={updated_ms} /></div>
                     )}
                   </TableCell>
-                  <TableCell className="hidden md:table-cell text-ink-secondary">{r.address ? <span title={r.address_as_sent ? `As sent: ${r.address_as_sent}` : undefined}>{formatAddress(r.address)}</span> : '—'}</TableCell>
+                  <TableCell className="hidden md:table-cell text-ink-secondary"><AddressButton p={r} onOpen={() => setAddressOf(r)} /></TableCell>
                   <TableCell>
                     {'ssn' in set_aside ? (
                       <Tooltip content="Set aside: a data-quality rule found the SSN wrong, so no rule matches on it">
@@ -504,6 +508,7 @@ export default function MasterDetail() {
               ))}
             </TableBody>
           </Table>
+          {addressPanel && <AddressPanel p={addressPanel} onClose={() => setAddressOf(null)} />}
         </Card>
         <History master={master.id} detail={data} />
       </div>
