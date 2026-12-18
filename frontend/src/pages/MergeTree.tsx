@@ -453,6 +453,7 @@ function TreeView({ tree }: { tree: Tree }) {
           title="Undo merge"
           subtitle={asking.event ? `Merge #${asking.event.id}` : asking.records[0]}
           what={`${leave(asking)} A review puts it to a steward, so it can be merged back.`}
+          leaving={{ people: tree.records.filter((r) => asking.records.includes(r.record.id)).map((r) => r.record), from: master, records: tree.records.length }}
           example="e.g. The records belong to different people."
           confirm="Confirm unmerge"
           merge={false}
