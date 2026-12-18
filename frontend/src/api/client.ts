@@ -1,5 +1,19 @@
 // The Lume service's API, typed as its JSON is written in api.lume.
 
+export interface AddressParts {
+  number: string | null
+  predir: string | null
+  street: string | null
+  suffix: string | null
+  postdir: string | null
+  unit_type: string | null
+  unit: string | null
+  // every unit designator and its number, as the line keeps them: BLDG 3 APT 12
+  secondary: string | null
+  po_box: string | null
+  status: 'parsed' | 'unreadable'
+}
+
 export interface Person {
   id: string
   source: string
@@ -11,6 +25,8 @@ export interface Person {
   // the address as the source sent it, before the USPS standard form; null
   // for a record kept before it was
   address_as_sent?: string | null
+  // the standard address's parts, by the USPS's rules; null with no address
+  address_parts?: AddressParts | null
   city_state: string | null
   zip: string | null
   ids: Ids

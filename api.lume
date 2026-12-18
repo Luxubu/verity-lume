@@ -277,7 +277,9 @@ def person_fields(p: Person) -> [(Str, Json)] =
   [
     ("id", p.id.to_json), ("source", source_of(p.id).to_json), ("has_ssn", (p.ssn_hash != None).to_json),
     ("first_name", p.first_name.to_json), ("last_name", p.last_name.to_json), ("dob", p.dob.to_json),
-    ("address", p.address.to_json), ("address_as_sent", p.address_as_sent.to_json), ("city_state", p.city_state.to_json), ("zip", p.zip.to_json),
+    ("address", p.address.to_json), ("address_as_sent", p.address_as_sent.to_json),
+    # its parts, read again from the standard line, which reads the same each time
+    ("address_parts", p.address.map { |a| json.obj(postal.named(postal.parse(a, "")).map { |k, v| (k, v.to_json) }.to_list) }.to_json), ("city_state", p.city_state.to_json), ("zip", p.zip.to_json),
     ("ids", p.ids.to_json),
     ("phone", p.phone.to_json), ("phone_shown", p.phone.map { |x| normalize.phone_shown(x) }.to_json), ("email", p.email.to_json),
     ("language", p.language.to_json), ("language_name", p.language.map { |x| normalize.language_name(x) }.to_json),

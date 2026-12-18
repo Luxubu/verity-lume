@@ -382,3 +382,19 @@ test "the README's example":
   assert standard("123 northwest First Avenue, apartment 4b", "") == Some("123 NW 1ST AVE APT 4B")
   assert shown("123 NW 1ST AVE APT 4B") == "123 NW 1st Ave Apt 4B"
   assert explain("123 MAIN ST APT 4", "123 MAIN ST APT 6").1 == "The same building, a different unit: APT 4 and APT 6"
+
+# An address's parts by name, as the web app's Address panel shows them.
+pub def named(p: Parts) -> [(Str, Str?)] =
+  [
+    ("number", p.number), ("predir", p.predir), ("street", p.street), ("suffix", p.suffix),
+    ("postdir", p.postdir), ("unit_type", p.unit_type), ("unit", p.unit), ("secondary", p.secondary),
+    ("po_box", p.po_box), ("status", Some(status_name(p.status))),
+  ]
+
+test "an address's parts, named, as the web app's Address panel shows them":
+  got = named(parse("12 N HARBOR VIEW RD APT 4", ""))
+  assert got == [("number", Some("12")), ("predir", Some("N")), ("street", Some("HARBOR VIEW")), ("suffix", Some("RD")),
+    ("postdir", None), ("unit_type", Some("APT")), ("unit", Some("4")), ("secondary", Some("APT 4")), ("po_box", None), ("status", Some("parsed"))]
+  box = named(parse("PO BOX 12", ""))
+  assert box.at(8) == ("po_box", Some("12"))
+  assert named(parse("RUE SAINT HONORE", "")).at(9) == ("status", Some("unreadable"))

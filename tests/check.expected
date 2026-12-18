@@ -89,7 +89,7 @@ GET /api/masters?q=ryan&limit=3
 GET /api/masters/<Conor>
   -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 BETHEL MNR","city_state":"BINS VILLE|MA","zip":"50373","records":4},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"42
 POST /api/match, Conor as another source writes him
-  -> 200 {"record":{"id":"incoming","source":"incoming","has_ssn":false,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"428 BETHEL MNR","address_as_sent":"428 Bethel Manor","city_state":"BINS VILLE|MA","zip":"50373","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":nul
+  -> 200 {"record":{"id":"incoming","source":"incoming","has_ssn":false,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"428 BETHEL MNR","address_as_sent":"428 Bethel Manor","address_parts":{"number":"428","predir":null,"street":"BETHEL","suffix":"MNR","postdir":null,"unit_type":null,"un
 POST /api/records, Conor from a new source
   -> 201 {"id":"PORTAL-new-0001","master":372,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with CLAIMS-937c7ae3edac1311","problems":[],"set_aside":{}}
 POST /api/records, again
@@ -140,7 +140,7 @@ POST /api/quarantine/<the nameless>/drop
 GET /api/batches/<it>, after
   -> rows 7, merged 2, new_masters 2, for_review 0, quarantined 4, noted 0, fixed 1, dropped 1
 GET /api/people/HOSP-h-3
-  -> 200 {"id":"HOSP-h-3","source":"HOSP","has_ssn":false,"first_name":"ida","last_name":"moss","dob":"1990-12-31","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"ema
+  -> 200 {"id":"HOSP-h-3","source":"HOSP","has_ssn":false,"first_name":"ida","last_name":"moss","dob":"1990-12-31","address":null,"address_as_sent":null,"address_parts":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"p
 GET /api/export/masters.csv
   -> 200 text/csv; charset=utf-8, chunked: master_id,name,dob,address,city_state,zip,records, and a line for each of the 838 masters: true
 GET /api/export/masters.csv, signed in as no one
@@ -411,7 +411,7 @@ POST /api/records, the same placeholder and name from another source
 POST /api/match, the placeholder SSN
   -> has_ssn false, 0 matched; found person_ssn_placeholder; set aside {"ssn":null}
 GET /api/people/PORTAL-dq-3
-  -> 200 {"id":"PORTAL-dq-3","source":"PORTAL","has_ssn":false,"first_name":"tobias","last_name":"wren","dob":"1971-05-06","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":n
+  -> 200 {"id":"PORTAL-dq-3","source":"PORTAL","has_ssn":false,"first_name":"tobias","last_name":"wren","dob":"1971-05-06","address":null,"address_as_sent":null,"address_parts":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone"
 POST /api/records, an MBI with a B, which CMS never gives
   -> 201 {"id":"CIL-dq-5","master":844,"how":"a master of its own","problems":[{"rule":"person_mbi_format","field":"mbi","severity":"warn","kind":"problem","message":"MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `1BG4TE5MK73`"}],"set_aside":{"mbi":"1BG4TE
 POST /api/records, the same MBI and name
@@ -632,7 +632,7 @@ PUT /api/dq-rules/person_mbi_format, turned off
 the records checked again
   -> done, 2015 of 2015 records judged, 2 with ids set aside or given back
 GET /api/people/CIL-dq-5, its MBI given back
-  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":
+  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"address_parts":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone
 GET /api/quality/problems?field=mbi
   -> 0 in all
 PUT /api/dq-rules/person_mbi_format, turned on
@@ -640,7 +640,7 @@ PUT /api/dq-rules/person_mbi_format, turned on
 the records checked again
   -> done, 2015 of 2015 records judged, 2 with ids set aside or given back
 GET /api/people/CIL-dq-5, its MBI set aside again
-  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"ema
+  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"address_parts":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"p
 GET /api/quality/problems?field=mbi
   -> 4 in all
   person_mbi_format mbi warn fixed: CIL-dq-7 in master 846: MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `2qu9-dd0-u
@@ -693,7 +693,7 @@ POST /api/quality/problems/<Hana's MBI>/accept, again
 POST /api/quality/problems/999999999/accept
   -> 404 {"error":"no problem 999999999"}
 GET /api/people/CIL-dq-5, its MBI accepted
-  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":
+  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"address_parts":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone
 POST /api/quality/problems/<her other record's MBI>/accept
   -> 200 {"finding":1393,"record":"CIL-dq-6","master":845,"status":"accepted","given_back":["mbi"],"set_aside":[],"review_with":"CIL-dq-5"}
 GET /api/reviews, those after a steward's change
@@ -707,13 +707,13 @@ POST /api/quality/recheck
 the records checked again
   -> done, 2015 of 2015 records judged, 0 with ids set aside or given back
 GET /api/people/CIL-dq-6, its MBI still accepted
-  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"address_parts":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone
 POST /api/quality/problems/<her other record's MBI>/reopen
   -> 200 {"finding":1393,"record":"CIL-dq-6","master":845,"status":"open","given_back":[],"set_aside":["mbi"],"review_with":null}
 POST /api/quality/problems/<her other record's MBI>/reopen, again
   -> 409 {"error":"problem 1393 was not accepted"}
 GET /api/people/CIL-dq-6, its MBI set aside again
-  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"ema
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"address_parts":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"p
 GET /api/quality/summary?source=CIL, one accepted
   -> records 7, clean 6, flagged 1, set aside 1, fixed 2, held 0, accepted 1, corrected 0
   source CIL: records 7, clean 6, flagged 1, set aside 1, fixed 2, held 0; most found: person_mbi_format (1)
@@ -741,7 +741,7 @@ POST /api/records/CIL-dq-6/correct, her MBI
 POST /api/records/CIL-dq-6/correct, the same again
   -> changed false, corrected 0, problems [], set aside [], to a steward with -
 GET /api/people/CIL-dq-6, corrected
-  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":"1EG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"address_parts":null,"city_state":null,"zip":null,"ids":{"mbi":"1EG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone
 GET /api/masters/<CIL-dq-6's>, corrected
   -> CIL-dq-6: received true, updated true, after it arrived true
 GET /api/masters/<CIL-dq-6's>/tree, corrected
@@ -760,7 +760,7 @@ POST /api/corrections/999999/put-back
 POST /api/corrections/<it>/put-back
   -> changed true, corrected 0, problems [person_mbi_format], set aside ["mbi"], to a steward with -
 GET /api/people/CIL-dq-6, put back
-  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"ema
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"address_parts":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"p
 GET /api/quality/summary?source=CIL, corrected and put back
   -> records 8, clean 7, flagged 1, set aside 1, fixed 2, held 0, accepted 1, corrected 1
   source CIL: records 8, clean 7, flagged 1, set aside 1, fixed 2, held 0; most found: person_mbi_format (1)
@@ -784,7 +784,7 @@ POST /api/batches, hospital-again.csv, updates false
 POST /api/batches, hospital-again.csv, updates true
   -> done: rows 3, merged 0, new_masters 0, for_review 0, quarantined 0, noted 0, fixed 0, dropped 0, updates true, updated 1, unchanged 2
 GET /api/people/HOSP-h-2, its ZIP from the file
-  -> 200 {"id":"HOSP-h-2","source":"HOSP","has_ssn":false,"first_name":"wren","last_name":"okafor","dob":"1990-02-03","address":"1 ELM ST","address_as_sent":"1 Elm St","city_state":"SALEM|OR","zip":"97301","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null
+  -> 200 {"id":"HOSP-h-2","source":"HOSP","has_ssn":false,"first_name":"wren","last_name":"okafor","dob":"1990-02-03","address":"1 ELM ST","address_as_sent":"1 Elm St","address_parts":{"number":"1","predir":null,"street":"ELM","suffix":"ST","postdir":null,"unit_type":null,"unit":null,"secondary":null,"po_box
 GET /api/quality/problems.csv?source=HOSP, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin downloads the problems"}
 GET /api/quality/problems.csv?source=HOSP&status=open

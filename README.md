@@ -205,6 +205,11 @@ Each record keeps three things about its address:
   `addr_suffix`, `addr_postdir`, `addr_unit_type`, `addr_unit`, `addr_po_box`,
   and `addr_status`, `parsed` or `unreadable`.
 
+On a master's page, clicking a record's address in Source records opens its
+Address panel: the line as sent, the standard line, its parts, and whether
+it could be read; the API sends the parts with each record
+(`address_parts`), read again from its standard line.
+
 An address with no house number, or none of a street, is `unreadable` and
 kept as tidied words; a built-in Note, "An address should read as a house
 number and a street, or a PO box", lists it on the Problems page. It holds
