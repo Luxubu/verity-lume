@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { NavLink } from 'react-router-dom'
-import { Copy, Eye, EyeOff, KeyRound, Link2, Link2Off, Pencil, Trash2, UserPlus, Wand2 } from 'lucide-react'
+import { Copy, Eye, EyeOff, KeyRound, Link2, Link2Off, Pencil, Trash2, UserCheck, UserPlus, UserX, Wand2 } from 'lucide-react'
 import { api, type Member } from '../api/client'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input'
@@ -159,7 +159,7 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
   const [role, setRole] = useState<Role>(user.role)
   const [password, setPassword] = useState('')
   const [setTo, setSetTo] = useState<string | null>(null)
-  const [removing, setRemoving] = useState(false)
+  const [deactivating, setDeactivating] = useState(false)
   const done = () => client.invalidateQueries({ queryKey: ['users'] })
   const saveRole = useMutation({
     mutationFn: () => api.setRole(user.id, role),
@@ -169,9 +169,13 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
     mutationFn: () => api.resetPassword(user.id, password),
     onSuccess: () => { toast({ title: `A new password for ${user.username}`, description: 'Their sessions are ended: they sign in with it.' }); setSetTo(password); setPassword(''); done() },
   })
-  const remove = useMutation({
-    mutationFn: () => api.removeUser(user.id),
-    onSuccess: () => { toast({ title: `Removed ${user.username}` }); done(); onClose() },
+  const deactivate = useMutation({
+    mutationFn: () => api.deactivateUser(user.id),
+    onSuccess: () => { toast({ title: `Deactivated ${user.username}`, description: 'They are signed out, and their API keys stop working. The audit keeps their name.' }); done(); onClose() },
+  })
+  const reactivate = useMutation({
+    mutationFn: () => api.reactivateUser(user.id),
+    onSuccess: () => { toast({ title: `Reactivated ${user.username}`, description: 'They can sign in again, and their API keys work.' }); done(); onClose() },
   })
   const unlink = useMutation({
     mutationFn: () => api.unlinkSso(user.id),
@@ -188,10 +192,13 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
       subtitle={`Added ${dateOf(user.created_ms)} · last signed in ${user.last_login_ms ? dateOf(user.last_login_ms) : 'never'}`}
       onClose={onClose}
       footer={<>
-        {!itsMe && (removing ? (
-          <Button variant="destructive" className="mr-auto" onClick={() => remove.mutate()} disabled={remove.isPending}><Trash2 className="h-4 w-4" /> Remove {user.username} for good</Button>
+        {!itsMe && (!user.active ? (
+          <Button variant="outline" className="mr-auto" onClick={() => reactivate.mutate()} disabled={reactivate.isPending}><UserCheck className="h-4 w-4" /> Reactivate</Button>
+        ) : deactivating ? (
+          <Button variant="destructive" className="mr-auto" onClick={() => deactivate.mutate()} disabled={deactivate.isPending}><UserX className="h-4 w-4" /> Deactivate {user.username}</Button>
         ) : (
-          <Button variant="ghost" className="mr-auto text-danger-600 hover:text-danger-700" onClick={() => setRemoving(true)}><Trash2 className="h-4 w-4" /> Remove</Button>
+          <Button variant="ghost" className="mr-auto text-danger-600 hover:text-danger-700" onClick={() => setDeactivating(true)}
+            title="They can't sign in or use their API keys; the audit and history keep their name. You can reactivate them."><UserX className="h-4 w-4" /> Deactivate</Button>
         ))}
         <Button variant="outline" onClick={onClose}>Close</Button>
         <Button onClick={() => saveRole.mutate()} disabled={itsMe || role === user.role || saveRole.isPending}>{saveRole.isPending ? 'Saving…' : 'Save role'}</Button>
@@ -245,7 +252,8 @@ function EditUserModal({ user, onClose }: { user: Member; onClose: () => void })
             <Button type="submit" variant="secondary" size="sm" disabled={!password || reset.isPending}><KeyRound className="h-3.5 w-3.5" /> {reset.isPending ? 'Setting…' : 'Set this password'}</Button>
           </form>
         )}
-        {remove.error && <div className="mt-2"><Failed error={remove.error} /></div>}
+        {deactivate.error && <div className="mt-2"><Failed error={deactivate.error} /></div>}
+        {reactivate.error && <div className="mt-2"><Failed error={reactivate.error} /></div>}
       </div>
     </Modal>
   )
@@ -281,12 +289,13 @@ export function UsersPage() {
               </TableHead>
               <TableBody>
                 {data?.map((u) => (
-                  <TableRow key={u.id}>
+                  <TableRow key={u.id} className={u.active ? undefined : 'opacity-60'}>
                     <TableCell>
                       <div className="flex items-center gap-3">
                         <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-brand-50 text-xs font-bold text-brand-700">{u.username[0]?.toUpperCase()}</div>
                         <span className="font-medium text-ink">{u.username}</span>
                         {u.id === me.id && <span className="text-xs text-ink-muted">you</span>}
+                        {!u.active && <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 ring-1 ring-inset ring-slate-200" title="Can't sign in or use API keys until an admin reactivates them">Deactivated</span>}
                         {u.sso && <span className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200" title="Linked to someone at the identity provider">SSO</span>}
                         {!u.sso && u.for_sso && sso.data?.enabled && <span className="rounded-md border border-dashed border-sky-300 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700" title="Not linked yet: their email links them the first time they sign in through single sign-on">SSO</span>}
                         {!u.password && <span className="text-xs text-ink-muted" title="Signs in through single sign-on alone">no password</span>}

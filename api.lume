@@ -74,6 +74,8 @@
 #                                     for an `EventSource`, which sends no header of its own
 #   GET  /api/users, POST /api/users, DELETE /api/users/<id>      an admin's; a user
 #                                     added with no password signs in through single sign-on;
+#                                     DELETE deactivates, never deletes: no sign-in, no keys,
+#                                     the audit keeps them; POST /api/users/<id>/reactivate undoes it;
 #   PUT  /api/users/<id> {"role"}, POST /api/users/<id>/password {"password"}   also,
 #                                     the password one that ends the user's sessions;
 #   PUT  /api/users/<id>/sso          also: the user, though made with a password, linked by
@@ -315,8 +317,22 @@ def times_doc(t: (Int, Int?)?) -> [(Str, Json)] =
     Some((got, changed)) -> [("received_ms", got.to_json), ("updated_ms", changed.to_json)]
     None -> [("received_ms", Json.Null), ("updated_ms", Json.Null)]
 
-def tree_json(t: store.Tree, times: {Str: (Int, Int?)}) -> Json =
-  json.obj([
+# A master's number as it was asked for, followed: to the master a steward
+# merged it into, if one did, with `merged_from` to say so; an `Error` that
+# says why there is none to show.
+def follow(db: Db, id: Str) -> (Int, [(Str, Json)]) or Error:
+  n = id.to_int.ok.or_error("no master #{id}")?
+  match store.where_is(db, n)?:
+    Here -> Ok((n, []))
+    MergedInto(into) -> Ok((into, [("merged_from", json.obj([("id", n.to_json), ("into", into.to_json)]))]))
+    Emptied -> Error("master #{n} has no records now: an unmerge took them all out, as its merge history shows")
+    Nowhere -> Error("no master #{id}")
+
+def not_here(e: Error) -> http.Reply =
+  problem(if e.message.starts_with?("no master") or e.message.contains?("has no records now"): 404 else: 500, e.message)
+
+def tree_json(t: store.Tree, times: {Str: (Int, Int?)}, from: [(Str, Json)]) -> Json =
+  json.obj(from + [
     ("master", master_json(t.master)),
     ("records", t.records.map { |p, at| json.obj([("record", person_json(p)), ("path", at.path.to_json), ("join", at.join.to_json)] + times_doc(times[p.id])) }.to_list.to_json),
     ("events", t.events.to_json),
@@ -657,6 +673,7 @@ def came_back(db: Db, s: Sso, req: http.Incoming) -> Came:
     Unconfirmed -> Came.Refused(reason: "unconfirmed", name: who.email, why: "the provider has not confirmed #{if who.email.empty?: "an email" else: who.email} is theirs")
     Elsewhere -> Came.Refused(reason: "elsewhere", name: who.email, why: "#{who.email}'s account is linked to someone else at the provider")
     PasswordOnly -> Came.Refused(reason: "password", name: who.email, why: "#{who.email}'s account was made with a password, and single sign-on has not been allowed for it")
+    Deactivated -> Came.Refused(reason: "deactivated", name: who.email, why: "#{who.email}'s account was deactivated by an admin")
 
 # Single sign-on refused: the sign-in page, told why in a word it knows
 # (`?sso=`), and nothing the provider said; asked for as JSON, the word.
@@ -673,6 +690,7 @@ SSO_REASONS = [
   ("elsewhere", "that email's account is linked to someone else at the provider"),
   ("password", "that email's account signs in with its password, not through single sign-on"),
   ("outside", "that account at the provider is not one of the organisation's"),
+  ("deactivated", "that account was deactivated: an admin can reactivate it"),
   ("failed", "single sign-on did not work"),
 ]
 
@@ -716,8 +734,12 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
         Error(_) -> problem(404, "no user #{id}")
     ("DELETE", ["users", id]) ->
       match id.to_int:
-        Ok(n) if n == u.id -> problem(400, "an admin cannot remove themselves")
-        Ok(n) -> if auth.remove_user(db, n).or(false): http.reply(204, "") else: problem(404, "no user #{id}")
+        Ok(n) if n == u.id -> problem(400, "an admin cannot deactivate themselves")
+        Ok(n) -> if auth.deactivate(db, n).or(false): http.reply(204, "") else: problem(404, "no user #{id}")
+        Error(_) -> problem(404, "no user #{id}")
+    ("POST", ["users", id, "reactivate"]) ->
+      match id.to_int:
+        Ok(n) -> if auth.reactivate(db, n).or(false): http.reply(204, "") else: problem(404, "no user #{id}")
         Error(_) -> problem(404, "no user #{id}")
     ("GET", ["keys"]) -> ok_json(auth.keys(db).map { |ks| ks.to_json })
     ("POST", ["keys"]) ->
@@ -737,7 +759,7 @@ def admin_routes(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Repl
 def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
   match (req.method, parts):
     ("GET", ["me"]) -> http.reply_json(200, u.to_json)
-    (_, ["users"] | ["users", _] | ["users", _, "password"] | ["users", _, "sso"] | ["keys"] | ["keys", _] | ["audit"]) -> admin_routes(db, req, parts, u)
+    (_, ["users"] | ["users", _] | ["users", _, "password"] | ["users", _, "sso"] | ["users", _, "reactivate"] | ["keys"] | ["keys", _] | ["audit"]) -> admin_routes(db, req, parts, u)
     ("POST", ["me", "password"]) ->
       match req.json.and_then { |d| PasswordChange.from_json(d) }:
         Error(e) -> problem(400, e.message)
@@ -799,7 +821,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Ok(r) ->
           match dq.save(db, r, u.username).and_then { |_| dq.advise(db, r.code, advice, r.preset) }.and_then { |_| recheck.ask(db, u.username, "rule #{r.code} saved") }:
             Ok(_) -> http.reply_json(200, r.to_json)
-            Error(e) -> problem(400, e.message)
+            Error(e) -> problem(if e.message.contains?("is built in"): 409 else: 400, e.message)
     ("DELETE", ["dq-rules", code]) ->
       match dq.remove(db, code):
         Ok(true) ->
@@ -807,7 +829,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
             Ok(_) -> http.reply(204, "")
             Error(e) -> problem(500, e.message)
         Ok(false) -> problem(404, "no rule `#{code}`")
-        Error(e) -> problem(500, e.message)
+        Error(e) -> problem(if e.message.contains?("switch it off") or e.message.contains?("is built in"): 409 else: 500, e.message)
     ("PUT", ["survivorship"]) ->
       return denied(u, "only an admin sets which source is trusted") if not u.role.may_admin?
       match req.json.and_then { |d| Policy.from_json(d) }.and_then { |p| survive.save(db, p, u.username).map { |_| p } }:
@@ -824,13 +846,16 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Ok(n) -> ok_json(store.history_of(db, n).map { |es| es.to_json })
         Error(_) -> problem(404, "no master #{id}")
     ("GET", ["masters", id, "tree"]) ->
-      match id.to_int.ok.map { |n| store.tree(db, n) }:
-        Some(Ok(Some(t))) ->
-          match store.times_of(db, t.records.map { |p, _| p.id }.to_list):
-            Ok(times) -> http.reply_json(200, tree_json(t, times))
+      match follow(db, id):
+        Error(e) -> not_here(e)
+        Ok((n, from)) ->
+          match store.tree(db, n):
+            Ok(Some(t)) ->
+              match store.times_of(db, t.records.map { |p, _| p.id }.to_list):
+                Ok(times) -> http.reply_json(200, tree_json(t, times, from))
+                Error(e) -> problem(500, e.message)
+            Ok(None) -> problem(404, "no master #{id}")
             Error(e) -> problem(500, e.message)
-        Some(Error(e)) -> problem(500, e.message)
-        _ -> problem(404, "no master #{id}")
     ("POST", ["masters", id, "unmerge"]) -> unmerge(db, id, req, u)
     ("POST", ["masters", _, "contacts", ..]) if not u.role.may_decide? -> denied(u, "only a steward or an admin chooses among a person's contacts")
     ("GET", ["masters", id, "contacts"]) ->
@@ -871,9 +896,9 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Ok(f) -> found(db, f)
     ("GET", ["masters", "summary"]) -> ok_json(roster.tiles(db).map { |t| t.to_json })
     ("GET", ["masters", id]) ->
-      match id.to_int:
-        Error(_) -> problem(404, "no master #{id}")
-        Ok(n) ->
+      match follow(db, id):
+        Error(e) -> not_here(e)
+        Ok((n, from)) ->
           match store.master(db, n):
             Ok(Some((m, members))) ->
               ids = members.map { |p, _, _| p.id }.to_list
@@ -896,7 +921,7 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
               match survive.policy(db):
                 Ok(policy) ->
                   why = survive.chosen(members.map { |p, _, _| p }.to_list, policy)
-                  http.reply_json(200, json.obj([("master", master_json(m)), ("records", recs.to_json), ("chosen", why.to_json), ("corrections", fixed.to_json)]))
+                  http.reply_json(200, json.obj([("master", master_json(m)), ("records", recs.to_json), ("chosen", why.to_json), ("corrections", fixed.to_json)] + from))
                 Error(e) -> problem(500, e.message)
             Ok(None) -> problem(404, "no master #{id}")
             Error(e) -> problem(500, e.message)

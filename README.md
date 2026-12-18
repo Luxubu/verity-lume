@@ -274,7 +274,11 @@ the SSNs it set aside. A re-check stopped by a restart goes on from where
 it was; one asked for as another runs takes its place.
 
 `GET /api/dq-rules` lists each rule with its `preset`, `updated_by` and
-`updated_at`, and the built-in ones with `built_in: true`.
+`updated_at`, and the built-in ones with `built_in: true`. The built-in
+checks are rules in the table too, so every problem names a rule; they
+cannot be changed or deleted (`409`). A rule that has found problems cannot
+be deleted either (`409`), so they keep the rule that found them: switch it
+off instead.
 
 Anyone signed in sees what was found, under *Quality* in the menu:
 
@@ -407,6 +411,15 @@ the API, for a viewer too: `GET /api/merges?q=&kind=&rule=&since=` (`since`
 in milliseconds since 1970), with `limit` (at most 200) and `offset`, gives
 a page of them and how many there are in all; `GET /api/merges/rules`
 gives each rule and how many events name it.
+
+A master is never deleted. One a steward merges into another is kept,
+marked merged into it, and one an unmerge leaves with no records is kept,
+marked emptied; neither is listed or counted, and undoing the merge brings
+it back. So every master number in the history still leads somewhere:
+`GET /api/masters/<id>` and `/tree` for a master merged away answer with the
+master it went into, and `merged_from` (`{"id", "into"}`), and the web app
+opens that one, saying so; for an emptied one they answer `404`, pointing
+at its history.
 
 A steward may undo either, as Verity's unmerge does:
 
@@ -588,6 +601,12 @@ Each user is one of three roles:
 - an **admin** also keeps the users (the app's *Users* page) and the API
   keys (*API keys*).
 
+A user is never deleted, since the audit names them: an admin
+**deactivates** one (*Deactivate*, or `DELETE /api/users/<id>`), which ends
+their sessions and stops their password, their keys and single sign-on,
+and can **reactivate** them (`POST /api/users/<id>/reactivate`). An admin
+cannot deactivate themselves.
+
 A password is kept as its argon2id hash. Signing in starts a session of
 eight hours: its token goes to the browser in an `HttpOnly` cookie, and is
 kept only as its SHA-256, so the table of sessions lets no one in. A wrong
@@ -740,8 +759,16 @@ admin only (`GET /api/schema`). It is read from the database each time, so
 it is never behind a migration: each table of the `mdm` schemas, in a
 column for its area, opens to its columns, their types and its key. A line
 joins each column that refers to another table: solid for a foreign key
-the database keeps, dashed for one the app keeps itself (a finding's
-record, a merge's masters, an audit row's user), which `schema.lume` lists.
+the database keeps, dashed for one the app keeps itself, which
+`schema.lume` lists. The database keeps each of them now
+(`migrations/023_links.sql`, and `LINK_KEYS` in `store.lume` for a load):
+a problem's record, rule, batch and correction, a merge's masters and
+review, an audit row's user. A merge's records, and a steward's contact
+choice's, are a list, which a foreign key cannot check, so a trigger refuses
+one that names a record that is not there. On a database from before, a
+link is checked on the rows already there only when none would break it;
+else the migration says how many would, the link checks new rows only, and
+nothing is deleted.
 A table no area names is shown under Other, so a new one still appears.
 
 ## Running it in earnest

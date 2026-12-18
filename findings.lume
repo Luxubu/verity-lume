@@ -96,6 +96,8 @@ pub def advice_of(rule: Str, kept: Str?) -> Str? =
   if kept != None: kept else: BUILT_IN_ADVICE.find { |c, _| c == rule }.map { |_, a| a }
 
 # The built-in holds, which no one writes: what each says.
+# Each is a row of mdm_config.dq_rule too (migrations/023), so the problems
+# it finds name a rule that is there: a new one needs a migration adding it.
 pub BUILT_INS = [
   ("builtin_no_id", "source_object_id", "A record must have an id"),
   ("builtin_unreadable_dob", "dob", "A birth date must be a real day, written 1980-01-15 or 01/15/1980"),

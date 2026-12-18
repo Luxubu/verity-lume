@@ -209,11 +209,15 @@ def rule_of(r: Row) -> DqRule or Error =
     source: r.opt_str("source")?, active: r.bool("active")?, description: r.str("description")?, preset: r.opt_str("preset")?,
   ))
 
+# The rules a record is judged by. The built-ins are rows too, so the
+# problems they find name a rule that is there, but they are checked in
+# code (quality.lume), not read from here.
 pub def rules(db: Db) -> [DqRule] or Error =
-  db.query("SELECT * FROM mdm_config.dq_rule ORDER BY field, code", [])?.try_map(rule_of)
+  db.query("SELECT * FROM mdm_config.dq_rule WHERE check_type <> 'built_in' ORDER BY field, code", [])?.try_map(rule_of)
 
 # A rule kept: a new one, or one of that code changed.
 pub def save(db: Db, r: DqRule, by: Str) -> () or Error:
+  return Error("`#{r.code}` is built in, and cannot be changed") if r.code.starts_with?("builtin_")
   check(r)?
   db.execute("""
     INSERT INTO mdm_config.dq_rule (code, field, check_type, expr, severity, source, active, description, preset, updated_by)
@@ -228,7 +232,7 @@ pub def save(db: Db, r: DqRule, by: Str) -> () or Error:
 # Each rule with who changed it last and when, in milliseconds, and what it
 # says to do about what it finds.
 pub def kept(db: Db) -> [(DqRule, Str, Int, Str?)] or Error =
-  db.query("SELECT *, (extract(epoch FROM updated_at) * 1000)::bigint AS at_ms FROM mdm_config.dq_rule ORDER BY field, code", [])?
+  db.query("SELECT *, (extract(epoch FROM updated_at) * 1000)::bigint AS at_ms FROM mdm_config.dq_rule WHERE check_type <> 'built_in' ORDER BY field, code", [])?
     .try_map { |r| rule_of(r).map { |x| (x, r.str("updated_by").or(""), r.int("at_ms").or(0), r.opt_str("advice").or(None)) } }
 
 # What a rule says to do about what it finds: `Some` an admin's words, blank
@@ -239,7 +243,15 @@ pub def advise(db: Db, code: Str, advice: Str?, preset: Str?) -> () or Error:
     None -> db.execute("UPDATE mdm_config.dq_rule SET advice = coalesce(advice, $2) WHERE code = $1", [code.sql, preset_advice(preset).sql])?
   ()
 
-pub def remove(db: Db, code: Str) -> Bool or Error =
+# A rule deleted, if no problem names it: one that has found problems is
+# switched off instead, so they keep the rule that found them; a built-in
+# is never deleted. False when there is no such rule.
+pub def remove(db: Db, code: Str) -> Bool or Error:
+  return Error("`#{code}` is built in, and cannot be deleted") if code.starts_with?("builtin_")
+  used = db.query_one("""
+    SELECT EXISTS (SELECT 1 FROM mdm.finding WHERE rule = $1) OR EXISTS (SELECT 1 FROM mdm.finding_decision WHERE rule = $1) AS used
+    """, [code.sql])?.bool("used")?
+  return Error("rule `#{code}` has found problems, which keep its code: switch it off instead") if used
   Ok(db.execute("DELETE FROM mdm_config.dq_rule WHERE code = $1", [code.sql])? > 0)
 
 def rule(code: Str, field: Str, check: Str, expr: Str?, severity: Str, description: Str) -> DqRule =
