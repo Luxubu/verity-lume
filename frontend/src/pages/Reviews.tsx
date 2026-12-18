@@ -23,6 +23,8 @@ type Row = {
   verdict: Verdict | 'unknown'
   // what the mark's tooltip says, where it says more than the verdict's
   why?: string
+  // a line under the two values, where how they compare needs saying
+  note?: string
 }
 
 const plain = (v: string | null) => v ?? '—'
@@ -44,6 +46,7 @@ function rowsOf(r: Review): Row[] {
   if (r.address_check) {
     address.verdict = r.address_check.verdict
     address.why = r.address_check.why
+    if (r.address_check.why !== 'The same address') address.note = r.address_check.why
   }
   const rows: Row[] = [
     first,
@@ -208,6 +211,7 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
               <span className="pr-2 sm:pr-4"><Mark verdict={row.verdict} why={row.why} /></span>
               <span className="break-words"><span className={cn(marked && 'rounded px-1 font-medium', m.cell)}>{row.show(row.a)}</span></span>
               <span className="break-words pl-4"><span className={cn(marked && 'rounded px-1 font-medium', m.cell)}>{row.show(row.b)}</span></span>
+              {row.note && <span className="col-start-3 col-span-2 pt-0.5 text-xs text-ink-muted">{row.note}</span>}
             </div>
           )
         })}

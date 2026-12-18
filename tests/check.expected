@@ -85,11 +85,11 @@ GET /api/me, check-leaver's key, reactivated
 GET /api/summary
   -> 200 {"records":2000,"masters":836,"open_reviews":21,"decided":0,"by_source":[{"name":"EHR","count":815},{"name":"CLAIMS","count":613},{"name":"CRM","count":400},{"name":"PORTAL","count":172}],"by_rule":[{"name":"SOW_03_FUZZY_FIRST_DOB_SSN","count":1073},{"name":"first of its master","count":836},{"name"
 GET /api/masters?q=ryan&limit=3
-  -> 200 {"total":5,"said":"","masters":[{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4,"sources":[{"source":"CLAIMS","records":1},{"source":"CRM","records":1},{"source":"EHR","records":1},{"source":"PORTAL","records":1}]},
+  -> 200 {"total":5,"said":"","masters":[{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 BETHEL MNR","city_state":"BINS VILLE|MA","zip":"50373","records":4,"sources":[{"source":"CLAIMS","records":1},{"source":"CRM","records":1},{"source":"EHR","records":1},{"source":"PORTAL","records":1}]},{"
 GET /api/masters/<Conor>
-  -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":4},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"
+  -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 BETHEL MNR","city_state":"BINS VILLE|MA","zip":"50373","records":4},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"42
 POST /api/match, Conor as another source writes him
-  -> 200 {"record":{"id":"incoming","source":"incoming","has_ssn":false,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"p
+  -> 200 {"record":{"id":"incoming","source":"incoming","has_ssn":false,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"428 BETHEL MNR","address_as_sent":"428 Bethel Manor","city_state":"BINS VILLE|MA","zip":"50373","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":nul
 POST /api/records, Conor from a new source
   -> 201 {"id":"PORTAL-new-0001","master":372,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with CLAIMS-937c7ae3edac1311","problems":[],"set_aside":{}}
 POST /api/records, again
@@ -101,7 +101,7 @@ POST /api/records, Margaret with her MBI
 POST /api/records, the same MBI with a misspelled first name
   -> 201 {"id":"CIL-0002","master":837,"how":"merged by SOW_04_FUZZY_FIRST_DOB_MBI with CIL-0001","problems":[],"set_aside":{}}
 GET /api/reviews?limit=1
-  -> 200 {"total":21,"reviews":[{"nickname":null,"id":11,"rule":"SOW_03_FUZZY_FIRST_DOB_SSN","score":0.966,"after_change":null,"a":{"id":"CLAIMS-4d4fbaae9adb1230","source":"CLAIMS","has_ssn":true,"first_name":"wellington","last_name":"hammes","dob":"1950-09-12","address":"481 river point","city_state":"OKUNE
+  -> 200 {"total":21,"reviews":[{"nickname":null,"address_check":{"verdict":"same","why":"The same address"},"id":11,"rule":"SOW_03_FUZZY_FIRST_DOB_SSN","score":0.966,"after_change":null,"a":{"id":"CLAIMS-4d4fbaae9adb1230","source":"CLAIMS","has_ssn":true,"first_name":"wellington","last_name":"hammes","dob":
 POST /api/reviews/<first> merge
   -> 200 {"result":"merged master 615 into 189"}
 POST /api/reviews/<first> again
@@ -140,7 +140,7 @@ POST /api/quarantine/<the nameless>/drop
 GET /api/batches/<it>, after
   -> rows 7, merged 2, new_masters 2, for_review 0, quarantined 4, noted 0, fixed 1, dropped 1
 GET /api/people/HOSP-h-3
-  -> 200 {"id":"HOSP-h-3","source":"HOSP","has_ssn":false,"first_name":"ida","last_name":"moss","dob":"1990-12-31","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"language":nul
+  -> 200 {"id":"HOSP-h-3","source":"HOSP","has_ssn":false,"first_name":"ida","last_name":"moss","dob":"1990-12-31","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"ema
 GET /api/export/masters.csv
   -> 200 text/csv; charset=utf-8, chunked: master_id,name,dob,address,city_state,zip,records, and a line for each of the 838 masters: true
 GET /api/export/masters.csv, signed in as no one
@@ -155,16 +155,16 @@ POST /api/merges/<the steward's>/undo
 POST /api/merges/<the steward's>/undo, again
   -> 409 {"error":"merge event 1167 was undone already, by 1170"}
 GET /api/masters/<the one it took in>, back
-  -> 200 {"master":{"id":615,"name":"Wellingto Hammes","dob":"1950-09-12","address":"481 river point","city_state":"OKUNEVA STAD|ME","zip":"00789","records":1},"records":[{"record":{"id":"CRM-79b23a4ea664fffc","source":"CRM","has_ssn":true,"first_name":"wellingto","last_name":"hammes","dob":"1950-09-12","add
+  -> 200 {"master":{"id":615,"name":"Wellingto Hammes","dob":"1950-09-12","address":"481 RIVER PT","city_state":"OKUNEVA STAD|ME","zip":"00789","records":1},"records":[{"record":{"id":"CRM-79b23a4ea664fffc","source":"CRM","has_ssn":true,"first_name":"wellingto","last_name":"hammes","dob":"1950-09-12","addres
 GET /api/reviews?limit=1, open again
-  -> 200 {"total":21,"reviews":[{"nickname":null,"id":11,"rule":"SOW_03_FUZZY_FIRST_DOB_SSN","score":0.966,"after_change":null,"a":{"id":"CLAIMS-4d4fbaae9adb1230","source":"CLAIMS","has_ssn":true,"first_name":"wellington","last_name":"hammes","dob":"1950-09-12","address":"481 river point","city_state":"OKUNE
+  -> 200 {"total":21,"reviews":[{"nickname":null,"address_check":{"verdict":"same","why":"The same address"},"id":11,"rule":"SOW_03_FUZZY_FIRST_DOB_SSN","score":0.966,"after_change":null,"a":{"id":"CLAIMS-4d4fbaae9adb1230","source":"CLAIMS","has_ssn":true,"first_name":"wellington","last_name":"hammes","dob":
 GET /api/masters/<Conor>: 7 records, 6 joined by a rule there
 POST /api/merges/<a join of Conor's>/undo, a body that is not JSON
   -> 400 {"error":"the body is not JSON: unexpected character `w` at position 0"}
 POST /api/merges/<a join of Conor's>/undo, and why
   -> 201 {"event":1171,"master":840,"how":"CRM-a443724eda438763 in a master of its own, 840, for a steward to review"}
 GET /api/masters/<Conor>, after
-  -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":6},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"
+  -> 200 {"master":{"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 BETHEL MNR","city_state":"BINS VILLE|MA","zip":"50373","records":6},"records":[{"record":{"id":"CLAIMS-937c7ae3edac1311","source":"CLAIMS","has_ssn":true,"first_name":"conor","last_name":"ryan","dob":"1954-10-04","address":"42
 GET /api/masters/<Conor>/history
   kind "unmerge", kept 372, gone 840, records ["CRM-a443724eda438763"], rule "SOW_03_FUZZY_FIRST_DOB_SSN", by "check-admin", reverses 30, reversed_by null, reason "another person"
   kind "auto", kept 372, gone null, records ["HOSP-h-7"], rule "SOW_06_FIRST_DOB_FUZZY_ADDR_CITY", by "batch 1", reverses null, reversed_by null, reason null
@@ -184,7 +184,7 @@ PUT /api/survivorship, a rank of 0
 PUT /api/survivorship, CLAIMS trusted, and CRM for addresses
   -> 200 {"policy":{"ranks":{"CLAIMS":1,"EHR":2,"CRM":3,"PORTAL":4},"name":"most_trusted","dob":"most_common","address":"most_trusted","overrides":[{"field":"address","source":"CRM","rank":1}]},"changed":5}
 GET /api/masters/<Conor>, by it
-  -> {"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 bethel manor","city_state":"BINS VILLE|MA","zip":"50373","records":6}
+  -> {"id":372,"name":"Conor Ryan","dob":"1954-10-04","address":"428 BETHEL MNR","city_state":"BINS VILLE|MA","zip":"50373","records":6}
   chosen {"name":"from CLAIMS, the most trusted source that has it","dob":"what 6 of 6 records say","address":"from CLAIMS, the most trusted source that has it"}
 GET /api/dq-rules
   person_dob_not_null: dob required, fatal
@@ -203,6 +203,7 @@ GET /api/dq-rules
   builtin_unknown_state: state built_in, fatal
   builtin_field_count: source_object_id built_in, fatal
   builtin_duplicate_id: source_object_id built_in, fatal
+  builtin_address_unread: addr_line1 built_in, info
 person_mbi_format, as a batch checks an MBI
   1EG4TE5MK73, CMS's example: an MBI
   1DQ4TU5MK73, with D, Q and U: an MBI
@@ -227,7 +228,7 @@ DELETE /api/dq-rules/check_member_format
 DELETE /api/dq-rules/check_member_format, again
   -> 404 {"error":"no rule `check_member_format`"}
 GET /api/dq-rules, the built-in ones
-  -> builtin_no_id, builtin_unreadable_dob, builtin_unknown_state, builtin_field_count, builtin_duplicate_id
+  -> builtin_no_id, builtin_unreadable_dob, builtin_unknown_state, builtin_field_count, builtin_duplicate_id, builtin_address_unread
 PUT /api/dq-rules/builtin_unreadable_dob
   -> 409 {"error":"`builtin_unreadable_dob` is built in, and cannot be changed"}
 DELETE /api/dq-rules/builtin_unreadable_dob
@@ -410,7 +411,7 @@ POST /api/records, the same placeholder and name from another source
 POST /api/match, the placeholder SSN
   -> has_ssn false, 0 matched; found person_ssn_placeholder; set aside {"ssn":null}
 GET /api/people/PORTAL-dq-3
-  -> 200 {"id":"PORTAL-dq-3","source":"PORTAL","has_ssn":false,"first_name":"tobias","last_name":"wren","dob":"1971-05-06","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"langu
+  -> 200 {"id":"PORTAL-dq-3","source":"PORTAL","has_ssn":false,"first_name":"tobias","last_name":"wren","dob":"1971-05-06","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":n
 POST /api/records, an MBI with a B, which CMS never gives
   -> 201 {"id":"CIL-dq-5","master":844,"how":"a master of its own","problems":[{"rule":"person_mbi_format","field":"mbi","severity":"warn","kind":"problem","message":"MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `1BG4TE5MK73`"}],"set_aside":{"mbi":"1BG4TE
 POST /api/records, the same MBI and name
@@ -604,6 +605,7 @@ GET /api/dq-rules, as the Rules page reads them
   builtin_unknown_state: -, built in true; who changed it said: false
   builtin_field_count: -, built in true; who changed it said: false
   builtin_duplicate_id: -, built in true; who changed it said: false
+  builtin_address_unread: -, built in true; who changed it said: false
 POST /api/dq-rules/try, a ZIP of four digits
   -> passes true, fixed: ZIP code must be 5 or 9 digits: `2134` read as `02134`; kept 02134; held -
 POST /api/dq-rules/try, a ZIP of three
@@ -630,7 +632,7 @@ PUT /api/dq-rules/person_mbi_format, turned off
 the records checked again
   -> done, 2015 of 2015 records judged, 2 with ids set aside or given back
 GET /api/people/CIL-dq-5, its MBI given back
-  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"lang
+  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":
 GET /api/quality/problems?field=mbi
   -> 0 in all
 PUT /api/dq-rules/person_mbi_format, turned on
@@ -638,7 +640,7 @@ PUT /api/dq-rules/person_mbi_format, turned on
 the records checked again
   -> done, 2015 of 2015 records judged, 2 with ids set aside or given back
 GET /api/people/CIL-dq-5, its MBI set aside again
-  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"language":nul
+  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"ema
 GET /api/quality/problems?field=mbi
   -> 4 in all
   person_mbi_format mbi warn fixed: CIL-dq-7 in master 846: MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `2qu9-dd0-u
@@ -691,7 +693,7 @@ POST /api/quality/problems/<Hana's MBI>/accept, again
 POST /api/quality/problems/999999999/accept
   -> 404 {"error":"no problem 999999999"}
 GET /api/people/CIL-dq-5, its MBI accepted
-  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"lang
+  -> 200 {"id":"CIL-dq-5","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":
 POST /api/quality/problems/<her other record's MBI>/accept
   -> 200 {"finding":1393,"record":"CIL-dq-6","master":845,"status":"accepted","given_back":["mbi"],"set_aside":[],"review_with":"CIL-dq-5"}
 GET /api/reviews, those after a steward's change
@@ -705,13 +707,13 @@ POST /api/quality/recheck
 the records checked again
   -> done, 2015 of 2015 records judged, 0 with ids set aside or given back
 GET /api/people/CIL-dq-6, its MBI still accepted
-  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"lang
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":"1BG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":
 POST /api/quality/problems/<her other record's MBI>/reopen
   -> 200 {"finding":1393,"record":"CIL-dq-6","master":845,"status":"open","given_back":[],"set_aside":["mbi"],"review_with":null}
 POST /api/quality/problems/<her other record's MBI>/reopen, again
   -> 409 {"error":"problem 1393 was not accepted"}
 GET /api/people/CIL-dq-6, its MBI set aside again
-  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"language":nul
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"ema
 GET /api/quality/summary?source=CIL, one accepted
   -> records 7, clean 6, flagged 1, set aside 1, fixed 2, held 0, accepted 1, corrected 0
   source CIL: records 7, clean 6, flagged 1, set aside 1, fixed 2, held 0; most found: person_mbi_format (1)
@@ -739,7 +741,7 @@ POST /api/records/CIL-dq-6/correct, her MBI
 POST /api/records/CIL-dq-6/correct, the same again
   -> changed false, corrected 0, problems [], set aside [], to a steward with -
 GET /api/people/CIL-dq-6, corrected
-  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":"1EG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"lang
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":"1EG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":
 GET /api/masters/<CIL-dq-6's>, corrected
   -> CIL-dq-6: received true, updated true, after it arrived true
 GET /api/masters/<CIL-dq-6's>/tree, corrected
@@ -758,7 +760,7 @@ POST /api/corrections/999999/put-back
 POST /api/corrections/<it>/put-back
   -> changed true, corrected 0, problems [person_mbi_format], set aside ["mbi"], to a steward with -
 GET /api/people/CIL-dq-6, put back
-  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"language":nul
+  -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"address_as_sent":null,"city_state":null,"zip":null,"ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"ema
 GET /api/quality/summary?source=CIL, corrected and put back
   -> records 8, clean 7, flagged 1, set aside 1, fixed 2, held 0, accepted 1, corrected 1
   source CIL: records 8, clean 7, flagged 1, set aside 1, fixed 2, held 0; most found: person_mbi_format (1)
@@ -782,7 +784,7 @@ POST /api/batches, hospital-again.csv, updates false
 POST /api/batches, hospital-again.csv, updates true
   -> done: rows 3, merged 0, new_masters 0, for_review 0, quarantined 0, noted 0, fixed 0, dropped 0, updates true, updated 1, unchanged 2
 GET /api/people/HOSP-h-2, its ZIP from the file
-  -> 200 {"id":"HOSP-h-2","source":"HOSP","has_ssn":false,"first_name":"wren","last_name":"okafor","dob":"1990-02-03","address":"1 elm street","city_state":"SALEM|OR","zip":"97301","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"emai
+  -> 200 {"id":"HOSP-h-2","source":"HOSP","has_ssn":false,"first_name":"wren","last_name":"okafor","dob":"1990-02-03","address":"1 ELM ST","address_as_sent":"1 Elm St","city_state":"SALEM|OR","zip":"97301","ids":{"mbi":null,"hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null
 GET /api/quality/problems.csv?source=HOSP, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin downloads the problems"}
 GET /api/quality/problems.csv?source=HOSP&status=open
@@ -800,8 +802,8 @@ POST /api/records, WEB-iris-3
   -> 201 {"id":"WEB-iris-3","master":851,"how":"merged by SOW_03_FUZZY_FIRST_DOB_SSN with ENR-iris-1","problems":[{"rule":"person_email_format","field":"email","severity"
 GET /api/masters/<Iris>/contacts
   -> 200
-     address: 1 Elm Street, Boston, MA 02134 [primary, automatic], from ENR, WEB, 2 record(s)
-     address: 9 Oak Road, Salem, MA 01970, from PHR, 1 record(s)
+     address: 1 Elm St, Boston, MA 02134 [primary, automatic], from ENR, WEB, 2 record(s)
+     address: 9 Oak Rd, Salem, MA 01970, from PHR, 1 record(s)
      phone: (206) 555-0199 [primary, automatic], from PHR, 1 record(s)
      phone: 555-0142, from WEB, 1 record(s)
      phone: (206) 555-0142, from ENR, 1 record(s)
@@ -825,8 +827,8 @@ POST /api/masters/<Iris>/contacts, a kind there is not
   -> 400 {"error":"`fax` is not a kind: they are address, phone, email, language"}
 POST /api/masters/<Iris>/contacts, Oak Road the primary
   -> 201
-     address: 9 Oak Road, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
-     address: 1 Elm Street, Boston, MA 02134, from ENR, WEB, 2 record(s)
+     address: 9 Oak Rd, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
+     address: 1 Elm St, Boston, MA 02134, from ENR, WEB, 2 record(s)
      phone: (206) 555-0199 [primary, automatic], from PHR, 1 record(s)
      phone: 555-0142, from WEB, 1 record(s)
      phone: (206) 555-0142, from ENR, 1 record(s)
@@ -834,15 +836,15 @@ POST /api/masters/<Iris>/contacts, Oak Road the primary
      email: iris@example, from WEB, 1 record(s)
      language: Spanish [primary, automatic], from ENR, PHR, 2 record(s)
      language: klingon, from WEB, 1 record(s)
-     choices: primary address 9 Oak Road, Salem, MA 01970 by check-admin
+     choices: primary address 9 Oak Rd, Salem, MA 01970 by check-admin
 POST /api/masters/<Iris>/contacts, Oak Road again
   -> 400 {"error":"this address is the primary already"}
 GET /api/masters/<Iris>, the golden address
-  -> 9 oak road, SALEM|MA 01970
+  -> 9 OAK RD, SALEM|MA 01970
 POST /api/masters/<Iris>/contacts, (206) 555-0142 outdated
   -> 201
-     address: 9 Oak Road, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
-     address: 1 Elm Street, Boston, MA 02134, from ENR, WEB, 2 record(s)
+     address: 9 Oak Rd, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
+     address: 1 Elm St, Boston, MA 02134, from ENR, WEB, 2 record(s)
      phone: (206) 555-0199 [primary, automatic], from PHR, 1 record(s)
      phone: 555-0142, from WEB, 1 record(s)
      phone: (206) 555-0142 [outdated: disconnected, the member says], from ENR, 1 record(s)
@@ -850,15 +852,15 @@ POST /api/masters/<Iris>/contacts, (206) 555-0142 outdated
      email: iris@example, from WEB, 1 record(s)
      language: Spanish [primary, automatic], from ENR, PHR, 2 record(s)
      language: klingon, from WEB, 1 record(s)
-     choices: outdated phone (206) 555-0142 by check-admin; primary address 9 Oak Road, Salem, MA 01970 by check-admin
+     choices: outdated phone (206) 555-0142 by check-admin; primary address 9 Oak Rd, Salem, MA 01970 by check-admin
 POST /api/masters/<Iris>/contacts, the outdated phone the primary
   -> 400 {"error":"this phone is marked outdated: restore it first"}
 POST /api/masters/<Iris>/contacts/<it>/withdraw, the viewer
   -> 403 {"error":"check-viewer is a viewer, and only a steward or an admin chooses among a person's contacts"}
 POST /api/masters/<Iris>/contacts/<it>/withdraw, restored
   -> 201
-     address: 9 Oak Road, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
-     address: 1 Elm Street, Boston, MA 02134, from ENR, WEB, 2 record(s)
+     address: 9 Oak Rd, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
+     address: 1 Elm St, Boston, MA 02134, from ENR, WEB, 2 record(s)
      phone: (206) 555-0199 [primary, automatic], from PHR, 1 record(s)
      phone: 555-0142, from WEB, 1 record(s)
      phone: (206) 555-0142, from ENR, 1 record(s)
@@ -866,27 +868,27 @@ POST /api/masters/<Iris>/contacts/<it>/withdraw, restored
      email: iris@example, from WEB, 1 record(s)
      language: Spanish [primary, automatic], from ENR, PHR, 2 record(s)
      language: klingon, from WEB, 1 record(s)
-     choices: outdated phone (206) 555-0142 by check-admin, taken back; primary address 9 Oak Road, Salem, MA 01970 by check-admin
+     choices: outdated phone (206) 555-0142 by check-admin, taken back; primary address 9 Oak Rd, Salem, MA 01970 by check-admin
 POST /api/masters/<Iris>/contacts/<it>/withdraw, again
   -> 404 {"error":"no choice 2 in force for this person"}
 POST /api/masters/<Iris>/unmerge, her pharmacy record
   -> 201 {"event":1179,"master":852,"how":"PHR-iris-2 in a master 
 GET /api/masters/<Iris>, without it
-  -> 1 elm street, BOSTON|MA 02134
+  -> 1 ELM ST, BOSTON|MA 02134
 GET /api/masters/<her pharmacy record's>/contacts
   -> 200
-     address: 9 Oak Road, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
+     address: 9 Oak Rd, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
      phone: (206) 555-0199 [primary, automatic], from PHR, 1 record(s)
      language: Spanish [primary, automatic], from PHR, 1 record(s)
-     choices: primary address 9 Oak Road, Salem, MA 01970 by check-admin
+     choices: primary address 9 Oak Rd, Salem, MA 01970 by check-admin
 POST /api/reviews/<hers>, merge
   -> 200 {"result":"merged master 852 into 851"}
 GET /api/masters/<Iris>, merged back
-  -> 9 oak road, SALEM|MA 01970
+  -> 9 OAK RD, SALEM|MA 01970
 GET /api/masters/<Iris>/contacts, merged back
   -> 200
-     address: 9 Oak Road, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
-     address: 1 Elm Street, Boston, MA 02134, from ENR, WEB, 2 record(s)
+     address: 9 Oak Rd, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
+     address: 1 Elm St, Boston, MA 02134, from ENR, WEB, 2 record(s)
      phone: (206) 555-0199 [primary, automatic], from PHR, 1 record(s)
      phone: 555-0142, from WEB, 1 record(s)
      phone: (206) 555-0142, from ENR, 1 record(s)
@@ -894,7 +896,7 @@ GET /api/masters/<Iris>/contacts, merged back
      email: iris@example, from WEB, 1 record(s)
      language: Spanish [primary, automatic], from ENR, PHR, 2 record(s)
      language: klingon, from WEB, 1 record(s)
-     choices: outdated phone (206) 555-0142 by check-admin, taken back; primary address 9 Oak Road, Salem, MA 01970 by check-admin
+     choices: outdated phone (206) 555-0142 by check-admin, taken back; primary address 9 Oak Rd, Salem, MA 01970 by check-admin
 PUT /api/records/WEB-iris-3, a phone and email right
   -> changed true, corrected 3, problems [person_language_known], set aside [], to a steward with -
 GET /api/quality/problems?q=WEB-iris-3&status=open
@@ -902,8 +904,8 @@ GET /api/quality/problems?q=WEB-iris-3&status=open
   person_language_known language warn problem: WEB-iris-3 in master 851: Language must be one the app knows: `klingon`
 GET /api/masters/<Iris>/contacts, her web record corrected
   -> 200
-     address: 9 Oak Road, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
-     address: 1 Elm Street, Boston, MA 02134, from ENR, WEB, 2 record(s)
+     address: 9 Oak Rd, Salem, MA 01970 [primary, chosen], from PHR, 1 record(s)
+     address: 1 Elm St, Boston, MA 02134, from ENR, WEB, 2 record(s)
      phone: (206) 555-0177 [primary, automatic], from WEB, 1 record(s)
      phone: (206) 555-0199, from PHR, 1 record(s)
      phone: (206) 555-0142, from ENR, 1 record(s)
@@ -911,7 +913,7 @@ GET /api/masters/<Iris>/contacts, her web record corrected
      email: iris.vale@example.com, from ENR, 1 record(s)
      language: Spanish [primary, automatic], from ENR, PHR, 2 record(s)
      language: klingon, from WEB, 1 record(s)
-     choices: outdated phone (206) 555-0142 by check-admin, taken back; primary address 9 Oak Road, Salem, MA 01970 by check-admin
+     choices: outdated phone (206) 555-0142 by check-admin, taken back; primary address 9 Oak Rd, Salem, MA 01970 by check-admin
 GET /api/schema
   -> areas Loading, Records & matching, Golden record, Quality, Sign-in & audit, System, Other; 24 tables, 1 under Other; 23 links, 21 the database's own
 GET /api/schema, the viewer
