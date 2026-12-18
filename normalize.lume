@@ -3,6 +3,7 @@
 # `None` is a value too poor to match on.
 
 import rust.sha2
+import postal
 
 pub def first_name(s: Str) -> Str?:
   t = s.trim.downcase
@@ -80,26 +81,10 @@ pub def zip(s: Str) -> Str?:
     return Some("0" + digits)
   if digits.len < 5: None else: Some(digits.slice(0, 5))
 
-ABBREV = {
-  "st": "street", "str": "street", "ave": "avenue", "av": "avenue",
-  "blvd": "boulevard", "rd": "road", "dr": "drive", "ln": "lane",
-  "ct": "court", "cir": "circle", "pl": "place", "pkwy": "parkway",
-  "hwy": "highway", "ter": "terrace", "trl": "trail", "way": "way",
-  "n": "north", "s": "south", "e": "east", "w": "west",
-  "ne": "northeast", "nw": "northwest", "se": "southeast", "sw": "southwest",
-  "apt": "apartment", "ste": "suite", "unit": "unit", "bldg": "building",
-  "fl": "floor", "rm": "room",
-}
-
-# An address line: lower case, `#` read as "apartment", punctuation gone,
-# and USPS abbreviations spelled out, so "123 Main St. Apt 4" and "123 main
-# street apartment 4" are one address.
-pub def address(line1: Str, line2: Str) -> Str?:
-  lowered = "#{line1} #{line2}".downcase.replace("#", " apartment ")
-  space: Char = " "
-  plain = lowered.chars.map { |c| if c.alnum? or c == space: c else: space }.join("")
-  words = plain.split(" ").reject(_.empty?).map { |w| ABBREV[w].or(w) }.to_list
-  if words.empty?: None else: Some(words.join(" "))
+# An address line in the USPS's standard form (postal.lume): "123 n.w. Main
+# Street #4B" is 123 NW MAIN ST # 4B; one it cannot read, as it came,
+# cleaned.
+pub def address(line1: Str, line2: Str) -> Str? = postal.standard(line1, line2)
 
 STATES = {
   "ALABAMA": "AL", "ALASKA": "AK", "ARIZONA": "AZ", "ARKANSAS": "AR",
@@ -280,13 +265,13 @@ test "id_token uppercases":
 
 test "address canonicalizes abbreviations":
   assert address("123 Main St.", "Apt 4") == address("123 main street", "apartment 4")
-  assert address("123 Main St.", "Apt 4") == Some("123 main street apartment 4")
+  assert address("123 Main St.", "Apt 4") == Some("123 MAIN ST APT 4")
 
-test "address reads # as apartment":
-  assert address("123 Main St #4B", "") == address("123 main street apartment 4b", "")
+test "address reads # as a unit":
+  assert address("123 Main St #4B", "") == Some("123 MAIN ST # 4B")
 
 test "address keeps letters and digits of any alphabet, and nothing else":
-  assert address("12 Rue Saint-HONORÉ,\tSte 5", "  Bldg C ") == Some("12 rue saint honoré suite 5 building c")
+  assert address("12 Rue Saint-HONORÉ,\tSte 5", "  Bldg C ") == Some("12 RUE SAINT HONORÉ STE 5 BLDG C")
   assert address(" ,. ", "") == None
 
 test "address spells out directions":

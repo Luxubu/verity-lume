@@ -1,0 +1,303 @@
+# Addresses in the USPS's standard form (Publication 28, usps.lume): an
+# address line read into its parts — the house number, the directions, the
+# street's name and suffix, the unit — each part as the Postal Service
+# writes it, and the line made again from them. "123 n.w. Main Street #4B"
+# is 123 NW MAIN ST # 4B, as is "123 Northwest Main St., Apt 4b"... but for
+# the unit's designator, which the line keeps as each record gives it.
+#
+# Rules 6 and 7 compare two addresses by their parts (`compare`): the house
+# number the same, the street's name the same or nearly, the unit, suffix
+# and direction the same where both give one.
+
+import usps
+import fuzzy
+
+pub enum Status:
+  # read into a house number and a street, or a PO box
+  Parsed
+  # not: the line is kept as it came, cleaned, and compared whole
+  Unreadable
+
+pub struct Parts:
+  number: Str?
+  predir: Str?
+  street: Str?
+  suffix: Str?
+  postdir: Str?
+  unit_type: Str?
+  unit: Str?
+  # every designator and its number, as the line keeps them: BLDG 3 APT 12
+  secondary: Str?
+  po_box: Str?
+  status: Status
+
+  # The line the parts make, in the USPS's order.
+  def line -> Str?:
+    return None if status == Status.Unreadable
+    if po_box != None:
+      return Some(["PO BOX", po_box.or("")].join(" ").trim)
+    words: [Str?] = [number, predir, street, suffix, postdir, secondary]
+    Some(words.filter { |w| w != None }.map { |w| w.or("") }.to_list.join(" "))
+
+  # The street's direction, before or after it: "NW Main St" and
+  # "Main St NW" are one.
+  def direction -> Str? = if predir != None: predir else: postdir
+
+def unreadable -> Parts =
+  Parts(number: None, predir: None, street: None, suffix: None, postdir: None, unit_type: None, unit: None, secondary: None, po_box: None, status: Status.Unreadable)
+
+# The words of a line in capitals: `.` and `'` dropped ("P.O." is PO), `#`
+# a word of its own, a `-` or `/` kept between digits (12-14, 1/2), any
+# other mark a space; letters and digits of any alphabet kept.
+pub def words(line: Str) -> [Str]:
+  cs = line.upcase.chars.to_list
+  ts = cs.map { |c| c.to_s }.to_list
+  var out: [Str] = []
+  for i, c in cs.enumerate:
+    t = c.to_s
+    if c.alnum?:
+      out.push(t)
+    elif t == "." or t == "'":
+      ()
+    elif t == "#":
+      out.push(" # ")
+    elif (t == "-" or t == "/") and digit_at(ts, i - 1) and digit_at(ts, i + 1):
+      out.push(t)
+    else:
+      out.push(" ")
+  out.join("").split(" ").reject(_.empty?).to_list
+
+def digit_at(ts: [Str], i: Int) -> Bool = i >= 0 and i < ts.len and ts.at(i).digit?
+
+# The ordinals a street may be named by in words: "First Ave" is 1ST AVE.
+ORDINALS = {
+  "FIRST": "1ST", "SECOND": "2ND", "THIRD": "3RD", "FOURTH": "4TH", "FIFTH": "5TH",
+  "SIXTH": "6TH", "SEVENTH": "7TH", "EIGHTH": "8TH", "NINTH": "9TH", "TENTH": "10TH",
+  "ELEVENTH": "11TH", "TWELFTH": "12TH", "THIRTEENTH": "13TH", "FOURTEENTH": "14TH",
+  "FIFTEENTH": "15TH", "SIXTEENTH": "16TH", "SEVENTEENTH": "17TH", "EIGHTEENTH": "18TH",
+  "NINETEENTH": "19TH", "TWENTIETH": "20TH",
+}
+
+# The roads named by a number: "State Route 9", "US Hwy 1", "Highway 9".
+ROUTE_OWNERS = ["STATE", "COUNTY", "US"]
+
+def starts_digit(w: Str) -> Bool = w.slice(0, 1).digit?
+
+# A house number: 123, 12A, 12-14, N123W456 (Wisconsin's grid) — a word
+# with a digit in it, the first of the line.
+def house_number(w: Str) -> Bool = w.chars.any? { |c| c.to_s.digit? }
+
+# The words a PO box is written with, before its number.
+PO_BOX = [["PO", "BOX"], ["P", "O", "BOX"], ["POB"], ["P", "O", "B"], ["POST", "OFFICE", "BOX"], ["PO", "BX"], ["BOX"]]
+
+def po_box_of(ws: [Str]) -> Str?:
+  for form in PO_BOX:
+    n = form.len
+    if ws.len == n + 1 and ws.take(n).to_list == form:
+      return ws.last
+  None
+
+# Reads an address line (and a second line, a unit or a building, if a
+# record gives one) into its parts.
+pub def parse(line1: Str, line2: Str) -> Parts:
+  ws = words("#{line1} #{line2}")
+  return unreadable() if ws.empty?
+  match po_box_of(ws):
+    Some(b) -> return Parts(number: None, predir: None, street: None, suffix: None, postdir: None, unit_type: None, unit: None, secondary: None, po_box: Some(b), status: Status.Parsed)
+    None -> ()
+  first = ws.first.or("")
+  return unreadable() if not house_number(first)
+  var rest = ws.skip(1).to_list
+  var number = first
+  # a half: 12 1/2
+  if rest.first.map { |w| w.contains?("/") }.or(false):
+    number = "#{number} #{rest.first.or("")}"
+    rest = rest.skip(1).to_list
+  # the unit: the first designator after the street's first word, and the
+  # word after it, if it is not a designator too
+  var unit_type: Str? = None
+  var unit: Str? = None
+  var at = -1
+  for i, w in rest.enumerate:
+    if at < 0 and i >= 1 and usps.UNIT[w] != None:
+      at = i
+  var secondary: [Str] = []
+  if at >= 0:
+    # each designator and the word after it: "Bldg 3 Apt 12" keeps both,
+    # and the last, the most particular, is the unit compared
+    for w in rest.skip(at).to_list:
+      d = usps.UNIT[w]
+      if d != None and not (w == "#" and secondary.last.map { |x| usps.UNIT[x] != None }.or(false)):
+        secondary.push(d.or(w))
+        unit_type = d
+        unit = None
+      elif d == None:
+        secondary.push(w)
+        unit = Some(if unit == None: w else: "#{unit.or("")} #{w}")
+    rest = rest.take(at).to_list
+  return unreadable() if rest.empty?
+  var predir: Str? = None
+  var postdir: Str? = None
+  var suffix: Str? = None
+  if rest.len > 1 and usps.DIRECTION[rest.last.or("")] != None:
+    postdir = usps.DIRECTION[rest.last.or("")]
+    rest = rest.take(rest.len - 1).to_list
+  if rest.len > 1 and usps.DIRECTION[rest.first.or("")] != None:
+    predir = usps.DIRECTION[rest.first.or("")]
+    rest = rest.skip(1).to_list
+  # a road named by a number: Highway 9, State Route 9 — no suffix of its own
+  numbered = rest.len >= 2 and starts_digit(rest.last.or("")) and (usps.SUFFIX[rest.at(rest.len - 2)] != None)
+  if numbered:
+    owner = if rest.len >= 3 and ROUTE_OWNERS.contains?(rest.at(rest.len - 3)): [rest.at(rest.len - 3)] else: []
+    road = usps.SUFFIX[rest.at(rest.len - 2)].or("")
+    before = rest.take(rest.len - 2 - owner.len).to_list
+    rest = before + owner + [road, rest.last.or("")]
+  elif rest.len > 1 and usps.SUFFIX[rest.last.or("")] != None:
+    suffix = usps.SUFFIX[rest.last.or("")]
+    rest = rest.take(rest.len - 1).to_list
+  street = rest.map { |w| ORDINALS[w].or(w) }.to_list.join(" ")
+  Parts(number: Some(number), predir: predir, street: Some(street), suffix: suffix, postdir: postdir, unit_type: unit_type, unit: unit,
+    secondary: if secondary.empty?: None else: Some(secondary.join(" ")), po_box: None, status: Status.Parsed)
+
+# An address line in the USPS's standard form, or as it came, cleaned, when
+# it cannot be read; `None` for no address.
+pub def standard(line1: Str, line2: Str) -> Str?:
+  p = parse(line1, line2)
+  match p.line:
+    Some(l) -> Some(l)
+    None ->
+      ws = words("#{line1} #{line2}")
+      if ws.empty?: None else: Some(ws.join(" "))
+
+# What a bulk merge buckets an address by (rules.sound): its house number
+# and how its street sounds, or its PO box; one it cannot read, as a name.
+pub def sound(line: Str) -> Str?:
+  p = parse(line, "")
+  return Some("BOX|#{p.po_box.or("")}") if p.po_box != None
+  if p.status == Status.Parsed:
+    Some("#{p.number.or("")}|#{fuzzy.phonetic(p.street.or("")).or(p.street.or(""))}")
+  else:
+    fuzzy.phonetic(line)
+
+# Two standard lines compared, as rules 6 and 7 compare addresses: the
+# edit distance, the longer line's length and whether they begin alike, as
+# a field's comparison keeps them (rules.Seen).
+pub def compare(a: Str, b: Str) -> (Int, Int, Bool):
+  longest = a.len.max(b.len)
+  return (0, longest, true) if a == b
+  pa = parse(a, "")
+  pb = parse(b, "")
+  if pa.status == Status.Unreadable or pb.status == Status.Unreadable:
+    return (fuzzy.levenshtein_within(a, b, fuzzy.FAR), longest, fuzzy.first_lower(a) == fuzzy.first_lower(b))
+  apart = (fuzzy.FAR, longest, false)
+  # a PO box is its number, and never a street
+  return apart if pa.po_box != pb.po_box
+  return (0, longest, true) if pa.po_box != None
+  return apart if pa.number != pb.number
+  return apart if differ(pa.direction, pb.direction) or differ(pa.suffix, pb.suffix) or differ(pa.unit, pb.unit)
+  sa = pa.street.or("")
+  sb = pb.street.or("")
+  d = fuzzy.levenshtein_within(sa, sb, fuzzy.FAR)
+  # a short name — Oak, Elm — misspelt by two letters is another street
+  return apart if d >= 2 and sa.len.max(sb.len) <= SHORT_STREET
+  (d, longest, fuzzy.first_lower(sa) == fuzzy.first_lower(sb))
+
+# The longest a street's name may be and still be misspelt by one letter
+# only: Oak and Elk are two streets.
+SHORT_STREET = 4
+
+# Two parts that disagree: both given, and not the same. One given and one
+# not agree — a record may leave a unit or a suffix out.
+def differ(x: Str?, y: Str?) -> Bool = x != None and y != None and x != y
+
+test "a street's suffix and direction take the USPS's form":
+  assert standard("123 n.w. Main Street", "") == Some("123 NW MAIN ST")
+  assert standard("500 Crossing Blvd. S", "") == Some("500 CROSSING BLVD S")
+  assert standard("9 Sunset Crssng", "") == Some("9 SUNSET XING")
+
+test "a unit is read wherever it is written":
+  assert standard("123 Main St #4B", "") == Some("123 MAIN ST # 4B")
+  assert standard("123 Main Street Apartment 4b", "") == Some("123 MAIN ST APT 4B")
+  assert standard("123 Main St", "Suite 200") == Some("123 MAIN ST STE 200")
+  assert standard("123 Main St Apt. #4", "") == Some("123 MAIN ST APT 4")
+
+test "the parts of an address":
+  p = parse("123 1/2 northwest First Avenue apt 4", "")
+  assert p.status == Status.Parsed
+  got = [p.number, p.predir, p.street, p.suffix, p.postdir, p.unit_type, p.unit]
+  assert got == [Some("123 1/2"), Some("NW"), Some("1ST"), Some("AVE"), None, Some("APT"), Some("4")]
+
+test "a street named by a suffix's word keeps it as its name":
+  assert standard("12 Park", "") == Some("12 PARK")
+  assert standard("12 Park Ave", "") == Some("12 PARK AVE")
+  assert standard("40 Highway 9", "") == Some("40 HWY 9")
+  assert standard("40 State Route 9", "") == Some("40 STATE RTE 9")
+
+test "a PO box, however it is written":
+  assert standard("P.O. Box 12", "") == Some("PO BOX 12")
+  assert standard("POB 12", "") == Some("PO BOX 12")
+  assert standard("Post Office Box 12", "") == Some("PO BOX 12")
+  assert parse("PO Box 12", "").po_box == Some("12")
+
+test "an address it cannot read is kept, cleaned":
+  p = parse("Rue Saint-Honoré", "")
+  assert p.status == Status.Unreadable
+  assert standard("Rue Saint-Honoré", "") == Some("RUE SAINT HONORÉ")
+  assert standard(" ,. ", "") == None
+
+test "the standard line reads as itself":
+  for raw in ["123 n.w. Main Street #4B", "9 Sunset Crssng Apt 2", "P.O. Box 12", "40 State Route 9", "12 Park", "Rue Saint-Honoré"]:
+    once = standard(raw, "").or("")
+    assert standard(once, "") == Some(once)
+
+test "more shapes of an address":
+  assert standard("100 N Broadway", "") == Some("100 N BROADWAY")
+  assert standard("123 Main St NW", "") == Some("123 MAIN ST NW")
+  assert standard("123 Main", "") == Some("123 MAIN")
+  assert standard("12 Oak Ln", "Unit 4") == Some("12 OAK LN UNIT 4")
+  assert standard("12-14 Elm St", "") == Some("12-14 ELM ST")
+  assert standard("12 Rue Saint-HONORÉ,\tSte 5", "  Bldg C ") == Some("12 RUE SAINT HONORÉ STE 5 BLDG C")
+  p = parse("9 Elm St Bldg 3 Apt 12", "")
+  assert [p.unit_type, p.unit, p.secondary] == [Some("APT"), Some("12"), Some("BLDG 3 APT 12")]
+  assert standard("N123W456 Oak Rd", "") == Some("N123W456 OAK RD")
+
+# Two addresses compared as rules 6 and 7 do (`compare`): near enough for
+# their `Typical` matcher, a distance of 2 or less.
+def same(a: Str, b: Str) -> Bool = compare(standard(a, "").or(""), standard(b, "").or("")).0 <= 2
+
+test "a different house number is a different address":
+  assert not same("123 Main St", "124 Main St")
+  assert not same("PO Box 12", "PO Box 13")
+  assert not same("PO Box 12", "12 Main St")
+
+test "a unit missing on one side is the same address; two units are not":
+  assert same("12 Oak Ln Apt 4", "12 Oak Ln")
+  assert same("12 Oak Ln Apt 4", "12 Oak Ln #4")
+  assert not same("12 Oak Ln Apt 4", "12 Oak Ln Apt 6")
+
+test "a suffix or a direction missing on one side is the same; two are not":
+  assert same("123 Oak", "123 Oak Rd")
+  assert not same("123 Oak Rd", "123 Oak Ln")
+  assert same("123 NW Main St", "123 Main St NW")
+  assert same("123 Main St", "123 Main St NW")
+  assert not same("123 NW Main St", "123 NE Main St")
+
+test "however it is written, one address":
+  assert same("123 First Ave", "123 1st Avenue")
+  assert same("POB 12", "P.O. Box 12")
+  assert same("9 Sunset Crossing", "9 Sunset Xing")
+
+test "a street's name may be misspelt, a short one by one letter only":
+  assert same("123 Washington St", "123 Washingtin St")
+  assert same("123 Washington St", "123 Wahsington St")
+  assert same("12 Oak St", "12 Oal St")
+  assert not same("12 Oak St", "12 Elk St")
+
+test "an address it cannot read is compared whole, as before":
+  assert same("Rue Saint Honore", "Rue Saint Honoré")
+  assert not same("Rue Saint Honore", "Avenue Foch")
+
+test "the distance is told against the whole line's length":
+  d = compare("123 MAPLE ST", "123 MPALE ST")
+  assert d.0 == 2
+  assert d.1 == 12

@@ -165,7 +165,7 @@ test "block keys":
   assert p.block_keys == [
     "LAST_DOB:smith|1980-01-15",
     "FIRST_DOB:john|1980-01-15",
-    "ADDR_ZIP:123 main street|02134",
+    "ADDR_ZIP:123 MAIN ST|02134",
   ]
 
 test "an SSN is a key of its own, hashed":

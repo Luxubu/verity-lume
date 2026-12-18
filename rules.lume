@@ -30,6 +30,7 @@
 # no sound, as rules 2 and 12 did (`joins`).
 
 import fuzzy
+import postal
 import fuzzy.Matcher
 import nickname
 import nickname.Nicknames
@@ -125,7 +126,7 @@ pub struct Sound:
 
 pub def sound(p: Person) -> Sound =
   Sound(first_name: p.first_name.and_then { |v| fuzzy.phonetic(v) },
-    address: if ADDRESS_SOUNDED: p.address.and_then { |v| fuzzy.phonetic(v) } else: None)
+    address: if ADDRESS_SOUNDED: p.address.and_then { |v| postal.sound(v) } else: None)
 
 # Whether any rule that merges alone compares an address fuzzily, and so asks
 # how one sounds: none of the SOW rules does, and an address is long to sound.
@@ -182,6 +183,17 @@ def seen_of(x: Str?, y: Str?, fuzzy_field: Bool, sounds_same: Bool, n: Nicknames
         None -> NOT_THERE
     None -> NOT_THERE
 
+# An address, compared by its parts (postal.compare), not as one string.
+def address_seen(x: Str?, y: Str?, sounds_same: Bool) -> Seen:
+  match x:
+    Some(av) ->
+      match y:
+        Some(bv) ->
+          (d, longest, first_same) = postal.compare(av, bv)
+          Seen(there: true, distance: d, longest: if d == 0: 0 else: longest, first_same: first_same, sounds_same: sounds_same, nickname: false)
+        None -> NOT_THERE
+    None -> NOT_THERE
+
 NOT_THERE = Seen(there: false, distance: 0, longest: 0, first_same: false, sounds_same: false, nickname: false)
 
 # A nickname counts only when the two have the same last name, both given:
@@ -199,7 +211,7 @@ pub def compare_sounded(a: Person, sa: Sound, b: Person, sb: Sound, n: Nicknames
     seen_of(a.first_name, b.first_name, true, sounds_alike(sa.first_name, sb.first_name), if same_last_name(a, b): Some(n) else: None),
     seen_of(a.last_name, b.last_name, false, false, None),
     seen_of(a.dob, b.dob, false, false, None),
-    seen_of(a.address, b.address, true, sounds_alike(sa.address, sb.address), None),
+    address_seen(a.address, b.address, sounds_alike(sa.address, sb.address)),
     seen_of(a.city_state, b.city_state, false, false, None),
     seen_of(a.zip, b.zip, false, false, None),
     seen_of(a.ids.mbi, b.ids.mbi, false, false, None),
@@ -620,3 +632,18 @@ test "a record joining stored masters takes the id's pair, though the address's 
   assert [ssn, address].min_by { |p| rank(p) }.map { |p| p.rule } == Some(ssn.rule)
   # a retired rule's code, which no rule has now, comes last
   assert strength("SOW_01_FIRST_LAST_DOB_SSN") == RULES.len
+
+def john_at(id: Str, line: Str) -> Person = person.from_source(id, "John", "Smith", "1980-01-15", line, "Boston", "MA", "02134")
+
+# Rules 6 and 7 compare an address by its parts (postal.compare): a
+# neighbour's house or flat is another address, a unit or a suffix one
+# record leaves out is not.
+test "rules 6 and 7 tell a neighbour from the same address, alone and in bulk":
+  for one, other, merged in [
+    ("12 Elm St", "14 Elm St", false), ("12 Elm St Apt 4", "12 Elm St Apt 6", false), ("12 Elm St", "12 Elm Ave", false),
+    ("12 Elm St", "12 Elm St Apt 4", true), ("12 Elm St", "12 Elm Street", true), ("12 Elm", "12 Elm St", true),
+    ("12 NW Elm St", "12 Elm St NW", true), ("12 First Ave", "12 1st Avenue", true)]:
+    (a, b) = (john_at("A", one), john_at("B", other))
+    alone = best(a, b).map { |p| p.auto_merge }.or(false)
+    together = bulk(a, b).map { |p| p.auto_merge }.or(false)
+    assert (one, other, alone, together) == (one, other, merged, merged)

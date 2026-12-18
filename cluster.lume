@@ -126,5 +126,5 @@ test "the golden record is what most records say":
   g = golden("M1", [c, b, a])
   assert g.first_name == Some("john")
   assert g.last_name == Some("smith")
-  assert g.address == Some("12 elm street")
+  assert g.address == Some("12 ELM ST")
   assert g.zip == Some("02134")
