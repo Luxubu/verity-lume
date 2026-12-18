@@ -249,7 +249,9 @@ export interface ProblemSearch {
 
 export interface MasterDetail {
   master: Master
-  records: { record: Person; joined_by: string | null; join_event: number | null; set_aside: SetAside; problems: Problem[] }[]
+  // received_ms: when the record first arrived; updated_ms: when a source or a
+  // steward last changed it, if later
+  records: { record: Person; joined_by: string | null; join_event: number | null; set_aside: SetAside; problems: Problem[]; received_ms: number | null; updated_ms: number | null }[]
   // how each kind of field of the master's record was chosen, in words
   chosen: Record<TrustField, string>
   // its records' corrections, newest first
@@ -411,7 +413,7 @@ export interface MergeSearch {
 // through, the one into its own first master first, and a rule's join.
 export interface MergeTree {
   master: Master
-  records: { record: Person; path: number[]; join: number | null }[]
+  records: { record: Person; path: number[]; join: number | null; received_ms: number | null; updated_ms: number | null }[]
   // the events the paths and joins name
   events: MergeEvent[]
   // what was unmerged and is elsewhere now, and the review that would bring it back

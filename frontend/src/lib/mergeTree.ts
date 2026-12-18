@@ -15,6 +15,9 @@ export interface Node {
   // merge of it alone, if anything did; an out's unmerge
   event: MergeEvent | null
   person?: Person
+  // a record's: when it first arrived, and when it was last changed, if later
+  received_ms?: number | null
+  updated_ms?: number | null
   // an out's: the master it is in now, and the review that would bring it back
   now?: Master
   review?: number | null
@@ -31,7 +34,7 @@ export function buildTree(t: MergeTree): Node {
   const events = new Map(t.events.map((e) => [e.id, e]))
   const root: Node = { key: 'master', kind: 'master', depth: 0, parent: null, children: [], records: [], event: null }
   const groups = new Map<number, Node>()
-  for (const { record, path, join } of t.records) {
+  for (const { record, path, join, received_ms, updated_ms } of t.records) {
     let at = root
     root.records.push(record.id)
     // the path goes from the record out; the tree, from the master in
@@ -47,7 +50,7 @@ export function buildTree(t: MergeTree): Node {
     }
     at.children.push({
       key: `r${record.id}`, kind: 'record', depth: at.depth + 1, parent: at, children: [], records: [record.id],
-      event: join === null ? null : events.get(join) ?? null, person: record,
+      event: join === null ? null : events.get(join) ?? null, person: record, received_ms, updated_ms,
     })
   }
   // a steward's merge of one record is that record, not a group around it
@@ -88,7 +91,7 @@ export function lineage(n: Node): Set<string> {
 }
 
 export const NODE_W = 272
-export const NODE_H = { master: 124, group: 124, record: 124, out: 124 }
+export const NODE_H = { master: 140, group: 140, record: 140, out: 140 }
 export const GAP_X = 132
 const GAP_Y = 16
 const PAD = 20

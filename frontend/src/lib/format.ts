@@ -45,3 +45,19 @@ export const SOURCE_COLORS: Record<string, string> = {
   CRM: 'bg-amber-50 text-amber-700 ring-amber-200',
   PORTAL: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
 }
+
+// "Dec 17, 2026, 7:19 PM", in the viewer's own time zone
+export function dateTime(ms: number): string {
+  return new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+// "3 days ago", "in 2 hours", "just now": how long ago a time was
+export function ago(ms: number, now: number = Date.now()): string {
+  const s = Math.round((ms - now) / 1000)
+  if (Math.abs(s) < 45) return 'just now'
+  const steps: [Intl.RelativeTimeFormatUnit, number][] = [['minute', 60], ['hour', 3600], ['day', 86400], ['month', 2592000], ['year', 31536000]]
+  let unit: Intl.RelativeTimeFormatUnit = 'minute'
+  let size = 60
+  for (const [u, n] of steps) if (Math.abs(s) >= n) { unit = u; size = n }
+  return new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' }).format(Math.round(s / size), unit)
+}

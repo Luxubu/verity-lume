@@ -430,6 +430,15 @@ A group comes back under its old number if that is free; a record is a
 master of its own. In the API: `GET /api/masters/<id>/tree` and
 `POST /api/masters/<id>/unmerge`.
 
+Each record shows when it was received, and, if a source sent it again or
+a steward corrected it since, when it was updated; each arrow in the tree
+says when its merge or unmerge was. A master's page lists its source
+records with the same times. Both answers carry them on each record as
+`received_ms` and `updated_ms` (null unless it changed a second or more
+after it arrived). A record kept before these times were (migrations/022)
+has as its received time the earliest known of it: when it was last sent,
+first corrected, or first merged.
+
 The app asks before it merges or unmerges, wherever a steward does either:
 it says what will happen, shows a merge's two masters, the one that goes
 and the one that stays, and wants a reason, as Verity does. The reason is

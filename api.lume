@@ -307,10 +307,17 @@ def found(db: Db, f: FindIn) -> http.Reply:
     ]) }.to_list.to_json),
   ]) })
 
-def tree_json(t: store.Tree) -> Json =
+# When a record arrived, and when it was last changed if later, as a
+# record's entry on a master's page and in its tree carries them.
+def times_doc(t: (Int, Int?)?) -> [(Str, Json)] =
+  match t:
+    Some((got, changed)) -> [("received_ms", got.to_json), ("updated_ms", changed.to_json)]
+    None -> [("received_ms", Json.Null), ("updated_ms", Json.Null)]
+
+def tree_json(t: store.Tree, times: {Str: (Int, Int?)}) -> Json =
   json.obj([
     ("master", master_json(t.master)),
-    ("records", t.records.map { |p, at| json.obj([("record", person_json(p)), ("path", at.path.to_json), ("join", at.join.to_json)]) }.to_list.to_json),
+    ("records", t.records.map { |p, at| json.obj([("record", person_json(p)), ("path", at.path.to_json), ("join", at.join.to_json)] + times_doc(times[p.id])) }.to_list.to_json),
     ("events", t.events.to_json),
     ("out", t.out.map { |o| json.obj([("event", o.event.to_json), ("master", master_json(o.master)), ("review", o.review.to_json)]) }.to_list.to_json),
   ])
@@ -813,7 +820,10 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
         Error(_) -> problem(404, "no master #{id}")
     ("GET", ["masters", id, "tree"]) ->
       match id.to_int.ok.map { |n| store.tree(db, n) }:
-        Some(Ok(Some(t))) -> http.reply_json(200, tree_json(t))
+        Some(Ok(Some(t))) ->
+          match store.times_of(db, t.records.map { |p, _| p.id }.to_list):
+            Ok(times) -> http.reply_json(200, tree_json(t, times))
+            Error(e) -> problem(500, e.message)
         Some(Error(e)) -> problem(500, e.message)
         _ -> problem(404, "no master #{id}")
     ("POST", ["masters", id, "unmerge"]) -> unmerge(db, id, req, u)
@@ -871,9 +881,12 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
               fixed = match fixes.corrections_of(db, ids):
                 Ok(x) -> x
                 Error(e) -> return problem(500, e.message)
+              times = match store.times_of(db, ids):
+                Ok(x) -> x
+                Error(e) -> return problem(500, e.message)
               recs = members.map { |p, how, ev|
                 json.obj([("record", person_json(p)), ("joined_by", how.to_json), ("join_event", ev.to_json), ("set_aside", quality.aside_doc(asides[p.id].or([]))),
-                  ("problems", found[p.id].or([]).to_json)])
+                  ("problems", found[p.id].or([]).to_json)] + times_doc(times[p.id]))
               }.to_list
               match survive.policy(db):
                 Ok(policy) ->

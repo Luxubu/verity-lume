@@ -702,12 +702,18 @@ POST /api/records/CIL-dq-6/correct, a birth date that is none
   -> 422 {"error":"the data-quality rules hold this correction: the birth date `1948-13-45` is not one: write it 1980-01-15 or 01/15/1980"}
 POST /api/records/NOPE-1/correct
   -> 404 {"error":"no record `NOPE-1`"}
+GET /api/masters/<CIL-dq-6's>, before it is corrected
+  -> CIL-dq-6: received true, updated false, after it arrived false
 POST /api/records/CIL-dq-6/correct, her MBI
   -> changed true, corrected 1, problems [], set aside [], to a steward with CIL-dq-10
 POST /api/records/CIL-dq-6/correct, the same again
   -> changed false, corrected 0, problems [], set aside [], to a steward with -
 GET /api/people/CIL-dq-6, corrected
   -> 200 {"id":"CIL-dq-6","source":"CIL","has_ssn":false,"first_name":"hana","last_name":"lind","dob":"1948-09-10","address":null,"city_state":null,"zip":null,"ids":{"mbi":"1EG4TE5MK73","hicn":null,"carrier":null,"account":null,"group":null,"member_id":null},"phone":null,"phone_shown":null,"email":null,"lang
+GET /api/masters/<CIL-dq-6's>, corrected
+  -> CIL-dq-6: received true, updated true, after it arrived true
+GET /api/masters/<CIL-dq-6's>/tree, corrected
+  -> CIL-dq-6: received true, updated true, after it arrived true
 GET /api/quality/problems?q=CIL-dq-6&status=corrected
   -> 1 in all
   person_mbi_format mbi warn problem, set aside [corrected by check-admin: the member's new card]: CIL-dq-6 in master 845: MBI is 11 characters per the CMS spec, its dashes aside: no S, L, O, I, B or Z, and a digit first: `1BG4TE5MK7
