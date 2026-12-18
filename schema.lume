@@ -1,0 +1,198 @@
+# schema.lume — the database's own tables, for the Schema page.
+#
+# What it shows is read from the database each time it is asked, so it is
+# never behind a migration: each table of the mdm schemas, its columns with
+# their types, which are its key, and the foreign keys the database keeps.
+# The database keeps only some of the links the code relies on (a finding's
+# record, a merge's masters, an audit row's user), so the code's own are
+# added, marked as not declared, where both their table and column are there.
+# Each table also has its area, and a line on what it holds; a table no area
+# lists is shown under Other with no line, so a new table still appears.
+
+import postgres.Db
+import postgres.Row
+
+pub struct Column:
+  name: Str
+  kind: Str
+  pk: Bool
+  nullable: Bool
+
+pub struct Table:
+  name: Str
+  area: Str
+  about: Str
+  columns: [Column]
+
+pub struct Link:
+  from_table: Str
+  column: Str
+  to_table: Str
+  declared: Bool
+
+pub struct Schema:
+  areas: [Str]
+  tables: [Table]
+  links: [Link]
+
+# The areas, left to right as a record goes through: loaded, matched,
+# made a golden record, checked; then who signed in, and the app's own.
+pub AREAS: [(Str, [Str])] = [
+  ("Loading", ["mdm.batch", "mdm.quarantine"]),
+  ("Records & matching", ["mdm.person", "mdm.block", "mdm.master", "mdm.review", "mdm.merge_event", "mdm.triage_model", "mdm_config.name_nickname"]),
+  ("Golden record", ["mdm_config.survivorship", "mdm.contact_choice"]),
+  ("Quality", ["mdm_config.dq_rule", "mdm.finding", "mdm.finding_decision", "mdm.correction", "mdm_config.recheck"]),
+  ("Sign-in & audit", ["mdm_auth.app_user", "mdm_auth.session", "mdm_auth.api_key", "mdm_auth.login_failure", "mdm_auth.signing_key", "mdm_auth.audit"]),
+  ("System", ["mdm_feed.event"]),
+]
+
+ABOUT: [(Str, Str)] = [
+  ("mdm.batch", "A file loaded, or being loaded: who, when, and its counts."),
+  ("mdm.quarantine", "Rows of a file held back by a Hold rule, until fixed or dropped."),
+  ("mdm.person", "One record as a source sent it, with the master it belongs to."),
+  ("mdm.block", "Blocking keys: which records are compared with which."),
+  ("mdm.master", "A golden record: the person the records make up."),
+  ("mdm.review", "A pair of records waiting for, or decided by, a steward."),
+  ("mdm.merge_event", "Every merge and unmerge: the masters, the records, the rule."),
+  ("mdm.triage_model", "The weights that order the Review queue by likelihood."),
+  ("mdm_config.name_nickname", "First names and the nicknames rules 3 and 4 accept."),
+  ("mdm_config.survivorship", "Which source wins each field of a golden record."),
+  ("mdm.contact_choice", "A steward's primary or outdated address, phone or email."),
+  ("mdm_config.dq_rule", "The data-quality rules: what they check, and Hold, Flag or Note."),
+  ("mdm.finding", "A problem a rule found on a record, or one held back."),
+  ("mdm.finding_decision", "A problem a steward accepted as not a problem."),
+  ("mdm.correction", "A record's values corrected, with what they were before."),
+  ("mdm_config.recheck", "A run checking every record again after a rule changed."),
+  ("mdm_auth.app_user", "People who sign in, and their role."),
+  ("mdm_auth.session", "Signed-in sessions, kept as hashes."),
+  ("mdm_auth.api_key", "Keys other systems use, kept as hashes."),
+  ("mdm_auth.login_failure", "Failed sign-ins, to slow down guessing."),
+  ("mdm_auth.signing_key", "The key that signs single sign-on state."),
+  ("mdm_auth.audit", "Who asked for what, and when."),
+  ("mdm_feed.event", "Changes for other systems to follow."),
+]
+
+# Links the code relies on that the database doesn't declare:
+# (table, column, the table it refers to).
+IMPLIED: [(Str, Str, Str)] = [
+  ("mdm.merge_event", "kept", "mdm.master"),
+  ("mdm.merge_event", "gone", "mdm.master"),
+  ("mdm.merge_event", "review_id", "mdm.review"),
+  ("mdm.merge_event", "records", "mdm.person"),
+  ("mdm.contact_choice", "records", "mdm.person"),
+  ("mdm.finding", "person_id", "mdm.person"),
+  ("mdm.finding", "quarantine_id", "mdm.quarantine"),
+  ("mdm.finding", "batch_id", "mdm.batch"),
+  ("mdm.finding", "rule", "mdm_config.dq_rule"),
+  ("mdm.finding", "corrected_by", "mdm.correction"),
+  ("mdm.finding_decision", "person_id", "mdm.person"),
+  ("mdm.finding_decision", "rule", "mdm_config.dq_rule"),
+  ("mdm.correction", "person_id", "mdm.person"),
+  ("mdm.correction", "batch_id", "mdm.batch"),
+  ("mdm_auth.audit", "user_id", "mdm_auth.app_user"),
+]
+
+pub def area_of(table: Str) -> Str:
+  for (area, tables) in AREAS:
+    return area if tables.contains?(table)
+  "Other"
+
+def about_of(table: Str) -> Str:
+  for (t, about) in ABOUT:
+    return about if t == table
+  ""
+
+# A column's type as Postgres names it inside (udt_name), as people read it.
+pub def short_type(udt: Str) -> Str:
+  match udt:
+    "int4" -> "int"
+    "int8" -> "bigint"
+    "int2" -> "smallint"
+    "float8" -> "double"
+    "float4" -> "real"
+    _ -> if udt.starts_with?("_"): "#{short_type(udt.slice(1, udt.len - 1))}[]" else: udt
+
+# The database's links, then the code's own whose table and column are
+# both there, and the table it refers to (`present` holds "table" and
+# "table.column" keys), and that
+# the database doesn't declare already.
+pub def links(declared: [Link], present: {Str: Bool}) -> [Link]:
+  var out = declared
+  for (t, c, to) in IMPLIED:
+    there = present["#{t}.#{c}"] != None and present[to] != None
+    known = declared.any? { |l| l.from_table == t and l.column == c }
+    out.push(Link(from_table: t, column: c, to_table: to, declared: false)) if there and not known
+  out
+
+# The tables of the mdm schemas, as the database has them now.
+pub def read(db: Db) -> Schema or Error:
+  cols = db.query("""
+    SELECT c.table_schema || '.' || c.table_name AS t, c.column_name AS col, c.udt_name AS udt,
+      c.is_nullable = 'YES' AS nullable
+    FROM information_schema.columns c
+    JOIN information_schema.tables tb ON tb.table_schema = c.table_schema AND tb.table_name = c.table_name
+    WHERE c.table_schema LIKE 'mdm%' AND tb.table_type = 'BASE TABLE'
+    ORDER BY 1, c.ordinal_position
+    """, [])?
+  keys = db.query("""
+    SELECT n.nspname || '.' || cl.relname AS t, a.attname AS col, c.contype::text AS kind,
+      fn.nspname || '.' || fc.relname AS to_t
+    FROM pg_constraint c
+    JOIN pg_class cl ON cl.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = cl.relnamespace
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+    LEFT JOIN pg_class fc ON fc.oid = c.confrelid
+    LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace
+    WHERE c.contype IN ('p', 'f') AND n.nspname LIKE 'mdm%'
+    ORDER BY 1, 2
+    """, [])?
+  var pk: {Str: Bool} = {}
+  var declared: [Link] = []
+  for k in keys:
+    (t, col) = (k.str("t")?, k.str("col")?)
+    if k.str("kind")? == "p":
+      pk["#{t}.#{col}"] = true
+    else:
+      declared.push(Link(from_table: t, column: col, to_table: k.opt_str("to_t")?.or(""), declared: true))
+  var present: {Str: Bool} = {}
+  var order: [Str] = []
+  var by_table: {Str: [Column]} = {}
+  for r in cols:
+    (t, col) = (r.str("t")?, r.str("col")?)
+    present[t] = true
+    present["#{t}.#{col}"] = true
+    c = Column(name: col, kind: short_type(r.str("udt")?), pk: pk["#{t}.#{col}"] != None, nullable: r.bool("nullable")?)
+    order.push(t) if by_table[t] == None
+    by_table[t] = by_table[t].or([]) + [c]
+  tables = order.map { |t| Table(name: t, area: area_of(t), about: about_of(t), columns: by_table[t].or([])) }
+  areas = AREAS.map { |a| a.0 } + (if tables.any? { |t| t.area == "Other" }: ["Other"] else: [])
+  Ok(Schema(areas: areas, tables: tables, links: links(declared, present)))
+
+test "each table has its area, and a table no area lists is Other":
+  assert area_of("mdm.person") == "Records & matching"
+  assert area_of("mdm_auth.audit") == "Sign-in & audit"
+  assert area_of("mdm.something_new") == "Other"
+  assert AREAS.map { |a| a.0 }.contains?("Quality")
+
+test "a column's type reads short":
+  assert short_type("int4") == "int"
+  assert short_type("_text") == "text[]"
+  assert short_type("timestamptz") == "timestamptz"
+
+test "links are the database's own, then those the code keeps, once each":
+  declared = [Link(from_table: "mdm.person", column: "master_id", to_table: "mdm.master", declared: true)]
+  present = {"mdm.person.master_id": true, "mdm.finding.person_id": true, "mdm.person": true, "mdm.master": true}
+  ls = links(declared, present)
+  assert ls == declared + [Link(from_table: "mdm.finding", column: "person_id", to_table: "mdm.person", declared: false)]
+
+test "a link the code keeps is left out when its table or column is gone":
+  assert links([], {"mdm.finding.person_id": true}).empty?
+  assert links([], {"mdm.person": true}).empty?
+
+test "a link counts the table it refers to, whatever its key is called":
+  assert links([], {"mdm.finding.rule": true, "mdm_config.dq_rule": true}) == [Link(from_table: "mdm.finding", column: "rule", to_table: "mdm_config.dq_rule", declared: false)]
+
+test "a link the database declares is not drawn twice":
+  declared = [Link(from_table: "mdm.finding", column: "person_id", to_table: "mdm.person", declared: true)]
+  present = {"mdm.finding.person_id": true, "mdm.person": true}
+  assert links(declared, present).len == 1

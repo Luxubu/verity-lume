@@ -4,9 +4,9 @@ import { cn } from '../lib/utils'
 import { SOURCE_COLORS, ago, dateTime, percent, ruleParts } from '../lib/format'
 import { Tooltip } from './ui/tooltip'
 
-export function Page({ title, subtitle, actions, children }: { title: string; subtitle?: string; actions?: React.ReactNode; children: React.ReactNode }) {
+export function Page({ title, subtitle, actions, wide, children }: { title: string; subtitle?: string; actions?: React.ReactNode; wide?: boolean; children: React.ReactNode }) {
   return (
-    <div className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8 space-y-6">
+    <div className={`mx-auto ${wide ? 'max-w-none' : 'max-w-7xl'} p-4 sm:p-6 lg:p-8 space-y-6`}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-ink">{title}</h1>

@@ -18,6 +18,7 @@ import DataQuality from './pages/DataQuality'
 import Quality from './pages/Quality'
 import Problems from './pages/Problems'
 import Nicknames from './pages/Nicknames'
+import Schema from './pages/Schema'
 import ChangePassword from './pages/ChangePassword'
 import { Page } from './components/bits'
 
@@ -47,6 +48,7 @@ export default function App() {
         <Route path="users" element={<UsersPage />} />
         <Route path="keys" element={<KeysPage />} />
         <Route path="audit" element={<Audit />} />
+        <Route path="schema" element={<Schema />} />
         <Route path="change-password" element={<ChangePassword />} />
         <Route path="*" element={<Page title="Not found" subtitle="There is no page at this address." children={null} />} />
       </Route>

@@ -735,6 +735,15 @@ admin only: a name there shows only that user's rows, and a request for a
 master record or a batch links to it. Each request's log line names who
 asked, as `user`, and where from, as `from`.
 
+**How the data is laid out** is on the Schema page, under Access, to an
+admin only (`GET /api/schema`). It is read from the database each time, so
+it is never behind a migration: each table of the `mdm` schemas, in a
+column for its area, opens to its columns, their types and its key. A line
+joins each column that refers to another table: solid for a foreign key
+the database keeps, dashed for one the app keeps itself (a finding's
+record, a merge's masters, an audit row's user), which `schema.lume` lists.
+A table no area names is shown under Other, so a new one still appears.
+
 ## Running it in earnest
 
 **The database's own tables** — users, sessions, keys, the secret tickets

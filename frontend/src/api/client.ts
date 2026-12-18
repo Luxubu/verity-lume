@@ -564,6 +564,13 @@ export interface ApiKey {
   last_used_ms: number | null
 }
 
+// How the database is laid out (admins only), read from the database itself.
+export interface SchemaColumn { name: string; kind: string; pk: boolean; nullable: boolean }
+export interface SchemaTable { name: string; area: string; about: string; columns: SchemaColumn[] }
+// A column that refers to another table: `declared` when the database keeps it as a foreign key.
+export interface SchemaLink { from_table: string; column: string; to_table: string; declared: boolean }
+export interface Schema { areas: string[]; tables: SchemaTable[]; links: SchemaLink[] }
+
 // A row of the audit: who asked for what, and what they were answered.
 // `user_id` is null for a try at signing in that did not, and `username`
 // then the name tried.
@@ -806,6 +813,7 @@ export const api = {
   keys: () => call<ApiKey[]>('/keys'),
   addKey: (name: string) => post<{ id: number; key: string }>('/keys', { name }),
   removeKey: (id: number) => del(`/keys/${id}`),
+  schema: () => call<Schema>('/schema'),
   audit: (user: string, before: number, limit: number) =>
     call<AuditRow[]>(`/audit?user=${encodeURIComponent(user)}&before=${before}&limit=${limit}`),
   upload: (file: File) => send_file<Upload>('/uploads', file),

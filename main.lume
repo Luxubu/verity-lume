@@ -287,6 +287,19 @@ def pairs_line(what: Str, r: http.Response or Error) -> Str:
     None -> line(what, r)
 def text(j: Json, key: Str) -> Str = j.get(key).and_then { |v| v.str }.or("-")
 
+# The schema's answer, shortly: its areas, how many tables, and its links,
+# the database's own and the code's.
+def schema_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| if x.status == 200: x.json.ok else: None }:
+    Some(j) ->
+      areas = j.get("areas").map { |a| a.items.map { |v| v.str.or("?") }.to_list }.or([]).join(", ")
+      tables = j.get("tables").map { |t| t.items.to_list.len }.or(0)
+      links = j.get("links").map { |l| l.items.to_list }.or([])
+      declared = links.filter { |l| l.get("declared").and_then { |d| d.bool }.or(false) }.len
+      others = j.get("tables").map { |t| t.items.filter { |x| text(x, "area") == "Other" }.to_list.len }.or(0)
+      "#{what}\n  -> areas #{areas}; #{tables} tables, #{others} under Other; #{links.len} links, #{declared} the database's own"
+    None -> line(what, r)
+
 # The quality overview's answer, a line for each part: how things stand, each
 # source, each field with a value or a problem, and the rules that found most.
 def quality_line(what: Str, r: http.Response or Error) -> Str:
@@ -1133,6 +1146,9 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
   seen.push(corrected_line("PUT /api/records/WEB-iris-3, a phone and email right", as_(session, "PUT", "#{api_}/records/WEB-iris-3").with_body(json.show(web_again), "application/json").send))
   seen.push(problems_line("GET /api/quality/problems?q=WEB-iris-3&status=open", as_(session, "GET", "#{api_}/quality/problems?q=WEB-iris-3&status=open").send))
   seen.push(contacts_line("GET /api/masters/<Iris>/contacts, her web record corrected", as_(session, "GET", "#{api_}/masters/#{merged_iris}/contacts").send))
+  # the schema: how the database is laid out, for an admin only
+  seen.push(schema_line("GET /api/schema", as_(session, "GET", "#{api_}/schema").send))
+  seen.push(line("GET /api/schema, the viewer", as_(viewer_sees, "GET", "#{api_}/schema").send))
   # nicknames: rules 3 and 4 count one as the same first name; an admin
   # adds a pair, or switches one off, and a viewer only reads them
   seen.push(pairs_line("GET /api/nicknames?q=bob&limit=2", as_(session, "GET", "#{api_}/nicknames?q=bob&limit=2").send))
