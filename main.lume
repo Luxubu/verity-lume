@@ -288,6 +288,53 @@ def match_line(what: Str, r: http.Response or Error) -> Str:
       "#{what}\n  -> has_ssn #{has}, #{best} matched; found #{rules}; set aside #{aside}"
     None -> line(what, r)
 
+# A record's answer, shortly: what it came to, by which rule.
+def outcome_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| x.json.ok }:
+    Some(j) ->
+      "#{what}\n  -> #{str_of(j, "how", "?")}"
+    None -> line(what, r)
+
+# The reviews that look like twins: each's rule, names and why.
+def twin_reviews_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("reviews") }:
+    Some(rs) ->
+      each = rs.items.map { |v| twin_review(v) }.to_list
+      "#{what}\n  -> #{each.len}: #{each.join("; ")}"
+    None -> line(what, r)
+
+def str_of(j: Json, key: Str, or_: Str) -> Str = j.get(key).and_then { |x| x.str }.or(or_)
+
+def first_name_of(v: Json, side: Str) -> Str = v.get(side).map { |p| str_of(p, "first_name", "?") }.or("?")
+
+def twin_review(v: Json) -> Str =
+  "#{str_of(v, "rule", "?")} #{first_name_of(v, "a")}/#{first_name_of(v, "b")}: #{str_of(v, "twins", "-")}"
+
+def twin_one(t: Json) -> Str =
+  "#{str_of(t, "first_name", "-")} #{str_of(t, "last_name", "-")}: #{str_of(t, "why", "-")}; #{str_of(t, "verdict", "-")} by #{str_of(t, "by", "-")}"
+
+# One tile of the masters' summary.
+def tile_line(what: Str, r: http.Response or Error, key: Str) -> Str:
+  match r.ok.and_then { |x| x.json.ok }:
+    Some(j) -> "#{what}\n  -> #{key} #{num(j, key)}"
+    None -> line(what, r)
+
+# The names on a page of masters.
+def names_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("masters") }:
+    Some(ms) ->
+      each = ms.items.map { |m| str_of(m, "name", "?") }.to_list.sort
+      "#{what}\n  -> #{each.join(", ")}"
+    None -> line(what, r)
+
+# A master's possible twins: each's name, why, and a steward's word, no times.
+def twins_line(what: Str, r: http.Response or Error) -> Str:
+  match r.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("twins") }:
+    Some(ts) ->
+      each = ts.items.map { |t| twin_one(t) }.to_list
+      "#{what}\n  -> #{each.join(" | ")}"
+    None -> line(what, r)
+
 def num(j: Json, key: Str) -> Int = j.get(key).and_then { |v| v.int }.or(0)
 
 # A nickname pair's answer, without the time it changed.
@@ -1241,6 +1288,36 @@ async def client(base: Str, server: http.Server, db: Db, admin_pw: Str, viewer_p
     seen.push(line("POST /api/records, #{first} with SSN …03, the pair off",
       post_as(session, "#{api_}/records", json.obj([("source_object_id", id.to_json), ("ssn", "512-34-6703".to_json)] + record(first, "Okonkwo", "1961-07-08", "", "", "", "")))).slice(0, 200))
   seen.push(line("PUT /api/nicknames/999999", as_(session, "PUT", "#{api_}/nicknames/999999").with_body(json.show(json.obj([("active", true.to_json)])), "application/json").send))
+  # one SSN and birth date, another first name: a steward's, never a merge;
+  # and twins: one birth date, last name and address, two first names
+  ann_rec = json.obj([("source_object_id", "PORTAL-twin-1".to_json), ("ssn", "512-34-6711".to_json)] + record("Ann", "Hale", "2015-03-02", "12 Birch Ln", "Boston", "MA", "02134"))
+  anna_rec = json.obj([("source_object_id", "PORTAL-twin-2".to_json), ("ssn", "512-34-6711".to_json)] + record("Anna", "Hale", "2015-03-02", "12 Birch Ln", "Boston", "MA", "02134"))
+  ann_got = post_as(session, "#{api_}/records", ann_rec)
+  seen.push(outcome_line("POST /api/records, Ann Hale", ann_got))
+  anna_got = post_as(session, "#{api_}/records", anna_rec)
+  seen.push(outcome_line("POST /api/records, Anna Hale with Ann's SSN and birth date", anna_got))
+  ann = ann_got.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("master") }.and_then { |v| v.int }.or(0)
+  for id, first, ssn_ in [("PORTAL-twin-3", "Eric", "512-34-6712"), ("PORTAL-twin-4", "Erik", "512-34-6713")]:
+    seen.push(outcome_line("POST /api/records, #{first} Ward",
+      post_as(session, "#{api_}/records", json.obj([("source_object_id", id.to_json), ("ssn", ssn_.to_json)] + record(first, "Ward", "2016-09-14", "40 Elm St", "Boston", "MA", "02134")))))
+  eric = first_id(as_(session, "GET", "#{api_}/masters?q=Eric%20Ward").send, "masters", "id")
+  erik = first_id(as_(session, "GET", "#{api_}/masters?q=Erik%20Ward").send, "masters", "id")
+  twin_reviews = as_(session, "GET", "#{api_}/reviews?twins=true").send
+  seen.push(twin_reviews_line("GET /api/reviews?twins=true", twin_reviews))
+  seen.push(tile_line("GET /api/masters/summary, possible twins", as_(session, "GET", "#{api_}/masters/summary").send, "twins"))
+  seen.push(names_line("GET /api/masters?filter=twins&q=Ward", as_(session, "GET", "#{api_}/masters?filter=twins&q=Ward").send))
+  seen.push(twins_line("GET /api/masters/<Eric>/twins", as_(session, "GET", "#{api_}/masters/#{eric}/twins").send))
+  said = json.obj([("verdict", "twins".to_json), ("note", "the mother says so".to_json)])
+  seen.push(line("POST /api/masters/<Eric>/twins/<Erik>, the viewer", post_as(viewer_sees, "#{api_}/masters/#{eric}/twins/#{erik}", said)))
+  seen.push(line("POST /api/masters/<Eric>/twins/<Eric>", post_as(session, "#{api_}/masters/#{eric}/twins/#{eric}", said)))
+  seen.push(line("POST /api/masters/<Eric>/twins/<Erik>, a verdict no one knows", post_as(session, "#{api_}/masters/#{eric}/twins/#{erik}", json.obj([("verdict", "cousins".to_json)]))))
+  seen.push(twins_line("POST /api/masters/<Eric>/twins/<Erik>, twins", post_as(session, "#{api_}/masters/#{eric}/twins/#{erik}", said)))
+  seen.push(tile_line("GET /api/masters/summary, possible twins, Eric and Erik decided", as_(session, "GET", "#{api_}/masters/summary").send, "twins"))
+  hale_review = twin_reviews.ok.and_then { |x| x.json.ok }.and_then { |j| j.get("reviews") }
+    .and_then { |rs| rs.items.find { |r| r.get("a").map { |a| str_of(a, "id", "") } == Some("PORTAL-twin-1") or r.get("b").map { |a| str_of(a, "id", "") } == Some("PORTAL-twin-1") } }
+    .and_then { |r| r.get("id") }.and_then { |v| v.int }.or(0)
+  seen.push(line("POST /api/reviews/<Ann and Anna>, separate", post_as(session, "#{api_}/reviews/#{hale_review}", json.obj([("decision", "separate".to_json)]))).slice(0, 120))
+  seen.push(twins_line("GET /api/masters/<Ann>/twins, kept apart", as_(session, "GET", "#{api_}/masters/#{ann}/twins").send))
   for path in ["/", "/masters/1", "/reviews", "/audit", "/merges"]:
     page = http.get("#{base}#{path}")
     seen.push("GET #{path}\n  -> #{page.map { |p| "#{p.status} #{p.header("content-type").or("")}" }.or("no answer")}")

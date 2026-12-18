@@ -44,6 +44,11 @@ pub struct Part:
   weight: Float
   # a nickname counts as the same value (a first name's, rules 3 and 4)
   nicknames: Bool
+  # the rule merges on its own only when the two are the same; a pair it
+  # matches with them close but not the same goes to a steward, with `_NAME`
+  # after its code: twins, or a child entered with a parent's SSN, share an
+  # id and a birth date (rules 3 and 4's first name)
+  same_to_merge: Bool
 
 pub struct Rule:
   code: Str
@@ -51,11 +56,11 @@ pub struct Rule:
   min_score: Float
   parts: [Part]
 
-def exact(f: Field, w: Float) -> Part = Part(field: f, matcher: Matcher.Exact, weight: w, nicknames: false)
-def fuzzy_part(f: Field, m: Matcher, w: Float) -> Part = Part(field: f, matcher: m, weight: w, nicknames: false)
+def exact(f: Field, w: Float) -> Part = Part(field: f, matcher: Matcher.Exact, weight: w, nicknames: false, same_to_merge: false)
+def fuzzy_part(f: Field, m: Matcher, w: Float) -> Part = Part(field: f, matcher: m, weight: w, nicknames: false, same_to_merge: false)
 
 # A first name, fuzzy, where a nickname counts as the same name.
-def first_or_nickname(w: Float) -> Part = Part(field: Field.FirstName, matcher: Matcher.Typical, weight: w, nicknames: true)
+def first_or_nickname(w: Float) -> Part = Part(field: Field.FirstName, matcher: Matcher.Typical, weight: w, nicknames: true, same_to_merge: true)
 
 # How alike a nickname and its name count: below an exact name (1.0) and a
 # long name's typo, above what rule 3 or 4 needs of its first name (0.86).
@@ -116,6 +121,7 @@ pub struct Seen:
   first_same: Bool   # the two begin with the same letter (a fuzzy field's)
   sounds_same: Bool  # in one phonetic bucket (fuzzy.bucket_key), for a matcher
   nickname: Bool     # a first name and one it goes by (nickname.lume)
+  folded_same: Bool  # the same but for accents: "José" and "Jose"
 
 # How a record's fuzzy fields sound, worked out once for a record and not
 # for each pair it is in: the phonetic bucket a bulk merge asks of a fuzzy
@@ -173,13 +179,13 @@ def seen_of(x: Str?, y: Str?, fuzzy_field: Bool, sounds_same: Bool, n: Nicknames
       match y:
         Some(bv) ->
           if av == bv:
-            Seen(there: true, distance: 0, longest: 0, first_same: true, sounds_same: sounds_same, nickname: false)
+            Seen(there: true, distance: 0, longest: 0, first_same: true, sounds_same: sounds_same, nickname: false, folded_same: true)
           elif fuzzy_field:
             Seen(there: true, distance: fuzzy.levenshtein_within(av, bv, fuzzy.FAR), longest: av.len.max(bv.len),
               first_same: fuzzy.first_lower(av) == fuzzy.first_lower(bv), sounds_same: sounds_same,
-              nickname: n.map { |v| v.links(av, bv) }.or(false))
+              nickname: n.map { |v| v.links(av, bv) }.or(false), folded_same: fuzzy.fold(av) == fuzzy.fold(bv))
           else:
-            Seen(there: true, distance: 1, longest: 0, first_same: false, sounds_same: false, nickname: false)
+            Seen(there: true, distance: 1, longest: 0, first_same: false, sounds_same: false, nickname: false, folded_same: false)
         None -> NOT_THERE
     None -> NOT_THERE
 
@@ -190,11 +196,11 @@ def address_seen(x: Str?, y: Str?, sounds_same: Bool) -> Seen:
       match y:
         Some(bv) ->
           (d, longest, first_same) = postal.compare(av, bv)
-          Seen(there: true, distance: d, longest: if d == 0: 0 else: longest, first_same: first_same, sounds_same: sounds_same, nickname: false)
+          Seen(there: true, distance: d, longest: if d == 0: 0 else: longest, first_same: first_same, sounds_same: sounds_same, nickname: false, folded_same: false)
         None -> NOT_THERE
     None -> NOT_THERE
 
-NOT_THERE = Seen(there: false, distance: 0, longest: 0, first_same: false, sounds_same: false, nickname: false)
+NOT_THERE = Seen(there: false, distance: 0, longest: 0, first_same: false, sounds_same: false, nickname: false, folded_same: false)
 
 # A nickname counts only when the two have the same last name, both given:
 # a placeholder SSN shared by thousands, with one birth date, would
@@ -228,6 +234,8 @@ pub def compare_with(a: Person, b: Person, n: Nicknames) -> Comparison = compare
 pub def compare(a: Person, b: Person) -> Comparison = compare_with(a, b, nickname.none())
 
 def similarity_of(s: Seen, p: Part) -> Float:
+  # a name that differs only by its accents is the same name
+  return 1.0 if p.same_to_merge and s.folded_same
   alike = fuzzy.similarity_at(s.distance, s.first_same, s.longest, p.matcher)
   if p.nicknames and s.nickname: alike.max(NICKNAME) else: alike
 
@@ -240,7 +248,17 @@ pub def score_compared(c: Comparison, rule: Rule) -> Pass?:
     return None if not s.there
     total += p.weight * similarity_of(s, p)
   matched = total >= rule.min_score
+  if matched and rule.auto_merge and not same_enough(c, rule):
+    return Some(Pass(rule: "#{rule.code}#{NAME}", score: total, matched: true, auto_merge: false))
   Some(Pass(rule: rule.code, score: total, matched: matched, auto_merge: matched and rule.auto_merge))
+
+# What follows the code of a pair a rule matched, but must not merge alone:
+# a field it wants the same to merge (`same_to_merge`) is only close.
+pub NAME = "_NAME"
+
+# Whether every field a rule wants the same to merge is the same.
+def same_enough(c: Comparison, rule: Rule) -> Bool =
+  rule.parts.all? { |p| not p.same_to_merge or c.of(p.field).folded_same }
 
 pub def score(a: Person, b: Person, rule: Rule) -> Pass? = score_compared(compare(a, b), rule)
 
@@ -309,7 +327,7 @@ def joins(c: Comparison, rule: Rule) -> Bool:
     nick = p.nicknames and s.nickname
     return false if not s.there or not (nick or fuzzy.passes_at(s.distance, s.first_same, p.matcher))
     return false if p.matcher != Matcher.Exact and not s.sounds_same and s.distance != 0 and not nick
-  true
+  same_enough(c, rule)
 
 # The verdict on a pair of many records, as a load or a batch asks it: the
 # first rule that may merge and joins them, whatever it scores them and
@@ -386,14 +404,14 @@ test "the same person matches every rule; the anchored ones merge alone":
 test "with no SSN, the SSN rules cannot judge":
   assert score(john("02134"), john("02134"), rule("SOW_03")!) == None
 
-test "an MBI and a birth date, with a typo in the first name, merge by rule 4":
+test "an MBI and a birth date, with a typo in the first name, are rule 4's for a steward":
   ids = person.ids_of(" 1eg4te5mk73 ", "", "", "", "", "")
   a = person.with_ids(person.from_source("A", "Margaret", "Okoro", "1950-03-04", "", "", "", ""), ids)
   b = person.with_ids(person.from_source("B", "Margret", "Okafor", "1950-03-04", "", "", "", ""), person.ids_of("1EG4TE5MK73", "", "", "", "", ""))
   assert a.ids.mbi == Some("1EG4TE5MK73")
   assert a.block_keys.contains?("MBI:1EG4TE5MK73")
   p = best(a, b).or_error("no score")!
-  assert p.rule == "SOW_04_FUZZY_FIRST_DOB_MBI" and p.auto_merge
+  assert p.rule == "SOW_04_FUZZY_FIRST_DOB_MBI_NAME" and p.matched and not p.auto_merge
 
 test "a HICN, a first name and a birth date merge by rule 11":
   a = person.with_ids(person.from_source("A", "Walter", "Reyes", "1948-07-01", "", "", "", ""), person.ids_of("", "123456789A", "", "", "", ""))
@@ -424,9 +442,9 @@ test "another MBI is no merge":
   b = person.with_ids(person.from_source("B", "Margaret", "Okoro", "1950-03-04", "", "", "", ""), person.ids_of("2EG4TE5MK73", "", "", "", "", ""))
   assert best(a, b).map { |p| p.matched } == Some(false)
 
-test "a typo in the first name, with the SSN, merges by rule 3":
+test "a typo in the first name, with the SSN, is rule 3's but a steward's to merge":
   p = best(johnny("123-45-6789", "Jonathan"), johnny("123-45-6789", "Johnathan")).or_error("no score")!
-  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN" and p.auto_merge
+  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN_NAME" and p.matched and not p.auto_merge
 
 # Rule 3's first name weighs 0.34 of a 0.95 minimum, so its similarity must
 # be 0.86 or more: one letter wrong in seven. "Jon" for "John" is 0.75, and
@@ -435,18 +453,18 @@ test "in a short name, one typo is too many for rule 3":
   p = best(johnny("123-45-6789", "John"), johnny("123-45-6789", "Jon")).or_error("no score")!
   assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN_NEAR" and not p.auto_merge
 
-test "in bulk, a short name's typo merges by rule 3, as Verity clusters it":
+test "in bulk, a short name's typo with the SSN goes to a steward, as alone":
   p = bulk(johnny("123-45-6789", "John"), johnny("123-45-6789", "Jon")).or_error("no score")!
-  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN" and p.matched and p.auto_merge
+  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN_NEAR" and p.matched and not p.auto_merge
   assert p.score.decimals(3) == "0.915"
 
 # Near enough to score 0.95, but the names do not sound alike: Verity's
 # bulk clustering never compares them, and its review sees them by the score.
 test "in bulk, another phonetic bucket is a steward's":
   (a, b) = (johnny("123-45-6789", "Michelle"), johnny("123-45-6789", "Nichelle"))
-  assert best(a, b).map { |p| p.auto_merge } == Some(true)
+  assert best(a, b).map { |p| (p.rule, p.auto_merge) } == Some(("SOW_03_FUZZY_FIRST_DOB_SSN_NAME", false))
   p = bulk(a, b).or_error("no score")!
-  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN" and p.matched and not p.auto_merge
+  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN_NAME" and p.matched and not p.auto_merge
 
 # An initial, or a name in Chinese characters, has no phonetic bucket. Two
 # that are the same still join under a fuzzy rule, as they join under an
@@ -460,9 +478,9 @@ test "in bulk, the same first name joins a fuzzy rule though it has no sound":
   assert not joins(compare(a, c), rule("SOW_03")!)
 
 # Sounding "José" stopped the load, or the request, it came in.
-test "in bulk, an accented first name merges with its plain spelling, as a typo does":
-  p = bulk(johnny("123-45-6789", "José"), johnny("123-45-6789", "Jose")).or_error("no score")!
-  assert p.rule == "SOW_03_FUZZY_FIRST_DOB_SSN" and p.matched and p.auto_merge
+test "an accented first name is the same name as its plain spelling, and merges, alone and in bulk":
+  for how, p in [("alone", best(johnny("123-45-6789", "José"), johnny("123-45-6789", "Jose"))), ("in bulk", bulk(johnny("123-45-6789", "José"), johnny("123-45-6789", "Jose")))]:
+    assert (how, p.map { |v| (v.rule, v.matched, v.auto_merge) }) == (how, Some(("SOW_03_FUZZY_FIRST_DOB_SSN", true, true)))
   assert sound(johnny("", "Zoë")).first_name == sound(johnny("", "Zoe")).first_name
 
 test "in bulk, a name too far is no merge; another SSN is merged by the address":
@@ -532,7 +550,7 @@ test "a pair each retired rule matched comes to what it did, by the rule kept":
     ("8", person.with_ids(john(""), four), person.with_ids(john(""), four), "merge", "SOW_09"),
     ("12", mbi_named("A", "Margaret", "Okoro"), mbi_named("B", "Margaret", "Okafor"), "merge", "SOW_04"),
     ("12, a name with no sound", mbi_named("A", "李", "Okoro"), mbi_named("B", "李", "Okafor"), "merge", "SOW_04"),
-    ("13", mbi_named("A", "Margaret", "Okoro"), mbi_named("B", "Margret", "Okafor"), "merge", "SOW_04"),
+    ("13, now a steward's: one MBI, another first name", mbi_named("A", "Margaret", "Okoro"), mbi_named("B", "Margret", "Okafor"), "review", "SOW_04"),
     ("14", john("02134"), lee, "merge", "SOW_06"),
   ]
   for was, a, b, comes_to, by in cases:
@@ -550,17 +568,17 @@ test "another birth date, with one address, is no match now rule 16 is gone":
 # A few pairs of the list (data/nicknames), as tests read them.
 def nicks -> nickname.Nicknames = nickname.of([("robert", "bob"), ("william", "bill"), ("thomas", "tom"), ("john", "johnny")])
 
-test "Bob and Robert, with one SSN and birth date, merge by rule 3, alone and in bulk":
+test "Bob and Robert, with one SSN and birth date, are rule 3's for a steward, alone and in bulk":
   (a, b) = (johnny("123-45-6789", "Robert"), johnny("123-45-6789", "Bob"))
   for how, p in [("alone", best_with(a, b, nicks())), ("in bulk", bulk_with(a, b, nicks()))]:
-    assert (how, p.map { |v| (v.rule, v.auto_merge) }) == (how, Some(("SOW_03_FUZZY_FIRST_DOB_SSN", true)))
+    assert (how, p.map { |v| (v.rule, v.auto_merge) }) == (how, Some(("SOW_03_FUZZY_FIRST_DOB_SSN_NAME", false)))
   # a nickname is 0.90 alike: below a typo's best, above rule 3's minimum
   assert best_with(a, b, nicks()).map { |v| v.score.decimals(3) } == Some("0.966")
 
-test "Bill and William, with one MBI and birth date, merge by rule 4":
+test "Bill and William, with one MBI and birth date, are rule 4's for a steward":
   (a, b) = (mbi_named("A", "William", "Okoro"), mbi_named("B", "Bill", "Okoro"))
   for how, p in [("alone", best_with(a, b, nicks())), ("in bulk", bulk_with(a, b, nicks()))]:
-    assert (how, p.map { |v| (v.rule, v.auto_merge) }) == (how, Some(("SOW_04_FUZZY_FIRST_DOB_MBI", true)))
+    assert (how, p.map { |v| (v.rule, v.auto_merge) }) == (how, Some(("SOW_04_FUZZY_FIRST_DOB_MBI_NAME", false)))
 
 test "a nickname counts only with the same last name":
   # Jerry Lane and Gerald Moss with one (placeholder) SSN and birth date
@@ -572,7 +590,7 @@ test "a nickname counts only with the same last name":
     for how, p in [("alone", best_with(a, b, n)), ("in bulk", bulk_with(a, b, n))]:
       assert (how, last, p.map { |v| v.auto_merge }.or(false)) == (how, last, false)
   same = person.with_ssn("C", "123-45-6789", "Gerald", "Lane", "1990-05-01", "", "", "", "")
-  assert best_with(a, same, n).map { |v| (v.rule.slice(0, 6), v.auto_merge) } == Some(("SOW_03", true))
+  assert best_with(a, same, n).map { |v| (v.rule, v.auto_merge) } == Some(("SOW_03_FUZZY_FIRST_DOB_SSN_NAME", false))
 
 test "with no nickname listed, Bob and Robert are two people":
   (a, b) = (johnny("123-45-6789", "Robert"), johnny("123-45-6789", "Bob"))
@@ -587,6 +605,26 @@ test "a nickname is for rules 3 and 4 alone: an address does not merge Tom and T
   for r in RULES:
     for part in r.parts:
       assert part.nicknames == (part.field == Field.FirstName and ["SOW_03", "SOW_04"].contains?(r.code.slice(0, 6)))
+
+# Twins, or a child entered with a parent's SSN, share an SSN (or an MBI)
+# and a birth date, and their first names may be close: Ann and Anna, Eric
+# and Erik. Rules 3 and 4 merge on their own only an identical first name;
+# another goes to a steward, alone and in bulk, with `_NAME` after the code.
+test "one SSN and birth date with another first name is a steward's, alone and in bulk":
+  for x, y in [("Ann", "Anna"), ("Eric", "Erik"), ("Thomas", "Tom"), ("Lindsay", "Lindsey")]:
+    (a, b) = (johnny("123-45-6789", x), johnny("123-45-6789", y))
+    for how, p in [("alone", best_with(a, b, nicks())), ("in bulk", bulk_with(a, b, nicks()))]:
+      assert (x, how, outcome(p), p.map { |v| v.rule.slice(0, 6) }) == (x, how, "review", Some("SOW_03"))
+  # the same first name, however it was written, still merges
+  for how, p in [("alone", best(johnny("123-45-6789", "ANN"), johnny("123-45-6789", "ann"))), ("in bulk", bulk(johnny("123-45-6789", "Ann"), johnny("123-45-6789", "Ann")))]:
+    assert (how, p.map { |v| (v.rule, v.auto_merge) }) == (how, Some(("SOW_03_FUZZY_FIRST_DOB_SSN", true)))
+
+test "one MBI and birth date with another first name is a steward's too":
+  (a, b) = (mbi_named("A", "Eric", "Okoro"), mbi_named("B", "Erik", "Okoro"))
+  for how, p in [("alone", best(a, b)), ("in bulk", bulk(a, b))]:
+    assert (how, outcome(p), p.map { |v| v.rule.slice(0, 6) }) == (how, "review", Some("SOW_04"))
+  same = mbi_named("C", "Eric", "Okoro")
+  assert best(a, same).map { |v| (v.rule, v.auto_merge) } == Some(("SOW_04_FUZZY_FIRST_DOB_MBI", true))
 
 test "rule 16 is retired":
   match rule("SOW_16"):

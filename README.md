@@ -104,8 +104,8 @@ Eight of the sixteen SOW rules are here, with their SOW numbers and codes
 
 | rule | wants | |
 |---|---|---|
-| 3 | an SSN, a birth date, and a first name the same, close, or a nickname of it (with one last name) | merge |
-| 4 | an MBI, a birth date, and a first name the same, close, or a nickname of it (with one last name) | merge |
+| 3 | an SSN, a birth date, and a first name the same, close, or a nickname of it (with one last name) | merge with the same first name; a steward otherwise |
+| 4 | an MBI, a birth date, and a first name the same, close, or a nickname of it (with one last name) | merge with the same first name; a steward otherwise |
 | 9 | a carrier's four ids, a birth date and a first name | merge |
 | 10 | a carrier and a member id, a birth date and both names | merge |
 | 11 | a HICN, a birth date and a first name | merge |
@@ -139,7 +139,7 @@ Rules 6 and 7 merge, as the SOW says; before, they went to a
 steward, as Verity's did. An address is the weakest of what they rest on —
 a household shares one — so two people with one first name and birth date
 at one address are merged, even with two SSNs; Verity's twin and
-same-source checks are not here. Merges from before keep the codes of the
+same-source checks are not here (twins are shown to a steward, below). Merges from before keep the codes of the
 rules that made them, and reviews a rule 6 or 7 opened before stay open
 for a steward.
 
@@ -154,7 +154,7 @@ A member who is Robert to the plan may be Bob to the clinic. Rules 3 and 4,
 which rest on an SSN or an MBI, count a first name and its nickname as the
 same name (a similarity of 0.90, just under one typo) when the two records
 have the same last name: Bob Hale and Robert Hale with one SSN and birth
-date score 0.966 and merge, alone or in a load. With two last names, or one
+date score 0.966, and match; a steward decides them (next section). With two last names, or one
 missing, a nickname counts for nothing: a placeholder SSN shared by
 thousands, with one birth date, would otherwise join Jerry Lane and
 Gerald Moss. No other rule uses nicknames — an address and a nickname are too
@@ -178,6 +178,38 @@ change is in the audit. A change counts for records matched after it;
 nothing already merged is matched again. In the review queue, a pair whose
 first names the table links shows **Nickname** — "Bob is short for
 Robert" — in place of a red *Differs*.
+
+## One SSN, two first names, and twins
+
+Twins share a birth date, a last name and a home, and often a phone, an
+email and a plan account; and a child may be enrolled on a parent's SSN.
+So rules 3 and 4 merge on their own only when the first names are the same
+(case, accents and punctuation aside). A pair they match with another first
+name — a nickname, a spelling, a typo — goes to a steward instead, under
+the rule's code with `_NAME` (`SOW_03_FUZZY_FIRST_DOB_SSN_NAME`), and the
+review queue says **Same SSN, different first name**. If another rule that
+merges matches the pair too, as rule 10 with a member id and both names,
+that rule decides. Merges from before stay as they are.
+
+Two people **look like twins** when they are in two masters, with one birth
+date and last name, two first names, and one of: the same address and ZIP,
+the same phone, the same email, or the same carrier and account. Matching
+never merges anyone for it or keeps anyone apart for it; it is for a
+steward to see:
+
+- the review queue marks such a pair **Possible twins**, with why, and
+  **Possible twins** shows only those (`GET /api/reviews?twins=true`);
+- a person's page says "May have a twin", with a link to the other and,
+  for a steward, **Twins** and **Not twins**
+  (`GET /api/masters/<id>/twins`; `POST /api/masters/<id>/twins/<other>`
+  with `verdict`, `twins` or `not twins`, and a `note`);
+- **Possible twins** on Master records counts and lists those no steward
+  has decided (`filter=twins`).
+
+A steward's word is kept in `mdm.twin_check`, with who and when; the
+latest counts. Keeping apart a review whose pair looks like twins records
+"twins" by itself. A master is never joined to another by a later record,
+so twins kept apart stay apart.
 
 ## Addresses in the USPS's standard form
 

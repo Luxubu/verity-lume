@@ -106,7 +106,7 @@ export interface ListedMaster extends Master {
   sources: { source: string; records: number }[]
 }
 
-export type MasterFilter = '' | 'several' | 'problems' | 'review'
+export type MasterFilter = '' | 'several' | 'problems' | 'review' | 'twins'
 export type MasterSort = 'records' | 'newest' | 'name' | 'born'
 
 export interface MasterFind {
@@ -131,6 +131,8 @@ export interface MasterTiles {
   several: number
   problems: number
   review: number
+  // people who look like another's twin, and no steward has said
+  twins: number
 }
 
 export interface Count {
@@ -469,6 +471,26 @@ export interface Review {
   // a pair found after a steward corrected a record, or accepted a problem
   // and gave an id back: never merged by a rule
   after_change: 'correction' | 'accepted' | null
+  // why the two look like twins (one birth date and last name, a household
+  // in common, two first names), or null; and a steward's word on it
+  twins: string | null
+  twin_verdict: TwinVerdict | null
+}
+
+export type TwinVerdict = 'twins' | 'not twins'
+
+// another master whose person looks like this one's twin, or that a
+// steward said is
+export interface Twin {
+  master: number
+  first_name: string | null
+  last_name: string | null
+  dob: string | null
+  why: string
+  verdict: TwinVerdict | null
+  by: string | null
+  note: string | null
+  at: number | null
 }
 
 export type ReviewOrder = 'likeliest' | 'unlikeliest'
@@ -788,8 +810,11 @@ export const api = {
   unmerge: (id: number, what: { record: string } | { event: number }, reason: string) => post<{ event: number; master: number; how: string }>(`/masters/${id}/unmerge`, { ...what, reason }),
   undo: (event: number, reason: string) => post<{ event: number; master: number; how: string }>(`/merges/${event}/undo`, { reason }),
   person: (id: string) => call<Person>(`/people/${encodeURIComponent(id)}`),
-  reviews: (limit: number, offset: number, order: ReviewOrder = 'likeliest') =>
-    call<{ total: number; reviews: Review[] }>(`/reviews?limit=${limit}&offset=${offset}&order=${order}`),
+  reviews: (limit: number, offset: number, order: ReviewOrder = 'likeliest', twins = false) =>
+    call<{ total: number; reviews: Review[] }>(`/reviews?limit=${limit}&offset=${offset}&order=${order}${twins ? '&twins=true' : ''}`),
+  twins: (master: number) => call<{ twins: Twin[] }>(`/masters/${master}/twins`),
+  sayTwins: (master: number, other: number, verdict: TwinVerdict, note: string) =>
+    post<{ twins: Twin[] }>(`/masters/${master}/twins/${other}`, { verdict, note: note.trim() || null }),
   merge: (review: number, reason: string) => post<{ result: string }>(`/reviews/${review}`, { decision: 'merge', reason }),
   keepApart: (review: number) => post<{ result: string }>(`/reviews/${review}`, { decision: 'separate' }),
   history: (limit = 100) => call<Decided[]>(`/history?limit=${limit}`),

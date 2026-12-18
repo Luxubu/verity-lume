@@ -16,6 +16,7 @@ import person
 import store
 import store.Master
 import findings
+import twins
 
 # What a search is read as: each a way a master may be found, `None` for
 # one it cannot be; `said` tells the page what it was read as, empty for
@@ -70,6 +71,9 @@ pub enum Only:
   Problems
   # a pair of its with another master waiting for a steward
   Waiting
+  # a record of its looks like a twin of another master's, and no steward
+  # has said yet whether they are (twins.lume)
+  Twins
 
 pub def only_of(s: Str?) -> Only or Error:
   match s.or(""):
@@ -77,7 +81,8 @@ pub def only_of(s: Str?) -> Only or Error:
     "several" -> Ok(Only.Several)
     "problems" -> Ok(Only.Problems)
     "review" -> Ok(Only.Waiting)
-    other -> Error("`#{other}` is not a filter: they are all, several, problems and review")
+    "twins" -> Ok(Only.Twins)
+    other -> Error("`#{other}` is not a filter: they are all, several, problems, review and twins")
 
 pub enum Sort:
   MostRecords
@@ -107,12 +112,19 @@ PROBLEMS = "EXISTS (SELECT 1 FROM mdm.finding f JOIN mdm.person p ON p.id = f.pe
 WAITING = """EXISTS (SELECT 1 FROM mdm.review r JOIN mdm.person pa ON pa.id = r.a JOIN mdm.person pb ON pb.id = r.b
   WHERE r.state = 'open' AND pa.master_id <> pb.master_id AND (pa.master_id = m.id OR pb.master_id = m.id))"""
 
+TWIN_PAIR = twins.pair_sql("x", "y")
+TWIN_DECIDED = twins.decided_sql("x", "y")
+TWINS = """EXISTS (SELECT 1 FROM mdm.person x JOIN mdm.person y ON #{TWIN_PAIR}
+  JOIN mdm.master o ON o.id = y.master_id AND o.state = 'active'
+  WHERE x.master_id = m.id AND NOT #{TWIN_DECIDED})"""
+
 def only_sql(o: Only) -> Str =
   match o:
     All -> "true"
     Several -> SEVERAL
     Problems -> PROBLEMS
     Waiting -> WAITING
+    Twins -> TWINS
 
 # a master found by the search: $1 everything, $2 a number, $3 a name's
 # pattern, $4 a birth date, $5 an id, $6 an id without its dashes, $7 an
@@ -160,17 +172,19 @@ pub struct Tiles:
   several: Int
   problems: Int
   waiting: Int
+  twin_like: Int
 
   def to_json -> Json =
-    json.obj([("all", all.to_json), ("several", several.to_json), ("problems", problems.to_json), ("review", waiting.to_json)])
+    json.obj([("all", all.to_json), ("several", several.to_json), ("problems", problems.to_json), ("review", waiting.to_json), ("twins", twin_like.to_json)])
 
 pub def tiles(db: Db) -> Tiles or Error:
   r = db.query_one("""
     SELECT count(*)::int AS all_, count(*) FILTER (WHERE #{SEVERAL})::int AS several,
-      count(*) FILTER (WHERE #{PROBLEMS})::int AS problems, count(*) FILTER (WHERE #{WAITING})::int AS waiting
+      count(*) FILTER (WHERE #{PROBLEMS})::int AS problems, count(*) FILTER (WHERE #{WAITING})::int AS waiting,
+      count(*) FILTER (WHERE #{TWINS})::int AS twins
     FROM mdm.master m WHERE m.state = 'active'
     """, [])?
-  Ok(Tiles(all: r.int("all_")?, several: r.int("several")?, problems: r.int("problems")?, waiting: r.int("waiting")?))
+  Ok(Tiles(all: r.int("all_")?, several: r.int("several")?, problems: r.int("problems")?, waiting: r.int("waiting")?, twin_like: r.int("twins")?))
 
 test "nothing looked for finds everything":
   l = look("  ", "salt")

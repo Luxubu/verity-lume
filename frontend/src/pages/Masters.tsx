@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ArrowDown, ChevronLeft, ChevronRight, ChevronsUpDown, Download, Eye, GitCompareArrows, History as HistoryIcon, Layers, Network, Search, ShieldCheck, Users, X } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ChevronLeft, ChevronRight, ChevronsUpDown, Download, Eye, GitCompareArrows, History as HistoryIcon, Layers, Network, Search, ShieldCheck, Users, UsersRound, X } from 'lucide-react'
 import { api, type ListedMaster, type MasterFilter, type MasterSort } from '../api/client'
 import { Card } from '../components/ui/card'
 import { Input } from '../components/ui/input'
@@ -231,7 +231,7 @@ export default function Masters() {
         </a>
       }
     >
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Tile label="All people" hint="Every master record" value={tiles.data?.all} icon={<Users className="h-5 w-5" />} tone="bg-brand-50 text-brand-600"
           on={filter === ''} sticky onClick={() => set({ filter: '' })} />
         <Tile label="From several sources" hint="Records joined from 2+ sources" value={tiles.data?.several} icon={<Layers className="h-5 w-5" />}
@@ -240,6 +240,8 @@ export default function Masters() {
           tone="bg-amber-50 text-amber-600" on={filter === 'problems'} onClick={() => toggle('problems')} />
         <Tile label="Waiting for review" hint="A pair in the Review queue" value={tiles.data?.review} icon={<GitCompareArrows className="h-5 w-5" />}
           tone="bg-sky-50 text-sky-600" on={filter === 'review'} onClick={() => toggle('review')} />
+        <Tile label="Possible twins" hint="One birth date, last name and household; no steward has said" value={tiles.data?.twins} icon={<UsersRound className="h-5 w-5" />}
+          tone="bg-violet-50 text-violet-600" on={filter === 'twins'} onClick={() => toggle('twins')} />
       </div>
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">

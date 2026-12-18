@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, BookA, Check, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, EqualApproximately, Keyboard, Split } from 'lucide-react'
-import { api, type Evidence, type Person, type Review, type ReviewOrder } from '../api/client'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, BookA, Check, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleX, EqualApproximately, IdCard, Keyboard, Split, UsersRound } from 'lucide-react'
+import { api, type Evidence, type Person, type Review, type ReviewOrder, type TwinVerdict } from '../api/client'
 import { ConfirmReason, type Side as MergeSide } from '../components/ConfirmReason'
 import { Card } from '../components/ui/card'
 import { Button } from '../components/ui/button'
@@ -186,6 +186,15 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
               {r.after_change === 'correction' ? 'Matched after a correction' : 'Matched after a problem was accepted'}
             </span>
           )}
+          {r.rule.endsWith('_NAME') && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800"
+              title="An SSN or MBI and a birth date alone merge only with the same first name. Twins, or a child on a parent's SSN, can share them."
+            >
+              <IdCard className="h-3.5 w-3.5" /> Same {r.rule.startsWith('SOW_04') ? 'MBI' : 'SSN'}, different first name
+            </span>
+          )}
+          {r.twins && <TwinBadge why={r.twins} verdict={r.twin_verdict} />}
         </div>
         <span className="text-xs text-ink-muted">
           {fullName(r.a.first_name, r.a.last_name)} · review #{r.id}
@@ -235,6 +244,22 @@ function ReviewCard({ r, active, onDecide, busy }: { r: Review; active: boolean;
 }
 
 // What each mark means, once, above the queue.
+// two records that look like twins: why, and a steward's word if there is one
+function TwinBadge({ why, verdict }: { why: string; verdict: TwinVerdict | null }) {
+  const word = verdict === 'twins' ? 'Twins' : verdict === 'not twins' ? 'Not twins' : 'Possible twins'
+  return (
+    <Tooltip content={<span className="block max-w-xs">{why}{verdict ? `. A steward said: ${verdict}.` : '. Check before merging: twins share a birth date, a last name and a home.'}</span>}>
+      <span
+        tabIndex={0}
+        className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium',
+          verdict === 'not twins' ? 'bg-surface-subtle text-ink-secondary' : 'bg-violet-50 text-violet-700')}
+      >
+        <UsersRound className="h-3.5 w-3.5" /> {word}
+      </span>
+    </Tooltip>
+  )
+}
+
 function Legend() {
   const shown: Verdict[] = ['same', 'close', 'nickname', 'different', 'one-missing']
   return (
@@ -265,6 +290,7 @@ const sideOf = (p: Person, master: number): MergeSide => ({
 export default function Reviews() {
   const [pageNo, setPageNo] = useState(1)
   const [order, setOrder] = useState<ReviewOrder>('likeliest')
+  const [twinsOnly, setTwinsOnly] = useState(false)
   const [active, setActive] = useState(0)
   // the review a merge is being confirmed for
   const [asking, setAsking] = useState<Review | null>(null)
@@ -272,8 +298,8 @@ export default function Reviews() {
   const client = useQueryClient()
   const { toast } = useToast()
   const { data, error, isLoading } = useQuery({
-    queryKey: ['reviews', order, pageNo],
-    queryFn: () => api.reviews(PAGE, (pageNo - 1) * PAGE, order),
+    queryKey: ['reviews', order, pageNo, twinsOnly],
+    queryFn: () => api.reviews(PAGE, (pageNo - 1) * PAGE, order, twinsOnly),
     placeholderData: keepPreviousData,
   })
   const decide = useMutation({
@@ -325,7 +351,17 @@ export default function Reviews() {
         ? 'Pairs a rule found alike, under a rule that may not merge on its own. The likeliest to be one person first.'
         : 'Pairs a rule found alike, under a rule that may not merge on its own. The least likely to be one person first.'}
       actions={
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            aria-pressed={twinsOnly}
+            onClick={() => { setTwinsOnly((t) => !t); setPageNo(1); setActive(0) }}
+            title="Only pairs with one birth date, last name and household, and two first names"
+            className={cn('inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs ring-1 ring-inset',
+              twinsOnly ? 'bg-violet-50 font-medium text-violet-700 ring-violet-200' : 'text-ink-secondary ring-border hover:bg-surface-subtle')}
+          >
+            <UsersRound className="w-3.5 h-3.5" /> Possible twins
+          </button>
           <div className="inline-flex rounded-md ring-1 ring-inset ring-border" role="group" aria-label="Order">
             {([['likeliest', 'Likeliest first', ArrowDownWideNarrow], ['unlikeliest', 'Least likely first', ArrowUpNarrowWide]] as const).map(([o, label, Icon]) => (
               <button
