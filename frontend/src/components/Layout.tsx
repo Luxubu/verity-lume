@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, BookA, ChevronRight, Circle, FileUp, Gauge, GitMerge, History, KeyRound, Layers, Lock, Merge, Scale, ShieldAlert, LayoutDashboard, LogOut, Menu, ScrollText, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
+import { AlertTriangle, BookA, Database, ChevronRight, Circle, FileUp, Gauge, GitMerge, History, KeyRound, Layers, Lock, Merge, Scale, ShieldAlert, LayoutDashboard, LogOut, Menu, ScrollText, Search, ShieldCheck, Sparkles, UserPlus, Users, X } from 'lucide-react'
 import { useSession } from '../auth'
 import { RoleChip } from '../pages/Admin'
 import { api } from '../api/client'
@@ -26,6 +26,7 @@ const LABELS: Record<string, string> = {
   users: 'Users',
   keys: 'API keys',
   audit: 'Audit',
+  schema: 'Schema',
   'change-password': 'Change password',
 }
 
@@ -139,6 +140,7 @@ export default function Layout() {
               <NavItem to="/users" icon={<Users className="w-4 h-4" />} label="Users" />
               <NavItem to="/keys" icon={<KeyRound className="w-4 h-4" />} label="API keys" />
               <NavItem to="/audit" icon={<ScrollText className="w-4 h-4" />} label="Audit" />
+              <NavItem to="/schema" icon={<Database className="w-4 h-4" />} label="Schema" />
             </>
           )}
         </div>

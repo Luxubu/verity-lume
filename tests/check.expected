@@ -882,6 +882,10 @@ GET /api/masters/<Iris>/contacts, her web record corrected
      language: Spanish [primary, automatic], from ENR, PHR, 2 record(s)
      language: klingon, from WEB, 1 record(s)
      choices: outdated phone (206) 555-0142 by check-admin, taken back; primary address 9 Oak Road, Salem, MA 01970 by check-admin
+GET /api/schema
+  -> areas Loading, Records & matching, Golden record, Quality, Sign-in & audit, System, Other; 24 tables, 1 under Other; 22 links, 7 the database's own
+GET /api/schema, the viewer
+  -> 403 {"error":"check-viewer is a viewer, and only an admin sees how the database is laid out"}
 GET /api/nicknames?q=bob&limit=2
   -> 12 in all: barbara -> bobbie, open_list, on true, note null, by seed / seed; bert -> bob, open_list, on true, note null, by seed / seed
 POST /api/nicknames, the viewer
@@ -981,6 +985,7 @@ GET /api/audit?user=check-viewer
   session: GET /api/quality/problems.csv?source=HOSP -> 403, from 127.0.0.1
   session: POST /api/masters/851/contacts -> 403, from 127.0.0.1
   session: POST /api/masters/851/contacts/2/withdraw -> 403, from 127.0.0.1
+  session: GET /api/schema -> 403, from 127.0.0.1
   session: POST /api/nicknames -> 403, from 127.0.0.1
   session: PUT /api/nicknames/2824 -> 403, from 127.0.0.1
   sign-in: POST /api/login -> 200, from 127.0.0.1

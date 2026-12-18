@@ -120,6 +120,7 @@ import sso.Sso
 import findings
 import nickname
 import fixes
+import schema
 import choices
 import choices.Contacts
 import normalize
@@ -746,6 +747,10 @@ def api(db: Db, req: http.Incoming, parts: [Str], u: User) -> http.Reply:
             Error(e) -> problem(400, e.message)
     ("GET", ["survivorship"]) -> ok_json(survivorship(db))
     ("GET", ["dq-rules"]) -> ok_json(dq.kept(db).map(rules_json))
+    ("GET", ["schema"]) ->
+      return denied(u, "only an admin sees how the database is laid out") if not u.role.may_admin?
+      ok_json(schema.read(db).map { |sc| sc.to_json })
+    (_, ["schema"]) -> problem(405, "#{req.method} is not one of this path's methods")
     ("GET", ["nicknames"]) -> ok_json(nicknames_json(db, req))
     ("POST", ["nicknames"]) ->
       return denied(u, "only an admin keeps the nicknames") if not u.role.may_admin?
