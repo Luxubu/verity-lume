@@ -14,9 +14,13 @@ import fixture
 def shifted(dob: Str, copy: Int) -> Str:
   return dob if copy == 0
   match Time.parse(dob, "%Y-%m-%d"):
-    # each copy two years and a few days on: the same days of birth never
-    # meet again in another copy
-    Ok(t) -> Time.format(t + copy * (730 + 13) * 86400, "%Y-%m-%d")
+    # each copy two years and a few days on, so the same days of birth never
+    # meet again in another copy (743 is prime: 200 copies are 200 days);
+    # a date past 2024 goes back a hundred years, so no one is born in the
+    # future, which the data-quality rules would hold
+    Ok(t) ->
+      moved = t + ((copy * 743) % 36500) * 86400
+      Time.format(if Time.format(moved, "%Y") > "2024": moved - 36500 * 86400 else: moved, "%Y-%m-%d")
     Error(_) -> dob
 
 pub def make(source: Str, copies: Int, out: Str) -> Int or Error:
@@ -66,3 +70,11 @@ def index(header: [Str], name: Str) -> Int or Error = header.index_of(name).or_e
 test "a copy is another population, born later":
   assert shifted("1983-02-17", 0) == "1983-02-17"
   assert shifted("1983-02-17", 1) == "1985-03-01"
+
+test "every copy is born on its own days, and never in the future":
+  var seen: {Str: Bool} = {}
+  for copy in 0..200:
+    d = shifted("2018-12-30", copy)
+    assert (copy, d <= "2024-12-31") == (copy, true)
+    assert (copy, d, seen[d]) == (copy, d, None)
+    seen[d] = true

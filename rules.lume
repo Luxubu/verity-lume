@@ -170,10 +170,13 @@ pub struct Comparison:
   def of(f: Field) -> Seen = seen.at(slot(f))
 
 # One field of a pair: `fuzzy_field` for the fields a rule may compare
-# fuzzily (FUZZY), whose edit distance is worked out when the two differ.
+# fuzzily (FUZZY), whose edit distance is worked out when the two differ;
+# `nick` whether the nicknames `n` count for it. The list is passed as it
+# is, never wrapped in an option: wrapping it copied the whole list for
+# every pair, and made a load's judging fifteen times slower.
 # The values are read where they are, never copied: a pair is most of a
 # load's work, and copying its fields was most of a pair's.
-def seen_of(x: Str?, y: Str?, fuzzy_field: Bool, sounds_same: Bool, n: Nicknames?) -> Seen:
+def seen_of(x: Str?, y: Str?, fuzzy_field: Bool, sounds_same: Bool, n: Nicknames, nick: Bool) -> Seen:
   match x:
     Some(av) ->
       match y:
@@ -183,7 +186,7 @@ def seen_of(x: Str?, y: Str?, fuzzy_field: Bool, sounds_same: Bool, n: Nicknames
           elif fuzzy_field:
             Seen(there: true, distance: fuzzy.levenshtein_within(av, bv, fuzzy.FAR), longest: av.len.max(bv.len),
               first_same: fuzzy.first_lower(av) == fuzzy.first_lower(bv), sounds_same: sounds_same,
-              nickname: n.map { |v| v.links(av, bv) }.or(false), folded_same: fuzzy.fold(av) == fuzzy.fold(bv))
+              nickname: nick and n.links(av, bv), folded_same: fuzzy.fold(av) == fuzzy.fold(bv))
           else:
             Seen(there: true, distance: 1, longest: 0, first_same: false, sounds_same: false, nickname: false, folded_same: false)
         None -> NOT_THERE
@@ -213,19 +216,19 @@ def same_last_name(a: Person, b: Person) -> Bool =
 # `n` the nicknames, read for the load or the record.
 pub def compare_sounded(a: Person, sa: Sound, b: Person, sb: Sound, n: Nicknames) -> Comparison =
   Comparison(seen: [
-    seen_of(a.ssn_hash, b.ssn_hash, false, false, None),
-    seen_of(a.first_name, b.first_name, true, sounds_alike(sa.first_name, sb.first_name), if same_last_name(a, b): Some(n) else: None),
-    seen_of(a.last_name, b.last_name, false, false, None),
-    seen_of(a.dob, b.dob, false, false, None),
+    seen_of(a.ssn_hash, b.ssn_hash, false, false, n, false),
+    seen_of(a.first_name, b.first_name, true, sounds_alike(sa.first_name, sb.first_name), n, same_last_name(a, b)),
+    seen_of(a.last_name, b.last_name, false, false, n, false),
+    seen_of(a.dob, b.dob, false, false, n, false),
     address_seen(a.address, b.address, sounds_alike(sa.address, sb.address)),
-    seen_of(a.city_state, b.city_state, false, false, None),
-    seen_of(a.zip, b.zip, false, false, None),
-    seen_of(a.ids.mbi, b.ids.mbi, false, false, None),
-    seen_of(a.ids.hicn, b.ids.hicn, false, false, None),
-    seen_of(a.ids.carrier, b.ids.carrier, false, false, None),
-    seen_of(a.ids.account, b.ids.account, false, false, None),
-    seen_of(a.ids.group, b.ids.group, false, false, None),
-    seen_of(a.ids.member_id, b.ids.member_id, false, false, None),
+    seen_of(a.city_state, b.city_state, false, false, n, false),
+    seen_of(a.zip, b.zip, false, false, n, false),
+    seen_of(a.ids.mbi, b.ids.mbi, false, false, n, false),
+    seen_of(a.ids.hicn, b.ids.hicn, false, false, n, false),
+    seen_of(a.ids.carrier, b.ids.carrier, false, false, n, false),
+    seen_of(a.ids.account, b.ids.account, false, false, n, false),
+    seen_of(a.ids.group, b.ids.group, false, false, n, false),
+    seen_of(a.ids.member_id, b.ids.member_id, false, false, n, false),
   ])
 
 pub def compare_with(a: Person, b: Person, n: Nicknames) -> Comparison = compare_sounded(a, sound(a), b, sound(b), n)
@@ -685,3 +688,19 @@ test "rules 6 and 7 tell a neighbour from the same address, alone and in bulk":
     alone = best(a, b).map { |p| p.auto_merge }.or(false)
     together = bulk(a, b).map { |p| p.auto_merge }.or(false)
     assert (one, other, alone, together) == (one, other, merged, merged)
+
+# A load compares millions of pairs, each against the whole nickname list:
+# the list must be read where it is, never copied for a pair. Copied, as it
+# once was, 20,000 pairs of one last name took seconds; read, milliseconds.
+test "comparing a pair never copies the nickname list":
+  big = nickname.of((0..5000).map { |i| ("name#{i}a", "name#{i}b") })
+  (a, b) = (johnny("123-45-6789", "Robert"), johnny("123-45-6789", "Roberta"))
+  (sa, sb) = (sound(a), sound(b))
+  t = Time.now_ms
+  var near = 0
+  var pairs = 0
+  for _ in 0..20000:
+    near += compare_sounded(a, sa, b, sb, big).of(Field.FirstName).distance
+    pairs += 1
+  ms = Time.now_ms - t
+  assert (ms < 1000, near) == (true, pairs)
