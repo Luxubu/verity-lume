@@ -137,51 +137,53 @@ pub def bucket_key(value: Str, m: Matcher) -> Str?:
     Conservative -> Some("#{code}|#{t.slice(0, 1).downcase}")
     _ -> Some(code)
 
-# The fewest single-character changes from `a` to `b`, by characters.
-pub def levenshtein(a: Str, b: Str) -> Int:
-  if a == b:
-    return 0
-  (xs, ys) = if a.len <= b.len: (a.chars.to_list, b.chars.to_list) else: (b.chars.to_list, a.chars.to_list)
-  if xs.empty?:
-    return ys.len
-  m = xs.len
-  var prev = (0..m).to_list
-  var curr = prev.map { |_| 0 }.to_list
-  for j, y in ys.enumerate:
-    curr[0] = j + 1
-    for i, x in xs.enumerate:
-      cost = if x == y: 0 else: 1
-      curr[i + 1] = (curr.at(i) + 1).min(prev.at(i + 1) + 1).min(prev.at(i) + cost)
-    (prev, curr) = (curr, prev)
-  prev.at(m)
+# The fewest single-byte changes from `a` to `b`. Bytes, not characters,
+# as Verity's levenshtein (crates/match-rules/src/fuzzy.rs) counts them: an
+# accented letter is two bytes in UTF-8, so José and Jose are two edits
+# apart in both apps. An ASCII value is the same either way.
+# (A character is four bytes at most, so 4 x the lengths is no limit.)
+pub def levenshtein(a: Str, b: Str) -> Int = levenshtein_within(a, b, 4 * (a.len + b.len))
 
 # The farthest any matcher lets two values be: `Loose`'s 4.
 pub FAR = 4
 
-# The edit distance if it is `limit` or less, and `limit + 1` if it is more:
-# what a matcher asks, worked out only as far as it needs. Two values whose
-# lengths are further apart than the limit are not compared at all, and a
-# row of the table past the limit everywhere ends it.
+# The edit distance, in bytes as `levenshtein` counts it, if it is `limit`
+# or less, and `limit + 1` if it is more: what a matcher asks, worked out
+# only as far as it needs. Two values whose lengths are further apart than
+# the limit are not compared at all, and a row of the table past the limit
+# everywhere ends it.
 pub def levenshtein_within(a: Str, b: Str, limit: Int) -> Int:
-  if a == b:
-    return 0
-  (xs, ys) = if a.len <= b.len: (a.chars.to_list, b.chars.to_list) else: (b.chars.to_list, a.chars.to_list)
-  m = xs.len
-  return limit + 1 if ys.len - m > limit
-  return ys.len if m == 0
-  var prev = (0..m).to_list
-  var curr = prev.map { |_| 0 }.to_list
-  for j, y in ys.enumerate:
-    curr[0] = j + 1
-    var least = curr.at(0)
-    for i, x in xs.enumerate:
-      cost = if x == y: 0 else: 1
-      d = (curr.at(i) + 1).min(prev.at(i + 1) + 1).min(prev.at(i) + cost)
-      curr[i + 1] = d
-      least = least.min(d)
-    return limit + 1 if least > limit
-    (prev, curr) = (curr, prev)
-  prev.at(m).min(limit + 1)
+  return 0 if a == b
+  d: Int = rust:
+    {
+      let (x, y) = (a.as_bytes(), b.as_bytes());
+      let (x, y) = if x.len() <= y.len() { (x, y) } else { (y, x) };
+      let limit = limit.max(0) as usize;
+      let m = x.len();
+      if y.len() - m > limit {
+        (limit + 1) as i64
+      } else if m == 0 {
+        y.len() as i64
+      } else {
+        let mut prev: Vec<usize> = (0..=m).collect();
+        let mut curr: Vec<usize> = vec![0; m + 1];
+        let mut over = false;
+        for (j, &yj) in y.iter().enumerate() {
+          curr[0] = j + 1;
+          let mut least = curr[0];
+          for (i, &xi) in x.iter().enumerate() {
+            let cost = if xi == yj { 0 } else { 1 };
+            let d = (curr[i] + 1).min(prev[i + 1] + 1).min(prev[i] + cost);
+            curr[i + 1] = d;
+            least = least.min(d);
+          }
+          if least > limit { over = true; break; }
+          std::mem::swap(&mut prev, &mut curr);
+        }
+        if over { (limit + 1) as i64 } else { prev[m].min(limit + 1) as i64 }
+      }
+    }
+  d
 
 pub def first_lower(s: Str) -> Str = s.trim.slice(0, 1).downcase
 
@@ -342,3 +344,19 @@ test "an ASCII value keeps its code":
 test "a value with nothing to sound has no code":
   for v in ["H", "'-.", "李", "Иван"]:
     assert phonetic(v) == None
+
+# Verity's levenshtein (crates/match-rules/src/fuzzy.rs) counts bytes, not
+# characters: an accented letter is two bytes in UTF-8, so José and Jose are
+# two edits apart there. These count them the same way, so the two apps
+# match accented names alike.
+test "an accented letter is two edits, as Verity counts them":
+  assert "josé".len == 4
+  assert levenshtein("josé", "jose") == 2
+  assert levenshtein_within("josé", "jose", FAR) == 2
+  assert levenshtein("zoë", "zoe") == 2
+  assert levenshtein("rené", "renée") == 1
+  assert levenshtein_within("josé", "jose", 1) == 2
+  # the longer length stays in characters, as Verity's similarity has it
+  assert similarity("josé", "jose", Matcher.Typical) == 0.5
+  assert not passes("josé", "jose", Matcher.Conservative)
+  assert passes("josé", "jose", Matcher.Typical)
