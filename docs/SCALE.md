@@ -358,6 +358,57 @@ uncounted, a search that found nothing went through them twice, in 1.8 s.
 Faster would want an index on the events' records, which every load would
 pay for.
 
+## Loads after the rules changed: one, five and ten million
+
+Measured on December 18 and 19, 2026, on a machine with 4 cores and 15 GB,
+with PostgreSQL 16 on the same machine. Each file is Verity's 100k test file
+copied by `scale`, plus made-up hard cases in every copy: twins with their
+own SSNs and twins on one SSN, nicknames and spellings with one SSN,
+neighbours in flats 4 and 6 of one building, and five people on one
+placeholder SSN.
+
+**A load had become three times slower.** The nickname list (rules 3 and
+4) was handed to each pair wrapped in an option, and Lume copies a value it
+wraps: every pair of records with one last name copied the whole list, some
+1,800 names. Judging a million pairs went from about 4 s to 65 s. The list
+is now passed as it is (`rules.seen_of`), and a test times 20,000 pairs
+against a list of 5,000 names: 21 ms, where the copy took more than a
+second. The matches are the same, pair for pair.
+
+| | before the fix | now |
+|---|---:|---:|
+| 1,009,500 records (3 loads; the middle one) | 99.8 s, of which judging 65 s | **37.3 s**, of which judging 4.1 s |
+| 5,047,500 records (1 load) | 551 s, of which judging 385 s | **193 s**, of which judging 26 s |
+
+The million, step by step, now:
+
+| step | seconds | memory after |
+|---|---:|---:|
+| read, checked and normalized | 13.9 | 1.4 GB |
+| block keys | 3.0 | 1.3 GB |
+| names sounded | 1.9 | 1.2 GB |
+| 1,050,454 pairs found | 0.4 | 1.2 GB |
+| pairs judged: 998,890 matched | 4.1 | 1.2 GB |
+| masters planned: 436,470 | 0.4 | 1.2 GB |
+| golden records made, masters and records kept | 9.0 | 1.5 GB |
+| indexes and keys | 5.4 | 1.5 GB |
+
+The load's own memory peaked at 1.8 GB for the million, and 7.2 GB for five
+million; PostgreSQL's at 1.4 GB; the database was 1.2 GB and 6.0 GB.
+27,480 pairs waited for a steward of the million, 137,373 of the five.
+
+**Ten million do not fit in 15 GB.** A load holds what it loads in memory,
+about 1.4 KB a record: ten million reached 13.3 GB while still reading the
+file, and were stopped. A load that size wants a machine with some 20 GB, or
+the file loaded in parts.
+
+**`scale` kept every copy in the past.** Each copy was born two years and
+13 days after the one before, so from the eleventh copy on, people were born
+in the future, and the data-quality rules held them: half of five million.
+A copy is now moved 743 days times its number, less a hundred years once
+that passes 2024: every copy of 200 is born on its own days, none later
+than 2024.
+
 ## Beside Verity
 
 Verity's numbers, from its `docs/09_benchmarks.md` on the same kind of
